@@ -716,16 +716,13 @@ def test_episode_sampler_matches_generate_episode(
         (2, 4, "The way .* 4, must be <= number of labels, 3"),
     ],
 )
-def test_episode_sampler_refuses_what_generate_episode_refuses(
+def test_generate_episode_refuses_a_way_or_support_size_too_large(
     support_size, way, message
 ) -> None:
     train_x, train_y = _indexed_rows(torch.long)
     torch.manual_seed(0)
     with pytest.raises(ValueError, match=message):
         eq.generate_episode(train_x, train_y, support_size, way, 10)
-    torch.manual_seed(0)
-    with pytest.raises(ValueError, match=message):
-        _EpisodeSampler(train_x, train_y).sample(support_size, way, 10)
 
 
 def test_generate_episode_with_one_query_example() -> None:

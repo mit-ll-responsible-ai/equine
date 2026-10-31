@@ -961,6 +961,65 @@ def _require_finite_embeddings(embeddings: torch.Tensor) -> None:
         )
 
 
+def _require_whole_number_labels(
+    y: torch.Tensor, labels: list[Any] | None, name: str
+) -> None:
+    """
+    Refuse labels that are not 1-D or not whole numbers.
+
+    Parameters
+    ----------
+    y : torch.Tensor
+        The labels.
+    labels : list[Any] or None
+        The distinct values in ``y``. With None, they are computed from ``y``
+        when ``y`` is a floating-point tensor.
+    name : str
+        What ``y`` is, named in the message.
+
+    Raises
+    ------
+    ValueError
+        If ``y`` is not 1-D, or ``y`` is a floating-point tensor and a value in
+        ``labels`` is not a whole number (a fraction, an infinity or NaN).
+    """
+    if y.dim() != 1:
+        raise ValueError(f"{name} must be 1-D, got shape {tuple(y.shape)}.")
+    if y.is_floating_point():
+        values = torch.unique(y).tolist() if labels is None else labels
+        fractional = [label for label in values if not label.is_integer()]
+        if fractional:
+            raise ValueError(f"{name} must be whole numbers, got {fractional[0]}.")
+
+
+def _require_class_indices(y: torch.Tensor, num_classes: int, name: str) -> None:
+    """
+    Refuse labels that are not class indices of a model with ``num_classes`` classes.
+
+    Parameters
+    ----------
+    y : torch.Tensor
+        The labels, 1-D and of whole numbers.
+    num_classes : int
+        The number of classes.
+    name : str
+        What ``y`` is, named in the message.
+
+    Raises
+    ------
+    ValueError
+        If a value of ``y``, converted to ``torch.long``, is negative or at least
+        ``num_classes``.
+    """
+    classes = y.to(torch.long)
+    outside = (classes < 0) | (classes >= num_classes)
+    if bool(outside.any()):
+        raise ValueError(
+            f"{name} must be class indices from 0 to {num_classes - 1}, got "
+            f"{_label_text(y[outside][0].item())}."
+        )
+
+
 def _label_text(label: Any) -> str:
     """``label`` as text, with an integral float shown as an integer."""
     if isinstance(label, float) and label.is_integer():
@@ -1770,51 +1829,31 @@ class _EpisodeSampler:
     """
     ``generate_episode`` for fixed ``train_x`` and ``train_y``.
 
-    The labels, their counts and the indices of each label's examples are computed
-    once, here. ``sample`` then makes the same random draws as ``generate_episode``
-    with the same arguments and returns equal tensors.
+    The labels and the indices of each label's examples are computed once, here.
+    ``sample`` then makes the same random draws as ``generate_episode`` with the
+    same arguments and returns equal tensors. Of the arguments, only the number of
+    dimensions of ``train_x`` is checked.
     """
 
     @icontract.require(lambda train_x: len(train_x.shape) >= 2)
-    @icontract.require(lambda train_y: len(train_y.shape) == 1)
     def __init__(self, train_x: torch.Tensor, train_y: torch.Tensor) -> None:
         self.train_x = train_x
-        self.labels, counts = torch.unique(train_y, return_counts=True)
-        self.counts = dict(zip(self.labels.tolist(), counts.tolist()))
+        self.labels = torch.unique(train_y)
         self.indices = {
             label: torch.argwhere(train_y == label).reshape(-1)
             for label in self.labels.tolist()
         }
 
-    @icontract.require(lambda support_size: support_size > 1)
-    @icontract.require(lambda way: way > 0)
-    @icontract.require(lambda episode_size: episode_size > 0)
     def sample(
         self, support_size: int, way: int, episode_size: int
     ) -> tuple[OrderedDict[int, torch.Tensor], torch.Tensor, torch.Tensor]:
         """
         One episode, as ``generate_episode(train_x, train_y, support_size, way,
         episode_size)`` returns it.
-
-        Raises
-        ------
-        ValueError
-            If ``way`` exceeds the number of labels, or a selected class has no
-            more than ``support_size`` examples.
         """
-        if way > len(self.labels):
-            raise ValueError(
-                f"The way (#classes in each episode), {way}, must be <= number of labels, {len(self.labels)}"
-            )
         selected_labels = sorted(
             self.labels[torch.randperm(self.labels.shape[0])][:way].tolist()
         )
-        for label in selected_labels:
-            if self.counts[label] <= support_size:
-                raise ValueError(
-                    f"Class {_label_text(label)} has {self.counts[label]} examples; "
-                    f"an episode needs more than support_size ({support_size})."
-                )
         examples_per_task = episode_size // way
         episode_support = OrderedDict()
         episode_data_list = []

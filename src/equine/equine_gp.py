@@ -24,12 +24,14 @@ from torch.utils.data import (
 from torchmetrics.metric import Metric
 from tqdm import tqdm
 
+from . import _model_file
 from .equine import Equine, EquineOutput, _eval_mode
 from .registry import _describe_error, _positive_int, _truncate
 from .utils import (
     EQUINE_FORMAT_VERSION,
     _adopt_stored_dtypes,
     _checked_settings,
+    _checked_temperature,
     _embedding_checkpoint,
     _get_shuffle_idxs_by_class,
     _input_to_model,
@@ -37,7 +39,6 @@ from .utils import (
     _plain_names,
     _plain_train_summary,
     _rebuild_embedding,
-    _refuse_torchscript,
     _require_class_indices,
     _require_device,
     _require_entries,
@@ -216,6 +217,24 @@ def _inverse_via_cholesky(a: torch.Tensor) -> torch.Tensor:
     return torch.cholesky_inverse(u)
 
 
+def _covariance_from(precision: torch.Tensor) -> torch.Tensor:
+    """
+    The inverse of ``precision`` plus a diagonal jitter of 1e-7, in the dtype that
+    ``precision``'s dtype and float32 promote to.
+
+    Raises
+    ------
+    torch.linalg.LinAlgError
+        As ``_inverse_via_cholesky`` does.
+    """
+    jitter = 1e-7 * torch.eye(
+        precision.shape[1],
+        dtype=torch.promote_types(precision.dtype, torch.float32),
+        device=precision.device,
+    )
+    return _inverse_via_cholesky(precision + jitter)
+
+
 def _sync_seen_count(module: "_Laplace", incompatible_keys: Any) -> None:
     """``load_state_dict`` post hook: the Python ``_seen_count`` follows the loaded ``seen_data``."""
     module._seen_count = int(module.seen_data)
@@ -227,6 +246,8 @@ class _Laplace(torch.nn.Module):
     """
 
     random_matrix: torch.Tensor
+    # The tensor _set_covariance last copied into the covariance buffer.
+    _unrounded: torch.Tensor | None = None
 
     def __init__(
         self,
@@ -335,6 +356,45 @@ class _Laplace(torch.nn.Module):
         self.seen_data: torch.Tensor = torch.tensor(0, device=self.precision.device)
         self._seen_count = 0
         self.recompute_covariance = True
+
+    def _refresh_covariance(self) -> None:
+        """``_set_covariance(_covariance_from(precision))``."""
+        self._set_covariance(_covariance_from(self.precision))
+
+    def _set_covariance(self, unrounded: torch.Tensor) -> None:
+        """
+        Copy ``unrounded`` into the ``covariance`` buffer, cast to the buffer's dtype,
+        keep it for ``_unrounded_covariance`` (the buffer itself when the dtypes are
+        equal), and set ``recompute_covariance`` to False.
+        """
+        covariance = cast(torch.Tensor, self.covariance)
+        with torch.no_grad():
+            covariance.copy_(unrounded)
+        self._unrounded = (
+            covariance if covariance.dtype == unrounded.dtype else unrounded
+        )
+        self.recompute_covariance: bool = False
+
+    def _unrounded_covariance(self) -> torch.Tensor:
+        """
+        The covariance the next prediction uses, before it is cast to the
+        ``covariance`` buffer's dtype: ``_covariance_from(precision)`` when
+        ``recompute_covariance`` is True; otherwise the tensor ``_set_covariance``
+        kept, if it casts to the buffer exactly, or else the buffer. The module is
+        not changed.
+
+        Raises
+        ------
+        torch.linalg.LinAlgError
+            As ``_covariance_from`` does.
+        """
+        covariance = cast(torch.Tensor, self.covariance)
+        if self.recompute_covariance:
+            return _covariance_from(self.precision)
+        kept = self._unrounded
+        if kept is not None and torch.equal(kept.to(covariance), covariance):
+            return kept
+        return covariance
 
     @icontract.require(lambda num_data: num_data > 0)
     @icontract.require(
@@ -463,17 +523,7 @@ class _Laplace(torch.nn.Module):
                 raise RuntimeError("Not seen sufficient data for precision matrix")
 
             if self.recompute_covariance:
-                with torch.no_grad():
-                    eps = 1e-7
-                    jitter = eps * torch.eye(
-                        self.precision.shape[1],
-                        dtype=torch.promote_types(self.precision.dtype, torch.float32),
-                        device=self.precision.device,
-                    )
-                    covariance = cast(torch.Tensor, self.covariance)
-                    covariance.copy_(_inverse_via_cholesky(self.precision + jitter))
-
-                self.recompute_covariance: bool = False
+                self._refresh_covariance()
 
             if self.mean_field_factor is None:
                 with torch.no_grad():
@@ -583,6 +633,33 @@ def _expected_laplace_state(settings: dict[str, Any]) -> dict[str, torch.Tensor]
             "Model file's settings describe a model too large to represent; "
             "refusing to load."
         ) from err
+
+
+def _require_covariance(covariance: torch.Tensor, saving: bool = False) -> None:
+    """
+    Refuse a floating-point Laplace ``covariance`` unless it is finite, exactly
+    symmetric and, in the dtype it and float32 promote to, has a Cholesky factor:
+    with a ValueError for a model file's, or, with ``saving``, a
+    ``torch.linalg.LinAlgError`` for one about to be written. Whether it is the
+    inverse of the stored precision is not checked.
+    """
+    wide = covariance.to(torch.promote_types(covariance.dtype, torch.float32))
+    if (
+        bool(torch.isfinite(wide).all())
+        and torch.equal(wide, wide.mT)
+        and int(torch.linalg.cholesky_ex(wide).info) == 0
+    ):
+        return
+    if saving:
+        raise torch.linalg.LinAlgError(  # type: ignore
+            "The covariance is not a finite, symmetric, positive-definite matrix."
+        )
+    raise ValueError(
+        "Model file's laplace_model_save['covariance'] is not a finite, symmetric, "
+        "positive-definite matrix; the file was not written by save() or was "
+        "changed after. Save the model again, or upgrade the original file again "
+        "with `python -m equine.upgrade`."
+    )
 
 
 # -------------------------------------------------------------------------------
@@ -1232,23 +1309,37 @@ class EquineGP(Equine):
         Raises
         ------
         ValueError
-            If the embedding model is not a registered architecture.
+            If the embedding model is not a registered architecture, the model
+            holds a value a model file does not store (see ``equine._model_file``),
+            or its temperature is not a finite value above 0. Nothing is written.
         RuntimeError
             If the model has not been trained with ``train_model``.
+        torch.linalg.LinAlgError
+            If the covariance to store is not a finite, symmetric, positive-definite
+            matrix, or, when the model has not predicted since training, its
+            precision matrix cannot be inverted (it holds NaN or infinite values, or
+            is not positive definite). Nothing is written.
         """
         if self.model.num_data == 0:
             raise RuntimeError(
                 "The model has not been trained; call train_model before save."
             )
-        torch.save(self._to_checkpoint(), path)
+        checkpoint = self._to_checkpoint()
+        _checked_temperature(checkpoint, saving=True)
+        _model_file.write(path, checkpoint)
 
     def _to_checkpoint(self) -> dict[str, Any]:
-        """Build the checkpoint dictionary that ``save`` writes and ``_from_checkpoint`` reads."""
+        """
+        Build the checkpoint dictionary that ``save`` writes and ``_from_checkpoint``
+        reads. Its Laplace covariance is ``_Laplace._unrounded_covariance()``: the
+        covariance of the next prediction before it is cast to the ``covariance``
+        buffer's dtype. The model is not changed.
+        """
         model_settings = {
             "emb_out_dim": self.num_deep_features,
             "num_classes": self.num_outputs,
             "num_random_features": self.num_random_features,
-            "init_temperature": cast(torch.Tensor, self.temperature).item(),
+            "init_temperature": float(self.init_temperature),
             "device": self.device,
         }
         # The feature extractor is the embedding model, stored separately.
@@ -1257,7 +1348,16 @@ class EquineGP(Equine):
             for key, value in self.model.state_dict().items()
             if "feature_extractor" not in key
         }
-        # Plain values only, so load_checkpoint can read it with weights_only=True.
+        try:
+            laplace_sd["covariance"] = self.model._unrounded_covariance()
+            _require_covariance(laplace_sd["covariance"], saving=True)
+        except torch.linalg.LinAlgError as err:  # type: ignore
+            raise torch.linalg.LinAlgError(  # type: ignore
+                "Cannot save: the precision matrix cannot be inverted (it holds NaN or "
+                "infinite values, or is not positive definite), or the covariance to "
+                "store is not a finite, symmetric, positive-definite matrix; train the "
+                "model again with train_model, then save."
+            ) from err
         save_data: dict[str, Any] = {
             "equine_format_version": EQUINE_FORMAT_VERSION,
             **_embedding_checkpoint(self.embedding_model),
@@ -1269,6 +1369,7 @@ class EquineGP(Equine):
             "support": {
                 int(label): x.detach().clone() for label, x in self.support.items()
             },
+            "temperature": self.temperature,
             "train_batch_size": self.model.train_batch_size,
             "train_summary": _plain_train_summary(self.train_summary),
         }
@@ -1285,9 +1386,9 @@ class EquineGP(Equine):
         """
         Load a previously saved EquineGP model.
 
-        Loading runs no code from the file: it is read with
-        ``torch.load(weights_only=True)`` and the embedding model is rebuilt from its
-        recipe through the architecture registry.
+        Loading runs no code from the file: it is a safetensors file (see
+        ``utils.load_checkpoint``) and the embedding model is rebuilt from its recipe
+        through the architecture registry.
 
         Parameters
         ----------
@@ -1310,16 +1411,18 @@ class EquineGP(Equine):
         Raises
         ------
         ValueError
-            If the file is not in the current EQUINE format or stores its
-            embedding model as TorchScript (both are rewritten once with
-            ``python -m equine.upgrade``), or names an unregistered
+            If the file is not in the current EQUINE format (rewrite it once
+            with ``python -m equine.upgrade``), holds a TorchScript embedding
+            (see ``equine.utils.load_checkpoint``), or names an unregistered
             architecture. If ``device`` is unavailable here, names an index at
             or above its device count, or lacks a dtype the file holds (float64
             on MPS: load such a file with ``device="cpu"``). If the file's
-            ``num_classes`` is 1.
+            ``num_classes`` is 1. If the file's ``temperature`` is missing, or is
+            not a floating-point tensor of shape (1,) holding a finite value above
+            0. If the file's Laplace covariance is not finite, not symmetric, or not
+            positive definite.
         """
         model_save = _load_checkpoint_for_device(path, device)
-        _refuse_torchscript(model_save, path)
         return cls._from_checkpoint(model_save, device, embedding_model=embedding_model)
 
     @classmethod
@@ -1374,6 +1477,7 @@ class EquineGP(Equine):
             )
         for key in ("feature_names", "label_names"):
             _require_names(model_save.get(key), key)
+        temperature = _checked_temperature(model_save)
         settings = _checked_settings(cls, model_save["settings"])
         # Allow the user to override the saved device state dynamically
         if device is not None:
@@ -1398,12 +1502,18 @@ class EquineGP(Equine):
         eq_model.feature_names = model_save.get("feature_names")
         eq_model.label_names = model_save.get("label_names")
         eq_model.train_summary = cast(dict[str, Any], model_save.get("train_summary"))
+        eq_model.temperature = temperature.to(eq_model.device)
 
         _adopt_stored_dtypes(
             eq_model.model, model_save["laplace_model_save"], "laplace_model_save"
         )
         laplace_save = cast(dict[str, Any], model_save.get("laplace_model_save"))
+        _require_covariance(laplace_save["covariance"])
         eq_model.model.load_state_dict(laplace_save, strict=False)
+        # The covariance buffer gets beta.weight's dtype.
+        covariance = cast(torch.Tensor, eq_model.model.covariance)
+        covariance.data = covariance.data.to(eq_model.model.beta.weight.dtype)
+        eq_model.model._set_covariance(laplace_save["covariance"])
 
         eq_model.model.set_training_params(num_data, batch_size)
         eq_model.eval()

@@ -20,12 +20,14 @@ from scipy.stats import gaussian_kde
 from torch.utils.data import TensorDataset
 from tqdm import tqdm
 
+from . import _model_file
 from .equine import Equine, EquineOutput, _apply_to_stored_tensors, _eval_mode
 from .registry import _describe_error, _positive_int, _truncate
 from .utils import (
     _OOD_DISTANCES,
     EQUINE_FORMAT_VERSION,
     _checked_settings,
+    _checked_temperature,
     _cholesky_with_jitter,
     _embedding_checkpoint,
     _EpisodeSampler,
@@ -39,7 +41,6 @@ from .utils import (
     _plain_names,
     _plain_train_summary,
     _rebuild_embedding,
-    _refuse_torchscript,
     _require_device,
     _require_entries,
     _require_examples,
@@ -1577,7 +1578,9 @@ class EquineProtonet(Equine):
         Raises
         ------
         ValueError
-            If the embedding model is not a registered architecture.
+            If the embedding model is not a registered architecture, the model
+            holds a value a model file does not store (see ``equine._model_file``),
+            or its temperature is not a finite value above 0. Nothing is written.
         RuntimeError
             If the model has no support examples (neither ``train_model`` nor
             ``update_support`` has run).
@@ -1587,7 +1590,9 @@ class EquineProtonet(Equine):
                 "The model has no support examples to save; call train_model or "
                 "update_support first."
             )
-        torch.save(self._to_checkpoint(), path)
+        checkpoint = self._to_checkpoint()
+        _checked_temperature(checkpoint, saving=True)
+        _model_file.write(path, checkpoint)
 
     def _to_checkpoint(self) -> dict[str, Any]:
         """Build the checkpoint dictionary that ``save`` writes and ``_from_checkpoint`` reads."""
@@ -1595,12 +1600,11 @@ class EquineProtonet(Equine):
             "cov_type": self.cov_type.value,
             "emb_out_dim": self.emb_out_dim,
             "use_temperature": self.use_temperature,
-            "init_temperature": self.temperature.item(),
+            "init_temperature": float(self.init_temperature),
             "relative_mahal": self.relative_mahal,
             "ood_distance": self.ood_distance,
             "device": self.device,
         }
-        # Plain values only, so load_checkpoint can read it with weights_only=True.
         save_data: dict[str, Any] = {
             "equine_format_version": EQUINE_FORMAT_VERSION,
             **_embedding_checkpoint(self.model.embedding_model),
@@ -1616,6 +1620,7 @@ class EquineProtonet(Equine):
                 int(label): x.detach().clone()
                 for label, x in self.model.support.items()
             },
+            "temperature": self.temperature,
             "train_summary": _plain_train_summary(self.train_summary),
         }
         return save_data
@@ -1631,9 +1636,9 @@ class EquineProtonet(Equine):
         """
         Load a previously saved EquineProtonet model.
 
-        Loading runs no code from the file: it is read with
-        ``torch.load(weights_only=True)`` and the embedding model is rebuilt from its
-        recipe through the architecture registry.
+        Loading runs no code from the file: it is a safetensors file (see
+        ``utils.load_checkpoint``) and the embedding model is rebuilt from its recipe
+        through the architecture registry.
 
         Parameters
         ----------
@@ -1656,16 +1661,16 @@ class EquineProtonet(Equine):
         Raises
         ------
         ValueError
-            If the file is not in the current EQUINE format or stores its
-            embedding model as TorchScript (both are rewritten once with
-            ``python -m equine.upgrade``), or names an unregistered
+            If the file is not in the current EQUINE format (rewrite it once
+            with ``python -m equine.upgrade``), holds a TorchScript embedding
+            (see ``equine.utils.load_checkpoint``), or names an unregistered
             architecture. If ``device`` is unavailable here, names an index at
             or above its device count, or lacks a dtype the file holds (float64
             on MPS: load such a file with ``device="cpu"``). If the file's
-            support holds one class.
+            support holds one class. If the file's ``temperature`` is missing, or is
+            not a floating-point tensor of shape (1,) holding a finite value above 0.
         """
         model_save = _load_checkpoint_for_device(path, device)
-        _refuse_torchscript(model_save, path)
         return cls._from_checkpoint(model_save, device, embedding_model=embedding_model)
 
     @classmethod
@@ -1722,12 +1727,7 @@ class EquineProtonet(Equine):
         for key in ("feature_names", "label_names"):
             _require_names(model_save.get(key), key)
         head_save = model_save["model_head_save"]
-        if isinstance(head_save, dict) and set(head_save) == {"weight", "bias"}:
-            raise ValueError(
-                "Model file's model_head_save holds the weights of a Linear head, "
-                "which EQUINE <= 0.1.6 saved; the head is now an Identity. Rewrite "
-                "the file with `python -m equine.upgrade`, which drops those weights."
-            )
+        temperature = _checked_temperature(model_save)
 
         settings = _checked_settings(cls, model_save["settings"])
         # The model is built from the file's settings and then gets the file's
@@ -1762,6 +1762,7 @@ class EquineProtonet(Equine):
                 f"({_truncate(_describe_error(err), 200)})."
             ) from err
         eq_model.ood_distance = ood_distance
+        eq_model.temperature = temperature.to(eq_model.device)
 
         eq_model.model.model_head.load_state_dict(head_save)
         eq_model.eval()

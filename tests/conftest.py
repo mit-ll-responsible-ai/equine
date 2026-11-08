@@ -64,13 +64,20 @@ def script_module(module: torch.nn.Module) -> torch.jit.ScriptModule:
         return torch.jit.script(module)
 
 
-def archive_tensor(module: torch.nn.Module) -> torch.Tensor:
-    """A scripted copy of ``module`` as the ``uint8`` tensor a file stores."""
+def archive_buffer(module: torch.nn.Module) -> io.BytesIO:
+    """A scripted copy of ``module`` as the ``io.BytesIO`` an EQUINE 0.1.x file stores."""
     buffer = io.BytesIO()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", FutureWarning)
         torch.jit.save(script_module(module), buffer)
-    return torch.frombuffer(bytearray(buffer.getvalue()), dtype=torch.uint8)
+    return buffer
+
+
+def archive_tensor(module: torch.nn.Module) -> torch.Tensor:
+    """A scripted copy of ``module`` as a ``uint8`` tensor."""
+    return torch.frombuffer(
+        bytearray(archive_buffer(module).getvalue()), dtype=torch.uint8
+    )
 
 
 @pytest.fixture(autouse=True)

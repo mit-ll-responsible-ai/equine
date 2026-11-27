@@ -2032,6 +2032,8 @@ class EquineProtonet(Equine):
         Runs with autograd on under the caller's grad or inference mode, also on
         inputs created under it (see ``Equine``).
 
+        Calibration uses evaluation mode and restores the previous training modes.
+
         Parameters
         ----------
         calib_x : torch.Tensor
@@ -2095,35 +2097,36 @@ class EquineProtonet(Equine):
         targets = _labels_to_columns(calib_y, self._label_order()).to(self.device)
         # Restored if calibration raises.
         initial_temperature = self.temperature.detach().clone()
-        self.temperature.requires_grad = True
-        try:
-            optimizer = torch.optim.Adam([self.temperature], lr=calibration_lr)
-            for _ in range(num_calibration_epochs):
-                optimizer.zero_grad()
-                with torch.no_grad():
-                    _, dists = self.model(calib_x, _name="calib_x")
-                dists = dists.to(self.device) / self.temperature.to(self.device)
-                loss = torch.nn.functional.cross_entropy(
-                    torch.neg(dists).to(self.device), targets
-                )
-                loss.backward()
-                optimizer.step()
-                with torch.no_grad():
-                    self.temperature.clamp_(min=MIN_TEMPERATURE)
-                if not bool(torch.isfinite(self.temperature).all()):
-                    raise ValueError(
-                        "The temperature became NaN or infinite: calibration_lr "
-                        f"({calibration_lr}) is too large, or the temperature is "
-                        "float16, in which Adam's eps of 1e-8 is 0. Pass a smaller "
-                        "calibration_lr, such as 0.01; a float16 temperature becomes "
-                        "float32 with model.temperature = model.temperature.float()."
+        with _eval_mode(self):
+            self.temperature.requires_grad = True
+            try:
+                optimizer = torch.optim.Adam([self.temperature], lr=calibration_lr)
+                for _ in range(num_calibration_epochs):
+                    optimizer.zero_grad()
+                    with torch.no_grad():
+                        _, dists = self.model(calib_x, _name="calib_x")
+                    dists = dists.to(self.device) / self.temperature.to(self.device)
+                    loss = torch.nn.functional.cross_entropy(
+                        torch.neg(dists).to(self.device), targets
                     )
-        except BaseException:
-            with torch.no_grad():
-                self.temperature.copy_(initial_temperature)
-            raise
-        finally:
-            self.temperature.requires_grad = False
+                    loss.backward()
+                    optimizer.step()
+                    with torch.no_grad():
+                        self.temperature.clamp_(min=MIN_TEMPERATURE)
+                    if not bool(torch.isfinite(self.temperature).all()):
+                        raise ValueError(
+                            "The temperature became NaN or infinite: calibration_lr "
+                            f"({calibration_lr}) is too large, or the temperature is "
+                            "float16, in which Adam's eps of 1e-8 is 0. Pass a smaller "
+                            "calibration_lr, such as 0.01; a float16 temperature becomes "
+                            "float32 with model.temperature = model.temperature.float()."
+                        )
+            except BaseException:
+                with torch.no_grad():
+                    self.temperature.copy_(initial_temperature)
+                raise
+            finally:
+                self.temperature.requires_grad = False
 
     def _fit_outlier_scores(
         self,

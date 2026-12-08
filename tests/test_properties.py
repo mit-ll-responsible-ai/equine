@@ -1,0 +1,294 @@
+# Copyright 2024, MASSACHUSETTS INSTITUTE OF TECHNOLOGY
+# Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
+# SPDX-License-Identifier: MIT
+"""One property per invariant of the models and the utilities. Each property runs
+on generated inputs; a ``_defects`` test runs it on fixed inputs named by defect id.
+Trained models are built once per set of options and copied for each use."""
+
+import copy
+import functools
+from enum import Enum
+
+import numpy as np
+import pytest
+import torch
+from builders import quick_gp, quick_protonet
+from conftest import BasicEmbeddingModel, assert_model_unchanged, model_state
+from golden_data import CLASSES, FEATURES
+from hypothesis import given, reject, strategies as st
+from torch.utils.data import TensorDataset
+from torchmetrics.classification import MulticlassAccuracy
+
+import equine as eq
+
+BUILD = {
+    "protonet": quick_protonet,
+    "gp": functools.partial(quick_gp, vis_support=True),
+}
+both_kinds = pytest.mark.parametrize("kind", list(BUILD))
+F64 = torch.float64
+UNIT, FULL = eq.CovType.UNIT, eq.CovType.FULL
+
+
+def defects(run, rows):
+    """A test that calls ``run(*arguments)`` (the body of ``run`` when it is a
+    Hypothesis test) for the arguments of each defect id in ``rows``, one test id per
+    defect."""
+    run = getattr(getattr(run, "hypothesis", run), "inner_test", run)
+
+    @pytest.mark.parametrize("arguments", rows.values(), ids=list(rows))
+    def test(arguments):
+        run(*arguments)
+
+    return test
+
+
+@functools.cache
+def _built(kind, **options):
+    model, x, y = BUILD[kind](**options)
+    # The first prediction fills the GP's cached covariance.
+    model.predict(x)
+    return model, x, y
+
+
+def trained(kind, **options):
+    """A copy of the model ``BUILD[kind](**options)`` trains, and its data."""
+    model, x, y = _built(kind, **options)
+    return copy.deepcopy(model), x, y
+
+
+def same(a, b, classes=0.0, ood=0.0):
+    """Whether two predictions have one dtype and differ by at most the tolerances."""
+    pairs = ((a.classes, b.classes, classes), (a.ood_scores, b.ood_scores, ood))
+    return all(
+        s.dtype == t.dtype and s.shape == t.shape and bool(((s - t).abs() <= e).all())
+        for s, t, e in pairs
+    )
+
+
+def assert_same_model(model, other, x):
+    """``other`` predicts, is set (plain public attributes of the model and of its
+    inner module) and stores what ``model`` does, bit for bit; its KDE objects and
+    the time it was trained at may differ."""
+    assert same(model.predict(x), other.predict(x))
+    plain = (bool, int, float, str, Enum, list, type(None))
+    settings = [
+        {
+            (depth, name): value
+            for depth, holder in enumerate((m, m.model))
+            for name, value in vars(holder).items()
+            if isinstance(value, plain) and name[0] != "_"
+        }
+        for m in (model, other)
+    ]
+    assert settings[0] == settings[1]
+    own = {k: model_state(other)[k] for k in ("outlier_score_kde", "train_summary")}
+    assert_model_unchanged(other, {**model_state(model), **own})
+    dated = ({**m.train_summary, "dateTrained": None} for m in (model, other))
+    assert next(dated) == next(dated)
+
+
+def entries(kind, model, x, y):
+    """The public entry point ``train_model`` of the model ``kind`` as ``{name:
+    (function, valid keyword arguments)}`` for ``model`` and its data."""
+    data = TensorDataset(x, y)
+    if kind == "gp":
+        train = functools.wraps(model.train_model)(
+            lambda **kw: model.train_model(**kw)["val_metrics"]
+        )
+        fit = dict(dataset=TensorDataset(x.repeat(2, 1), y.repeat(2)), num_epochs=1)
+        fit |= dict(loss_fn=torch.nn.CrossEntropyLoss(), batch_size=32, support_size=5)
+        fit |= dict(opt=torch.optim.SGD(model.parameters(), lr=0.05), vis_support=True)
+        fit |= dict(validation_dataset=data, val_metrics=[MulticlassAccuracy(CLASSES)])
+    else:
+        train = model.train_model
+        fit = dict(dataset=data, num_episodes=2, calib_frac=0.2, support_size=10)
+        fit |= dict(way=3, episode_size=30, calibration_lr=0.01)
+    return {"train_model": (train, fit)}
+
+
+def call(kind, model, x, y, name, seed=0):
+    """Seed torch and call the entry point ``name`` of ``model`` with its valid
+    arguments."""
+    function, valid = entries(kind, model, x, y)[name]
+    torch.manual_seed(seed)
+    return function(**valid)
+
+
+def lists(elements, size, **options):
+    return st.lists(elements, min_size=size, max_size=size, **options)
+
+
+LABELS = lists(st.integers(-9, 99), CLASSES, unique=True)
+COVARIANCES = {
+    "pred_cov_type": st.sampled_from(eq.CovType),
+    "ood_cov_type": st.sampled_from(eq.CovType),
+    "cov_reg_type": st.sampled_from(["epsilon", "shared"]),
+    "ood_distance": st.sampled_from(["rmd_sq", "rmd_sqrt"]),
+    "relative_mahal": st.booleans(),
+}
+
+
+@both_kinds
+@given(labels=LABELS)
+def test_equivariance(kind, labels):
+    """Each row of a batch predicts alone, as a batch of one and (GP) unbatched,
+    what it predicts in the batch, within 1e-6 (classes) and 1e-5 (OOD scores), 8
+    and 80 float32 epsilons; forward gives predict's classes (the GP's as logits).
+    Relabelling a Protonet's classes by an injective map permutes its columns and
+    keeps its OOD scores and calibrated temperature."""
+
+    def close(a, b, rows=slice(None), columns=slice(None)):
+        assert torch.allclose(a.classes, b.classes[rows][:, columns], rtol=0, atol=1e-6)
+        assert torch.allclose(a.ood_scores, b.ood_scores[rows], rtol=0, atol=1e-5)
+
+    options = {"use_temperature": True} if kind == "protonet" else {}
+    model, x, y = trained(kind, **options)
+    batch = x[::15]
+    out = model.predict(batch)
+    forward = model(batch).softmax(1) if kind == "gp" else model(batch)
+    assert torch.equal(forward, out.classes)
+    for row, single in enumerate(batch):
+        for alone in [single[None]] + [single] * (kind == "gp"):
+            close(model.predict(alone), out, slice(row, row + 1))
+    if kind == "protonet":
+        renamed, columns = copy.deepcopy(model), torch.tensor(labels).argsort()
+        for clone, new in (
+            (model, y),
+            (renamed, torch.tensor(labels)[y.long()].float()),
+        ):
+            torch.manual_seed(0)
+            clone.update_support(x[1::2], new[1::2], calib_x=x[::2], calib_y=new[::2])
+            clone.calibrate_temperature(x[::2], new[::2])
+        close(renamed.predict(x), model.predict(x), columns=columns)
+        assert torch.allclose(renamed.temperature, model.temperature, rtol=1e-5)
+
+
+@both_kinds
+@given(labels=LABELS, start=st.integers(0, 3), step=st.integers(1, 3))
+def test_support_equivalence(kind, labels, start, step):
+    """A trained model given a generated support predicts, and has the prototypes,
+    of a model with its weights that had no support before; its support and its
+    outlier KDEs have the new support's labels."""
+    model, x, y = trained(kind)
+    sx, sy, extra = x[start::step], y[start::step], {"support_size": 5}
+    if kind == "protonet":
+        sy, extra = torch.tensor(labels)[sy.long()].float(), {"calib_frac": 0.25}
+        fresh = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
+        fresh.load_state_dict(model.state_dict())
+    else:
+        fresh = trained(kind, vis_support=False)[0]
+    for clone in (model, fresh):
+        torch.manual_seed(start)
+        clone.update_support(sx, sy, **extra)
+    assert same(model.predict(x), fresh.predict(x))
+    assert torch.equal(model.get_prototypes(), fresh.get_prototypes())
+    kept = getattr(model, "outlier_score_kde", model.get_support())
+    assert list(kept) == list(model.get_support()) == sorted(set(sy.long().tolist()))
+
+
+@both_kinds
+@given(seed=st.integers(0, 2**31 - 1))
+def test_determinism(kind, seed):
+    """Two builds with one seed store and predict the same bits; training further
+    gives the same bits whether or not the model had predicted."""
+    first, x, y = BUILD[kind](seed=seed)
+    second, fresh = BUILD[kind](seed=seed)[0], BUILD[kind](seed=seed)[0]
+    assert_same_model(first, second, x)
+    for model in (fresh, second):
+        call(kind, model, x, y, "train_model", seed)
+    assert_same_model(fresh, second, x)
+
+
+def covariances(groups, kind, shared, epsilon):
+    """The covariance matrix of each group of rows: identity, diagonal or full,
+    shrunk towards the pooled covariance when ``shared``, plus ``epsilon``."""
+    width = groups[0].shape[1]
+    if kind == UNIT:
+        return [np.eye(width)] * len(groups)
+    covs = [np.cov(g.T) if kind == FULL else np.diag(g.var(0, ddof=1)) for g in groups]
+    if shared:
+        weighted = sum((len(g) - 1) * c for g, c in zip(groups, covs))
+        pooled = weighted / (sum(map(len, groups)) - len(groups))
+        covs = [(len(g) * c + pooled) / (len(g) + 1) for g, c in zip(groups, covs)]
+    return [c + epsilon * np.eye(width) for c in covs]
+
+
+def distances(rows, means, covs, epsilon):
+    """``sqrt(d**2 + epsilon)`` for the Mahalanobis distance ``d`` of each row to
+    each mean."""
+    gaps = (rows[:, None] - np.stack(means)).swapaxes(0, 1)
+    solved = [np.linalg.solve(c, g.T).T for c, g in zip(covs, gaps)]
+    return np.sqrt((gaps * np.stack(solved)).sum(-1).T + epsilon)
+
+
+@pytest.mark.parametrize("kind", [*BUILD, "utils"])
+@given(
+    options=st.fixed_dictionaries(COVARIANCES),
+    seed=st.integers(0, 99),
+    rows=st.integers(2, 30),
+)
+def test_reference(kind, options, seed, rows):
+    """A float64 model's stored quantities and predictions equal a NumPy reference
+    within 1e-8: the Protonet's covariances and class probabilities, and its outlier
+    scores, within 1e-8, between scipy's KDE integral at the reference statistic
+    moved either way by 1e-6 times one plus its magnitude, for generated covariance
+    settings and a support with classes of
+    different sizes; the GP's precision matrix. The Brier score, the skill score
+    and the Mahalanobis distance of generated inputs equal their definitions."""
+    close = functools.partial(np.testing.assert_allclose, rtol=1e-8, atol=1e-8)
+    rng = np.random.default_rng(seed)
+    if kind == "utils":
+        p, t = rng.dirichlet(np.ones(CLASSES), rows), rng.integers(0, CLASSES, rows)
+        y_hat, y_test = torch.tensor(p), torch.tensor(t)
+        brier, chance = (
+            ((q - np.eye(CLASSES)[t]) ** 2).sum(1).mean() for q in (p, 1 / CLASSES)
+        )
+        close(eq.brier_score(y_hat, y_test), brier)
+        close(eq.brier_skill_score(y_hat, y_test), 1 - brier / chance)
+        x, root = rng.normal(size=(CLASSES, 4, rows)), rng.normal(size=(CLASSES, 4, 4))
+        cov = root @ root.swapaxes(1, 2) + np.eye(4)
+        nosq = eq.mahalanobis_distance_nosq(torch.tensor(x), torch.tensor(cov))
+        return close(nosq, np.einsum("cde,cdf,cfe->ce", x, np.linalg.inv(cov), x))
+    try:
+        model, x, y = trained(
+            kind, dtype=F64, **(options if kind == "protonet" else {})
+        )
+        if kind == "protonet":
+            torch.manual_seed(seed)
+            model.update_support(x[rows:], y[rows:], calib_frac=0.2)
+    except ValueError:
+        reject()
+    out = model.predict(x)
+    emb = out.embeddings.numpy()
+    if kind == "gp":
+        ridge = model.model.ridge_penalty * np.eye(emb.shape[1])
+        return close(model.model.precision, ridge + emb.T @ emb)
+    inner, shared = model.model, options["cov_reg_type"] == "shared"
+    groups = [e.numpy() for e in inner.support_embeddings.values()]
+    covs = covariances(groups, inner.pred_cov_type, shared, inner.epsilon)
+    stored = inner.covariance.numpy()
+    close(stored if stored.ndim == 3 else [np.diag(c) for c in stored], covs)
+    dist = distances(emb, [g.mean(0) for g in groups], covs, inner.epsilon)
+    close(out.classes, np.exp(-dist) / np.exp(-dist).sum(1, keepdims=True))
+    pooled = [np.concatenate(groups)]
+    spread = covariances(pooled, inner.ood_cov_type, False, inner.epsilon)
+    null = distances(emb, [pooled[0].mean(0)], spread, inner.epsilon)[:, 0]
+    statistic = dist.min(1)
+    if options["relative_mahal"]:
+        power = 2 if options["ood_distance"] == "rmd_sq" else 1
+        statistic = statistic**power - null**power
+    kdes = [model.outlier_score_kde[label] for label in inner.support_embeddings]
+    nearest, slack = dist.argmin(1), 1e-6 * (1 + abs(statistic))
+    scores = [
+        np.array([kdes[c].integrate_box_1d(-np.inf, s) for c, s in zip(nearest, edge)])
+        for edge in (statistic - slack, statistic + slack)
+    ]
+    found = out.ood_scores.numpy()
+    assert ((scores[0] - 1e-8 <= found) & (found <= scores[1] + 1e-8)).all()
+
+
+REFERENCE = {
+    "float64-brier-skill-score": ("utils", dict.fromkeys(COVARIANCES), 0, 2),
+}
+test_reference_defects = defects(test_reference, REFERENCE)

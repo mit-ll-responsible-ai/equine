@@ -1255,7 +1255,7 @@ def brier_skill_score(y_hat: torch.Tensor, y_test: torch.Tensor) -> float:
     """
     _require_same_length(y_hat, y_test, "y_hat", "y_test")
     _, num_classes = y_hat.size()
-    random_guess = (1.0 / num_classes) * torch.ones(y_hat.size(), device=y_hat.device)
+    random_guess = torch.full_like(y_hat, 1.0 / num_classes)
     bs0 = brier_score(random_guess, y_test)
     bs1 = brier_score(y_hat, y_test)
     bss = 1.0 - bs1 / bs0

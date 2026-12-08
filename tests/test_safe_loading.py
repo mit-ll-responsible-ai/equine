@@ -32,6 +32,7 @@ from conftest import (
     assert_predictions_close,
 )
 from safetensors.torch import save_file
+from scipy.stats import gaussian_kde
 
 import equine as eq
 import equine.upgrade
@@ -1261,6 +1262,34 @@ def test_a_converted_file_that_reads_back_different_is_not_kept(
         _upgrade(path)
     assert Path(path).read_bytes() == before
     assert os.listdir(tmp_path) == ["m.eq"]
+
+
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+def test_the_repair_for_a_weighted_outlier_kde_lets_the_file_convert(tmp_path) -> None:
+    """A legacy file whose outlier KDE has unequal weights is refused; the repair the
+    refusal names, followed with only the file, converts it."""
+    model, X = _trained_protonet()
+    points = model.outlier_score_kde[0].dataset
+    weights = np.arange(1.0, points.shape[1] + 1)
+    model.outlier_score_kde[0] = gaussian_kde(points, weights=weights)
+    path = str(tmp_path / "m.eq")
+    _write_legacy_protonet_file(model, path)
+    with pytest.raises(
+        ValueError,
+        match=re.escape("outlier_kde[0] has unequal weights")
+        + ".*"
+        + re.escape(
+            "read it with `torch.load(path, map_location='cpu', weights_only=False)`"
+        ),
+    ):
+        _upgrade(path)
+
+    repaired = torch.load(path, map_location="cpu", weights_only=False)
+    repaired["outlier_kde"][0] = gaussian_kde(repaired["outlier_kde"][0].dataset)
+    torch.save(repaired, path)
+    assert _upgrade(path) == path
+    model.outlier_score_kde[0] = repaired["outlier_kde"][0]
+    _assert_same_predictions(model, eq.load_equine_model(path), X)
 
 
 @pytest.mark.parametrize("tag", ["cpu", "meta"])

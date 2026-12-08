@@ -12,7 +12,12 @@ import numpy as np
 import pytest
 import torch
 from beartype.roar import BeartypeCallHintParamViolation
-from conftest import BasicEmbeddingModel, script_module
+from conftest import (
+    BasicEmbeddingModel,
+    epochs_message,
+    lr_message,
+    positive_int_message,
+)
 from hypothesis import given, settings, strategies as st
 
 import equine as eq
@@ -22,17 +27,6 @@ from equine.utils import (
     _require_calibration_settings,
     _require_fraction,
 )
-
-
-class _NoAnnotationModel(torch.nn.Module):
-    """An nn.Module whose class declares no annotations."""
-
-    def __init__(self, in_dim: int, out_dim: int) -> None:
-        super().__init__()
-        self.linear = torch.nn.Linear(in_dim, out_dim)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.linear(x)
 
 
 @st.composite
@@ -127,10 +121,6 @@ def _rows_of(train_y, labels):
     return {label: torch.argwhere(train_y == label).reshape(-1) for label in labels}
 
 
-def _positive_int_message(name, shown):
-    return f"{name} must be a positive integer (an int >= 1, not a bool); got {shown}."
-
-
 def _same_length_message(x_name, x_rows, y_name, y_labels):
     return (
         f"{x_name} has {x_rows} row(s) and {y_name} {y_labels} label(s); give "
@@ -150,19 +140,19 @@ def _no_row_dimension_message(name):
     [
         pytest.param(
             {"support_size": 0},
-            _positive_int_message("support_size", "int 0"),
+            positive_int_message("support_size", "int 0"),
             {"support_size": 2},
             id="support_size=0",
         ),
         pytest.param(
             {"support_size": -1},
-            _positive_int_message("support_size", "int -1"),
+            positive_int_message("support_size", "int -1"),
             {"support_size": 2},
             id="support_size=-1",
         ),
         pytest.param(
             {"support_size": True},
-            _positive_int_message("support_size", "bool"),
+            positive_int_message("support_size", "bool"),
             {"support_size": 1},
             id="support_size=True",
         ),
@@ -318,37 +308,37 @@ def test_generate_support_accepts_a_support_of_every_row(train_y, support_size) 
     [
         pytest.param(
             {"support_size": 0},
-            _positive_int_message("support_size", "int 0"),
+            positive_int_message("support_size", "int 0"),
             {"support_size": 1},
             id="support_size=0",
         ),
         pytest.param(
             {"support_size": -1},
-            _positive_int_message("support_size", "int -1"),
+            positive_int_message("support_size", "int -1"),
             {"support_size": 2},
             id="support_size=-1",
         ),
         pytest.param(
             {"support_size": True},
-            _positive_int_message("support_size", "bool"),
+            positive_int_message("support_size", "bool"),
             {"support_size": 1},
             id="support_size=True",
         ),
         pytest.param(
-            {"way": 0}, _positive_int_message("way", "int 0"), {"way": 2}, id="way=0"
+            {"way": 0}, positive_int_message("way", "int 0"), {"way": 2}, id="way=0"
         ),
         pytest.param(
-            {"way": -1}, _positive_int_message("way", "int -1"), {"way": 2}, id="way=-1"
+            {"way": -1}, positive_int_message("way", "int -1"), {"way": 2}, id="way=-1"
         ),
         pytest.param(
             {"episode_size": 0},
-            _positive_int_message("episode_size", "int 0"),
+            positive_int_message("episode_size", "int 0"),
             {"episode_size": 6},
             id="episode_size=0",
         ),
         pytest.param(
             {"episode_size": -3},
-            _positive_int_message("episode_size", "int -3"),
+            positive_int_message("episode_size", "int -3"),
             {"episode_size": 6},
             id="episode_size=-3",
         ),
@@ -707,23 +697,11 @@ def test_require_fraction_refuses_what_is_not_a_number_between_0_and_1(
     assert _require_fraction(0.25, "calib_frac") is None
 
 
-_EPOCHS_MESSAGE = (
-    "num_calibration_epochs must be a non-negative integer (an int >= 0, not a bool; "
-    "0 leaves the temperature unchanged); got {}."
-)
-_LR_MESSAGE = (
-    "calibration_lr must be a finite float above 0 (not an int or a bool), such as "
-    "0.01 or 1.0; got {}."
-)
-
-
 @pytest.mark.parametrize(
     ("epochs", "lr", "message"),
     [
         *[
-            pytest.param(
-                value, 0.01, _EPOCHS_MESSAGE.format(shown), id=f"epochs-{name}"
-            )
+            pytest.param(value, 0.01, epochs_message(shown), id=f"epochs-{name}")
             for value, shown, name in (
                 (-1, "int -1", "negative"),
                 (True, "bool", "bool"),
@@ -733,7 +711,7 @@ _LR_MESSAGE = (
             )
         ],
         *[
-            pytest.param(1, value, _LR_MESSAGE.format(repr(value)), id=f"lr-{name}")
+            pytest.param(1, value, lr_message(value), id=f"lr-{name}")
             for value, name in (
                 (0, "int-0"),
                 (1, "int-1"),
@@ -784,21 +762,6 @@ def test_stratified_split_imbalanced_classes():
 
     assert torch.all(actual_train_counts == expected_train_counts)
     assert torch.all(actual_test_counts == expected_test_counts)
-
-
-@given(
-    in_dim=st.integers(min_value=1, max_value=16),
-    out_dim=st.integers(min_value=1, max_value=16),
-    batch=st.integers(min_value=1, max_value=8),
-)
-@settings(deadline=None, max_examples=5)
-def test_script_module_scripts_a_module_without_class_annotations(
-    in_dim, out_dim, batch
-):
-    model = _NoAnnotationModel(in_dim, out_dim)
-    scripted = script_module(model)
-    x = torch.rand(batch, in_dim)
-    assert torch.allclose(scripted(x), model(x))
 
 
 def _probs(rows):
@@ -1128,15 +1091,6 @@ def test_generate_episode_names_a_large_integer_label_exactly() -> None:
     train_x = torch.rand(9, 2)
     train_y = torch.tensor([1234567] * 4 + [7] * 5)
     with pytest.raises(ValueError, match="Class 1234567 has 4 examples"):
-        eq.utils.generate_episode(
-            train_x, train_y, support_size=4, way=2, episode_size=4
-        )
-
-
-def test_generate_episode_needs_a_query_example_per_class() -> None:
-    train_x = torch.rand(8, 2)
-    train_y = torch.tensor([0, 0, 0, 0, 1, 1, 1, 1])
-    with pytest.raises(ValueError, match="Class 0 has 4 examples"):
         eq.utils.generate_episode(
             train_x, train_y, support_size=4, way=2, episode_size=4
         )

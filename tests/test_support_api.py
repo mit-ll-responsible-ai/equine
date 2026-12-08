@@ -21,7 +21,13 @@ import pytest
 import torch
 from beartype.roar import BeartypeCallHintParamViolation
 from builders import quick_gp, quick_protonet
-from conftest import BasicEmbeddingModel, assert_model_unchanged, model_state
+from conftest import (
+    BasicEmbeddingModel,
+    assert_model_unchanged,
+    calib_frac_message,
+    model_state,
+    positive_int_message,
+)
 from golden_data import CLASSES, FEATURES, separable_dataset
 
 import equine as eq
@@ -192,10 +198,6 @@ def _rows_and_labels_message(rows: int, labels: int) -> str:
     )
 
 
-def _calib_frac_message(value: object) -> str:
-    return f"calib_frac must be a number strictly between 0 and 1; got {value!r}."
-
-
 def _longer(x: torch.Tensor) -> torch.Tensor:
     return torch.cat([x, x[:10] + 100.0])
 
@@ -206,7 +208,7 @@ def _longer(x: torch.Tensor) -> torch.Tensor:
         *[
             pytest.param(
                 lambda x, y, value=value: {"calib_frac": value},
-                _calib_frac_message(value),
+                calib_frac_message(value),
                 lambda x, y: {"calib_frac": 0.5},
                 id=f"calib_frac={value}",
             )
@@ -214,7 +216,7 @@ def _longer(x: torch.Tensor) -> torch.Tensor:
         ],
         pytest.param(
             lambda x, y: {"calib_frac": 1.5, **_calibration_set(x, y)},
-            _calib_frac_message(1.5),
+            calib_frac_message(1.5),
             lambda x, y: {"calib_frac": None},
             id="calib_frac=1.5-with-calib_x",
         ),
@@ -294,7 +296,7 @@ def test_protonet_update_support_refuses_bad_input(changes, message, repair) -> 
             pytest.param(
                 value,
                 ValueError,
-                _calib_frac_message(value),
+                calib_frac_message(value),
                 marks=pytest.mark.skipif(
                     __debug__, reason="beartype refuses an int calib_frac first"
                 ),
@@ -322,33 +324,26 @@ def test_protonet_update_support_refuses_an_int_calib_frac(
     assert list(model.get_support()) == list(range(CLASSES))
 
 
-def _support_size_message(shown: str) -> str:
-    return (
-        "support_size must be a positive integer (an int >= 1, not a bool); got "
-        f"{shown}."
-    )
-
-
 @pytest.mark.parametrize(
     ("changes", "message", "repair", "rows"),
     [
         pytest.param(
             lambda x, y: {"support_size": 0},
-            _support_size_message("int 0"),
+            positive_int_message("support_size", "int 0"),
             lambda x, y: {"support_size": 5},
             5,
             id="support_size=0",
         ),
         pytest.param(
             lambda x, y: {"support_size": -1},
-            _support_size_message("int -1"),
+            positive_int_message("support_size", "int -1"),
             lambda x, y: {"support_size": 5},
             5,
             id="support_size=-1",
         ),
         pytest.param(
             lambda x, y: {"support_size": True},
-            _support_size_message("bool"),
+            positive_int_message("support_size", "bool"),
             lambda x, y: {"support_size": 5},
             5,
             id="support_size=True",

@@ -61,7 +61,8 @@
   EQUINE's metrics, #201, #205), tqdm `>= 4.66.3`, beartype `>= 0.22.1`
   (`>= 0.23` on Python 3.15) and icontract `>= 2.6.2`. safetensors `>= 0.5.0` is a
   new dependency (model files are safetensors files, see below). The `tests` extra needs
-  pytest `>= 7.3.2` and pytest-cov `>= 4.0`.
+  pytest `>= 7.3.2` and pytest-cov `>= 4.0`, and hypothesis `>= 6.105` with no
+  upper bound (0.1.8 capped it below 6.151).
 - The `tests` extra holds what the test suite needs, now including
   `pytest-xdist`; `pre-commit` and `codespell` move to a new `dev` extra
   (`pip install -e '.[dev]'`). The package metadata uses the PEP 639 license

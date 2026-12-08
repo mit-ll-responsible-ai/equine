@@ -15,11 +15,13 @@ from conftest import (
     assert_model_unchanged,
     assert_on_device,
     assert_valid_prediction,
+    epochs_message,
     generate_random_string_list,
     labels_of_kind,
+    lr_message,
     model_state,
+    positive_int_message,
     random_dataset,
-    stored_tensors,
     use_basic_embedding_model,
     use_save_load_model_tests,
 )
@@ -35,21 +37,6 @@ def _sgd(model):
         model.parameters(), lr=0.001, momentum=0.9, weight_decay=0.0001
     )
     return torch.nn.CrossEntropyLoss(), optimizer
-
-
-@given(random_dataset=random_dataset())
-@settings(deadline=None, max_examples=10)
-def test_equine_gp_train_from_scratch(random_dataset) -> None:
-    dataset, num_classes, X, embedding_model, _ = use_basic_embedding_model(
-        random_dataset
-    )
-
-    model = eq.EquineGP(embedding_model, num_classes, num_classes)
-    loss_fn, optimizer = _sgd(model)
-    _ = model.train_model(dataset, loss_fn, optimizer, num_epochs=2)
-
-    batch = X[1:10]
-    assert_valid_prediction(model.predict(batch), len(batch), num_classes)
 
 
 @given(random_dataset=random_dataset())
@@ -152,9 +139,7 @@ def test_equine_gp_save_load_with_temperature(random_dataset) -> None:
     assert calibrated > 0
 
     new_model = use_save_load_model_tests(model, X)
-    assert new_model.temperature.item() == pytest.approx(calibrated), (
-        "temperature changed on reload"
-    )
+    assert new_model.temperature.item() == calibrated, "temperature changed on reload"
 
 
 @given(random_dataset=random_dataset())
@@ -182,10 +167,9 @@ def test_equine_gp_save_load_with_vis(random_dataset) -> None:
     assert model.support.keys() == new_model.get_support().keys(), (
         "Support keys changed on reload"
     )
-    assert (
-        torch.nn.functional.mse_loss(model.prototypes, new_model.get_prototypes())
-        <= 1e-7
-    ), "Prototypes changed on reload"
+    assert torch.equal(model.prototypes, new_model.get_prototypes()), (
+        "Prototypes changed on reload"
+    )
 
 
 @given(random_dataset=random_dataset())
@@ -1240,19 +1224,6 @@ def test_predict_refuses_a_model_that_has_seen_too_little_data() -> None:
         model.predict(torch.rand(2, FEATURES))
 
 
-def _assert_no_autograd_history(model) -> None:
-    """Every tensor ``stored_tensors`` finds on ``model`` has no grad_fn."""
-    for name, t in stored_tensors(model).items():
-        assert t.grad_fn is None, f"{name} still has a grad_fn"
-
-
-def test_equine_gp_deepcopy_after_training_with_vis_support() -> None:
-    """A GP trained with ``vis_support=True`` keeps no autograd history."""
-    model, _, _ = quick_gp(vis_support=True, support_size=10)
-    _assert_no_autograd_history(model)
-    copy.deepcopy(model)
-
-
 def test_laplace_jl_projects_through_its_own_random_matrix_after_deepcopy() -> None:
     """A deep copy's projection reads its own ``random_matrix``."""
     model, _, _ = quick_gp()
@@ -1442,13 +1413,6 @@ def _rows_of_each_class(rows_per_class: int) -> torch.utils.data.TensorDataset:
     return torch.utils.data.TensorDataset(*dataset[rows])
 
 
-def _support_size_message(shown: str) -> str:
-    return (
-        "support_size must be a positive integer (an int >= 1, not a bool); got "
-        f"{shown}."
-    )
-
-
 @pytest.mark.parametrize(
     ("rows_per_class", "options", "message", "repair"),
     [
@@ -1456,7 +1420,7 @@ def _support_size_message(shown: str) -> str:
             pytest.param(
                 40,
                 {"batch_size": 32, "vis_support": True, "support_size": value},
-                _support_size_message(shown),
+                positive_int_message("support_size", shown),
                 {"support_size": 5},
                 id=f"vis_support-support_size={value}",
             )
@@ -1530,20 +1494,6 @@ def test_train_model_without_vis_support_does_not_read_support_size(
     assert model.predict(dataset.tensors[0][:5]).classes.shape == (5, CLASSES)
 
 
-def _epochs_message(shown: str) -> str:
-    return (
-        "num_calibration_epochs must be a non-negative integer (an int >= 0, not a "
-        f"bool; 0 leaves the temperature unchanged); got {shown}."
-    )
-
-
-def _lr_message(value: object) -> str:
-    return (
-        "calibration_lr must be a finite float above 0 (not an int or a bool), such as "
-        f"0.01 or 1.0; got {value!r}."
-    )
-
-
 @pytest.mark.parametrize(
     ("trained", "changes", "message", "repair"),
     [
@@ -1551,7 +1501,7 @@ def _lr_message(value: object) -> str:
             pytest.param(
                 True,
                 {"num_calibration_epochs": value},
-                _epochs_message(shown),
+                epochs_message(shown),
                 {"num_calibration_epochs": 1},
                 id=f"num_calibration_epochs={value}",
             )
@@ -1561,7 +1511,7 @@ def _lr_message(value: object) -> str:
             pytest.param(
                 True,
                 {"calibration_lr": value},
-                _lr_message(value),
+                lr_message(value),
                 {"calibration_lr": 0.01},
                 id=f"calibration_lr={value}",
             )
@@ -1647,17 +1597,17 @@ def test_calibrate_model_refuses_bad_input(trained, changes, message, repair) ->
                 id=f"{name}-python-O",
             )
             for changes, name, message in (
-                ({"calibration_lr": 0}, "int-calibration_lr-0", _lr_message(0)),
-                ({"calibration_lr": 1}, "int-calibration_lr-1", _lr_message(1)),
+                ({"calibration_lr": 0}, "int-calibration_lr-0", lr_message(0)),
+                ({"calibration_lr": 1}, "int-calibration_lr-1", lr_message(1)),
                 (
                     {"calibration_lr": True},
                     "bool-calibration_lr",
-                    _lr_message(True),
+                    lr_message(True),
                 ),
                 (
                     {"num_calibration_epochs": 1.0},
                     "float-num_calibration_epochs",
-                    _epochs_message("float"),
+                    epochs_message("float"),
                 ),
             )
         ],

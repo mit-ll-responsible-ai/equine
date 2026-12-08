@@ -17,6 +17,7 @@ from builders import quick_gp, quick_protonet
 from conftest import (
     BasicEmbeddingModel,
     assert_on_device,
+    assert_predictions_close,
     assert_valid_prediction,
     available_devices,
     stored_tensors,
@@ -62,17 +63,6 @@ _WITH_SUPPORT = pytest.mark.parametrize(
 )
 
 
-def _assert_same_predictions(
-    expected: eq.EquineOutput, actual: eq.EquineOutput
-) -> None:
-    torch.testing.assert_close(
-        actual.classes.cpu(), expected.classes.cpu(), atol=1e-5, rtol=0
-    )
-    torch.testing.assert_close(
-        actual.ood_scores.cpu(), expected.ood_scores.cpu(), atol=1e-5, rtol=0
-    )
-
-
 # --- both classes -------------------------------------------------------------
 
 
@@ -101,7 +91,7 @@ def test_save_load_round_trip(build, device, tmp_path):
     for loaded in (eq.load_equine_model(path), type(model).load(path, device)):
         # Every stored tensor is on the device, seen_data included.
         assert_on_device(loaded, device)
-        _assert_same_predictions(before, loaded.predict(x[:5]))
+        assert_predictions_close(before, loaded.predict(x[:5]))
 
 
 # --- EquineGP -----------------------------------------------------------------
@@ -170,7 +160,7 @@ def test_gp_seen_count_follows_load_state_dict(device):
     assert int(fresh.model.seen_data) == len(dataset)
     assert fresh.model._seen_count == len(dataset)
     fresh.eval()
-    _assert_same_predictions(trained.predict(x[:5]), fresh.predict(x[:5]))
+    assert_predictions_close(trained.predict(x[:5]), fresh.predict(x[:5]))
 
 
 @_WITH_SUPPORT
@@ -193,12 +183,7 @@ def test_to_moves_every_stored_tensor(build, device):
         assert {torch.device(d).type for d in named} == {torch.device(target).type}
         after = model.predict(x[:5])
         assert after.classes.device.type == torch.device(target).type
-        torch.testing.assert_close(
-            after.classes.cpu(), before.classes.cpu(), atol=1e-4, rtol=0
-        )
-        torch.testing.assert_close(
-            after.ood_scores.cpu(), before.ood_scores.cpu(), atol=1e-4, rtol=0
-        )
+        assert_predictions_close(before, after)
         # cdist checks that the embeddings and the prototypes share a device.
         torch.cdist(after.embeddings, model.get_prototypes())
 
@@ -288,7 +273,7 @@ def test_loaders_read_the_file_onto_the_cpu(build, device, tmp_path, monkeypatch
         loaded = loader(path, device)
         assert loaded.device == device
         assert_on_device(loaded, device)
-        _assert_same_predictions(before, loaded.predict(x[:5]))
+        assert_predictions_close(before, loaded.predict(x[:5]))
     assert read_onto == ["cpu", "cpu"]
 
 
@@ -670,7 +655,7 @@ def test_moving_a_cpu_model_that_records_cuda(build, move):
     move(model)
     assert [holder.device for holder in holders] == ["cpu"] * len(holders)
     assert_on_device(model, "cpu")
-    _assert_same_predictions(before, model.predict(x[:5]))
+    assert_predictions_close(before, model.predict(x[:5]))
 
 
 @pytest.mark.parametrize("device", devices())

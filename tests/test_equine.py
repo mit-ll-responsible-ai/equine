@@ -83,66 +83,37 @@ def test_validate_feature_label_names():
     )
 
 
-def test_validate_feature_label_names_bad_feature_names():
-    num_features = 3
-    num_classes = 5
-    embed_model = BasicEmbeddingModel(num_features, num_classes)
-
-    model = eq.EquineProtonet(
-        embed_model, num_classes, feature_names=["only one feature name"]
-    )
+@pytest.mark.parametrize(
+    "names, message",
+    [
+        (
+            {"feature_names": ["only one feature name"]},
+            "The length of feature_names (1) does not match the number of data "
+            "features (3). Update feature_names or set feature_names to None.",
+        ),
+        (
+            {"feature_names": ["too", "many", "feature", "names"]},
+            "The length of feature_names (4) does not match the number of data "
+            "features (3). Update feature_names or set feature_names to None.",
+        ),
+        (
+            {"label_names": ["not", "enough", "label", "names"]},
+            "The length of label_names (4) does not match the number of classes (5). "
+            "Update label_names or set label_names to None.",
+        ),
+        (
+            {"label_names": ["too", "many", "label", "names", "to", "pass", "test"]},
+            "The length of label_names (7) does not match the number of classes (5). "
+            "Update label_names or set label_names to None.",
+        ),
+    ],
+    ids=["too-few-features", "too-many-features", "too-few-labels", "too-many-labels"],
+)
+def test_validate_feature_label_names_refuses_a_wrong_length(names, message):
+    model = eq.EquineProtonet(BasicEmbeddingModel(3, 5), 5, **names)
     with pytest.raises(ValueError) as exc_info:
-        eq.Equine.validate_feature_label_names(
-            model, num_features=num_features, num_classes=num_classes
-        )
-    assert (
-        str(exc_info.value)
-        == "The length of feature_names (1) does not match the number of data features (3). Update feature_names or set feature_names to None."
-    )
-
-    model = eq.EquineProtonet(
-        embed_model, num_classes, feature_names=["too", "many", "feature", "names"]
-    )
-    with pytest.raises(ValueError) as exc_info:
-        eq.Equine.validate_feature_label_names(
-            model, num_features=num_features, num_classes=num_classes
-        )
-    assert (
-        str(exc_info.value)
-        == "The length of feature_names (4) does not match the number of data features (3). Update feature_names or set feature_names to None."
-    )
-
-
-def test_validate_feature_label_names_bad_label_names():
-    num_features = 3
-    num_classes = 5
-    embed_model = BasicEmbeddingModel(num_features, num_classes)
-
-    model = eq.EquineProtonet(
-        embed_model, num_classes, label_names=["not", "enough", "label", "names"]
-    )
-    with pytest.raises(ValueError) as exc_info:
-        eq.Equine.validate_feature_label_names(
-            model, num_features=num_features, num_classes=num_classes
-        )
-    assert (
-        str(exc_info.value)
-        == "The length of label_names (4) does not match the number of classes (5). Update label_names or set label_names to None."
-    )
-
-    model = eq.EquineProtonet(
-        embed_model,
-        num_classes,
-        label_names=["too", "many", "label", "names", "to", "pass", "test"],
-    )
-    with pytest.raises(ValueError) as exc_info:
-        eq.Equine.validate_feature_label_names(
-            model, num_features=num_features, num_classes=num_classes
-        )
-    assert (
-        str(exc_info.value)
-        == "The length of label_names (7) does not match the number of classes (5). Update label_names or set label_names to None."
-    )
+        eq.Equine.validate_feature_label_names(model, num_features=3, num_classes=5)
+    assert str(exc_info.value) == message
 
 
 BUILDERS = pytest.mark.parametrize(
@@ -218,7 +189,15 @@ def _assert_no_autograd_history(model) -> None:
         assert t.grad_fn is None, f"{name} still has a grad_fn"
 
 
-@BUILDERS
+@pytest.mark.parametrize(
+    "build",
+    [
+        quick_protonet,
+        quick_gp,
+        functools.partial(quick_gp, vis_support=True, support_size=10),
+    ],
+    ids=["protonet", "gp", "gp-vis_support"],
+)
 def test_a_trained_model_keeps_no_autograd_history(build) -> None:
     """A trained model keeps no autograd history; ``copy.deepcopy`` works."""
     model, _, _ = build()

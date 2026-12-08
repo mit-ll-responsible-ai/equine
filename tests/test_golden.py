@@ -33,8 +33,8 @@ GP_CLASSES = [
 ]
 GP_OOD = [0.64530332, 0.61999372, 0.63855637]
 
-# Absolute tolerance of every golden comparison (they pass rtol=0).
-GOLDEN_ATOL = 1e-6
+# Relative tolerance of every golden comparison (they pass atol=0).
+GOLDEN_RTOL = 1e-6
 
 
 @pytest.mark.parametrize(
@@ -49,17 +49,17 @@ def test_predictions_match_golden_values(make, expected_classes, expected_ood) -
         out = make().predict(query_batch())
     # class identity is platform-stable: one query per class, in class order
     assert out.classes.argmax(dim=1).tolist() == [0, 1, 2]
-    assert torch.allclose(
+    torch.testing.assert_close(
         out.classes,
         torch.tensor(expected_classes, dtype=out.classes.dtype),
-        atol=GOLDEN_ATOL,
-        rtol=0,
+        rtol=GOLDEN_RTOL,
+        atol=0,
     )
-    assert torch.allclose(
+    torch.testing.assert_close(
         out.ood_scores,
         torch.tensor(expected_ood, dtype=out.ood_scores.dtype),
-        atol=GOLDEN_ATOL,
-        rtol=0,
+        rtol=GOLDEN_RTOL,
+        atol=0,
     )
 
 

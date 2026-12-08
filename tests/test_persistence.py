@@ -26,6 +26,7 @@ from conftest import (
     archive_buffer,
     archive_tensor,
     assert_on_device,
+    assert_predictions_close,
     available_devices,
 )
 from golden_data import trained_protonet
@@ -115,8 +116,8 @@ def _rewrite(path: str, **changes) -> dict:
 
 def assert_same(a, b, X):
     oa, ob = a.predict(X[:8]), b.predict(X[:8])
-    assert torch.allclose(oa.classes, ob.classes, atol=1e-6)
-    assert torch.allclose(oa.ood_scores, ob.ood_scores, atol=1e-6)
+    assert torch.equal(oa.classes, ob.classes)
+    assert torch.equal(oa.ood_scores, ob.ood_scores)
 
 
 # --- data-only files -----------------------------------------------------------
@@ -203,15 +204,16 @@ def test_caller_supplied_architecture_overrides_recipe(tmp_path, train, cls) -> 
         assert len(str(err.value)) < 1000
 
 
+@pytest.mark.parametrize("device", ["cpu", "cpu:0"])
 @pytest.mark.parametrize("train, cls", TRAINERS)
-def test_load_onto_an_explicit_device_round_trips(tmp_path, train, cls) -> None:
+def test_load_onto_an_explicit_device_round_trips(tmp_path, train, cls, device) -> None:
     model, X = train(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
     for loader in (cls.load, eq.load_equine_model):
-        reloaded = loader(path, device="cpu")
+        reloaded = loader(path, device=device)
         assert isinstance(reloaded, cls)
-        assert reloaded.device == "cpu"
+        assert reloaded.device == device
         assert {p.device.type for p in reloaded.embedding_model.parameters()} == {"cpu"}
         assert_same(model, reloaded, X)
 
@@ -242,18 +244,6 @@ def test_requested_unavailable_device_is_refused(tmp_path, train, cls) -> None:
             ValueError, match="The requested device .* is not available on this machine"
         ):
             loader(path, device="cuda")
-
-
-@pytest.mark.parametrize("train, cls", TRAINERS)
-def test_requested_cpu_device_index_is_accepted(tmp_path, train, cls) -> None:
-    """``cpu:0`` loads like ``cpu``."""
-    model, X = train(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    for loader in (cls.load, eq.load_equine_model):
-        reloaded = loader(path, device="cpu:0")  # index 0 is always the CPU
-        assert reloaded.device == "cpu:0"
-        assert_same(model, reloaded, X)
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
@@ -303,13 +293,7 @@ def test_requested_mps_index_is_validated(tmp_path, train, cls) -> None:
             loader(path, device="mps:1")
         reloaded = loader(path, device="mps:0")
         assert reloaded.device == "mps:0"
-        expected, actual = model.predict(X[:8]), reloaded.predict(X[:8])
-        torch.testing.assert_close(
-            actual.classes.cpu(), expected.classes, atol=1e-4, rtol=0
-        )
-        torch.testing.assert_close(
-            actual.ood_scores.cpu(), expected.ood_scores, atol=1e-4, rtol=0
-        )
+        assert_predictions_close(model.predict(X[:8]), reloaded.predict(X[:8]))
 
 
 @pytest.mark.accelerator
@@ -342,13 +326,7 @@ def test_gp_saved_on_the_accelerator_loads_onto_cpu(tmp_path) -> None:
     ):
         assert loaded.device == "cpu"
         assert_on_device(loaded, "cpu")
-        actual = loaded.predict(X[:8])
-        torch.testing.assert_close(
-            actual.classes, expected.classes.cpu(), atol=1e-4, rtol=0
-        )
-        torch.testing.assert_close(
-            actual.ood_scores, expected.ood_scores.cpu(), atol=1e-4, rtol=0
-        )
+        assert_predictions_close(expected, loaded.predict(X[:8]))
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
@@ -1040,16 +1018,6 @@ def test_malformed_state_dict_is_refused(tmp_path, train, cls) -> None:
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
-def test_override_that_disagrees_with_weights_is_refused(tmp_path, train, cls) -> None:
-    model, _ = train(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    for loader in (cls.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match="does not match the weights"):
-            loader(path, embedding_model=eq.MLP(6, [4], 3))
-
-
-@pytest.mark.parametrize("train, cls", TRAINERS)
 @pytest.mark.parametrize("override", [False, True], ids=["recipe", "override"])
 def test_mismatch_errors_stay_bounded(tmp_path, train, cls, override) -> None:
     """A file-supplied parameter name of any length yields a short error."""
@@ -1338,7 +1306,7 @@ def test_support_slices_of_one_tensor_round_trip(tmp_path) -> None:
     """Support set by hand from slices of one tensor is saved label by label."""
     model, X = train_protonet(BasicEmbeddingModel(6, 3))
     base = X[:30].clone()
-    model.model.update_support(  # type: ignore[operator]
+    model.model.update_support(
         OrderedDict((label, base[10 * label : 10 * (label + 1)]) for label in range(3))
     )
     path = str(tmp_path / "m.eq")

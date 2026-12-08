@@ -7,7 +7,6 @@ import glob
 import io
 import math
 import os
-import sys
 import tempfile
 import warnings
 from random import choice
@@ -49,17 +48,7 @@ def pytest_collection_modifyitems(
 
 
 def script_module(module: torch.nn.Module) -> torch.jit.ScriptModule:
-    """``torch.jit.script`` for the tests' TorchScript embeddings.
-
-    On Python 3.14+ each submodule gets its class annotations copied onto the instance
-    before scripting.
-    """
-    if sys.version_info >= (3, 14):
-        for submodule in module.modules():
-            if "__annotations__" not in submodule.__dict__:
-                submodule.__dict__["__annotations__"] = dict(
-                    type(submodule).__annotations__
-                )
+    """``torch.jit.script`` for the tests' TorchScript embeddings."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", FutureWarning)  # torch's TorchScript notice
         return torch.jit.script(module)
@@ -211,7 +200,7 @@ def random_dataset(draw):
     cols = draw(st.integers(min_value=1, max_value=64))
     dataset_x = torch.rand(rows, cols)
     dataset_y = torch.arange(num_classes).repeat_interleave(rows_per_class).float()
-    dataset = torch.utils.data.TensorDataset(dataset_x, dataset_y)  # type: ignore
+    dataset = torch.utils.data.TensorDataset(dataset_x, dataset_y)
 
     # Each class keeps at least per_class_train rows after train_model holds out
     # round(calib_frac * r) of them; the sizes below fit within that.
@@ -352,6 +341,18 @@ def assert_on_device(model: eq.Equine, device: str) -> None:
     assert wrong == {}, f"tensors not on {device}: {wrong}"
 
 
+def assert_predictions_close(
+    expected: eq.EquineOutput, actual: eq.EquineOutput
+) -> None:
+    """Fail unless ``actual``'s classes and OOD scores are within 1e-5 of ``expected``'s,
+    compared on the CPU."""
+    for a, e in (
+        (actual.classes, expected.classes),
+        (actual.ood_scores, expected.ood_scores),
+    ):
+        torch.testing.assert_close(a.cpu(), e.cpu(), atol=1e-5, rtol=0)
+
+
 def use_save_load_model_tests(model, X):
     """Save, reload through load_equine_model, and assert predictions are unchanged.
 
@@ -363,13 +364,12 @@ def use_save_load_model_tests(model, X):
         model.save(path)
         new_model = eq.load_equine_model(path)
     new_output = new_model.predict(X[1:10])
-    assert (
-        torch.nn.functional.mse_loss(old_output.classes, new_output.classes) <= 1e-7
-    ), "Class predictions changed on reload"
-    assert (
-        torch.nn.functional.mse_loss(old_output.ood_scores, new_output.ood_scores)
-        <= 1e-7
-    ), "OOD predictions changed on reload"
+    assert torch.equal(old_output.classes, new_output.classes), (
+        "Class predictions changed on reload"
+    )
+    assert torch.equal(old_output.ood_scores, new_output.ood_scores), (
+        "OOD predictions changed on reload"
+    )
     return new_model
 
 
@@ -391,6 +391,32 @@ def labels_of_kind(y: torch.Tensor, kind: str) -> tuple[torch.Tensor, str]:
             y == 2, torch.nan, y.float()
         ), "must be whole numbers, got nan"
     return y.float()[:, None], r"must be 1-D, got shape \(\d+, 1\)"
+
+
+def positive_int_message(name: str, shown: str) -> str:
+    """The refusal of a ``name`` that is not a positive int; ``shown`` names the value."""
+    return f"{name} must be a positive integer (an int >= 1, not a bool); got {shown}."
+
+
+def calib_frac_message(value: object) -> str:
+    """The refusal of a ``calib_frac`` of ``value``."""
+    return f"calib_frac must be a number strictly between 0 and 1; got {value!r}."
+
+
+def epochs_message(shown: str) -> str:
+    """The refusal of a ``num_calibration_epochs`` that ``shown`` names."""
+    return (
+        "num_calibration_epochs must be a non-negative integer (an int >= 0, not a "
+        f"bool; 0 leaves the temperature unchanged); got {shown}."
+    )
+
+
+def lr_message(value: object) -> str:
+    """The refusal of a ``calibration_lr`` of ``value``."""
+    return (
+        "calibration_lr must be a finite float above 0 (not an int or a bool), such as "
+        f"0.01 or 1.0; got {value!r}."
+    )
 
 
 # return a list of random strings

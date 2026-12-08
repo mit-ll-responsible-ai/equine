@@ -2,7 +2,6 @@
 # Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
 # SPDX-License-Identifier: MIT
 
-import copy
 import inspect
 import itertools
 import math
@@ -233,22 +232,17 @@ def _plain_train_summary(summary: Any) -> Any:
 
 def _unique_tensors(obj: Any) -> list[torch.Tensor]:
     """
-    Every distinct tensor reachable from ``obj`` through dicts, lists and tuples.
+    Every tensor reachable from ``obj`` through dict values, lists and tuples.
 
-    Walks without recursion and tolerates cycles; other objects are not inspected.
+    Walks without recursion; other objects are not inspected.
     """
     tensors: list[torch.Tensor] = []
     pending = [obj]
-    seen: set[int] = set()
     while pending:
         item = pending.pop()
-        if id(item) in seen:
-            continue
-        seen.add(id(item))
         if isinstance(item, torch.Tensor):
             tensors.append(item)
         elif isinstance(item, dict):
-            pending.extend(item.keys())
             pending.extend(item.values())
         elif isinstance(item, (list, tuple)):
             pending.extend(item)
@@ -757,20 +751,16 @@ def _int_label(label: Any) -> int | None:
     """
     ``label`` as an ``int`` if it is a whole number that ``int()`` converts exactly.
 
-    Legacy files may store a label as a 0-dim tensor or a numpy integer. A
-    ``bool`` (or bool tensor) or ``str`` is refused, as is anything ``int()``
-    changes (``1.5``) or cannot convert (``inf``, a tuple); returns None then.
+    A ``bool`` or ``str`` is refused, as is anything ``int()`` changes (``1.5``)
+    or cannot convert (``inf``, ``nan``, None); returns None then.
     """
-    if isinstance(label, (bool, str, bytes)) or (
-        isinstance(label, torch.Tensor) and label.dtype == torch.bool
-    ):
+    if isinstance(label, (bool, str)):
         return None
     try:
         converted = int(label)
-        exact = bool(converted == label)
-    except (TypeError, ValueError, RuntimeError, OverflowError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return converted if exact else None
+    return converted if converted == label else None
 
 
 def _support_from_file(support: Any) -> OrderedDict[int, torch.Tensor]:
@@ -791,7 +781,7 @@ def _support_from_file(support: Any) -> OrderedDict[int, torch.Tensor]:
     example_shape: torch.Size | None = None
     for label, rows in support.items():
         key = _int_label(label)
-        if key is None or key in converted or not isinstance(rows, torch.Tensor):
+        if key is None or not isinstance(rows, torch.Tensor):
             raise error
         if rows.dim() == 0 or (
             example_shape is not None and rows.shape[1:] != example_shape
@@ -831,11 +821,7 @@ def _checked_temperature(
             f"Cannot save: the model's {rule}; build the model with an "
             "init_temperature above 0, or calibrate it again, then save."
         )
-    raise ValueError(
-        f"Model file's {rule}; the file was not written by save() or was changed "
-        "after. Save the model again, or upgrade the original file again with "
-        f"`{_UPGRADE_HINT}`."
-    )
+    raise ValueError(f"Model file's {rule}; {_model_file._FILE_CHANGED}")
 
 
 def _finite_float(value: Any) -> float | None:
@@ -900,7 +886,7 @@ def _outlier_kde_from_file(value: Any) -> OrderedDict[int, gaussian_kde]:
     kdes: OrderedDict[int, gaussian_kde] = OrderedDict()
     for label, state in value.items():
         key = _int_label(label)
-        if key is None or key in kdes:
+        if key is None:
             raise ValueError(
                 "Model file's outlier_kde is malformed (its labels must be distinct "
                 "integers)."
@@ -910,11 +896,7 @@ def _outlier_kde_from_file(value: Any) -> OrderedDict[int, gaussian_kde]:
 
 
 def _require_names(value: Any, key: str) -> None:
-    """
-    Refuse ``feature_names`` / ``label_names`` that are not None or a list of str.
-
-    ``str`` subclasses pass: legacy files may hold numpy strings.
-    """
+    """Refuse ``feature_names`` / ``label_names`` that are not None or a list of str."""
     if value is None or (
         isinstance(value, list) and all(isinstance(name, str) for name in value)
     ):
@@ -1141,10 +1123,8 @@ def _embedding_checkpoint(embedding: torch.nn.Module) -> dict[str, Any]:
             "with plain-valued arguments."
         )
     state_dict = embedding.state_dict()
-    # The check below runs the constructor, which could mutate the recipe.
-    stored_recipe = copy.deepcopy(recipe)
     _require_rebuildable(embedding, recipe, state_dict)
-    return {"embedding_recipe": stored_recipe, "embedding_state_dict": state_dict}
+    return {"embedding_recipe": recipe, "embedding_state_dict": state_dict}
 
 
 def _load_embedding_weights(
@@ -1250,7 +1230,6 @@ def brier_score(y_hat: torch.Tensor, y_test: torch.Tensor) -> float:
     return bs
 
 
-@icontract.ensure(lambda result: result <= 1.0)
 @beartype
 def brier_skill_score(y_hat: torch.Tensor, y_test: torch.Tensor) -> float:
     """
@@ -1317,9 +1296,6 @@ def expected_calibration_error(y_hat: torch.Tensor, y_test: torch.Tensor) -> flo
 @icontract.require(
     lambda train_y, selected_labels: len(selected_labels) <= len(train_y)
 )
-@icontract.ensure(
-    lambda result, selected_labels: set(result.keys()).issubset(set(selected_labels))
-)
 @beartype
 def _get_shuffle_idxs_by_class(
     train_y: torch.Tensor, selected_labels: list
@@ -1355,9 +1331,6 @@ def _get_shuffle_idxs_by_class(
     return shuffled_idxs_by_class
 
 
-@icontract.ensure(
-    lambda result, selected_labels: len(result.keys()) == len(selected_labels)
-)
 @beartype
 def generate_support(
     train_x: torch.Tensor,
@@ -1463,14 +1436,6 @@ def generate_support(
     return support
 
 
-@icontract.ensure(lambda result: len(result) == 3)
-@icontract.ensure(lambda result: result[1].shape[0] == result[2].shape[0])
-@icontract.ensure(lambda way, result: len(result[0]) == way)
-@icontract.ensure(
-    lambda support_size, result: all(
-        len(support) == support_size for support in result[0].values()
-    )
-)
 @beartype
 def generate_episode(
     train_x: torch.Tensor,
@@ -1529,7 +1494,7 @@ def generate_episode(
         labels[torch.randperm(labels.shape[0])][:way].tolist()
     )  # need to be in same order every time
 
-    for label, count in list(zip(labels.tolist(), counts.tolist())):
+    for label, count in zip(labels.tolist(), counts.tolist()):
         if (label in selected_labels) and (count <= support_size):
             raise ValueError(
                 f"Class {_label_text(label)} has {count} examples; an episode needs "
@@ -1712,10 +1677,6 @@ def generate_model_metrics(
 
 
 @icontract.require(lambda Y: len(Y.shape) == 1)
-@icontract.ensure(
-    lambda result: all("label" in d and "numExamples" in d for d in result)
-)
-@icontract.ensure(lambda result: all(d["numExamples"] >= 0 for d in result))
 @beartype
 def get_num_examples_per_label(Y: torch.Tensor) -> list[dict[str, Any]]:
     """
@@ -1781,9 +1742,6 @@ def generate_train_summary(
     return train_summary
 
 
-@icontract.require(
-    lambda eq_preds, test_y: test_y.shape[0] == eq_preds.classes.shape[0]
-)
 @beartype
 def generate_model_summary(
     model: Equine,

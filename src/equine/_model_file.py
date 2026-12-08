@@ -82,11 +82,12 @@ _DTYPES = frozenset(
     }
 )
 
-_MALFORMED = (
-    "Model file's header is malformed ({}); the file was not written by save() or was "
-    "changed after. Save the model again, or upgrade the original file again with "
-    "`python -m equine.upgrade`."
+_FILE_CHANGED = (
+    "the file was not written by save() or was changed after. Save the model again, "
+    "or upgrade the original file again with `python -m equine.upgrade`."
 )
+
+_MALFORMED = "Model file's header is malformed ({}); " + _FILE_CHANGED
 
 
 class NotSafetensorsError(ValueError):

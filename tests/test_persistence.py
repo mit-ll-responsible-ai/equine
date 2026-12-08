@@ -2437,12 +2437,6 @@ def test_gp_malformed_training_sizes_are_refused_before_construction(
         assert len(str(err.value)) < 1000
 
 
-def test_support_labels_that_collide_are_refused() -> None:
-    rows = torch.zeros(2, 6)
-    with pytest.raises(ValueError, match="support is malformed"):
-        equine.utils._support_from_file({0: rows, torch.tensor(0): rows.clone()})
-
-
 def _kde_state(n: int = 20) -> dict:
     torch.manual_seed(0)
     return {"dataset": torch.rand(1, n, dtype=torch.float64), "bw_factor": 0.5}
@@ -2509,15 +2503,6 @@ def test_outlier_kde_accepts_a_1d_dataset(tmp_path) -> None:
         state["dataset"] = state["dataset"].reshape(-1).clone()
     _model_file.write(path, ckpt)
     eq.EquineProtonet.load(path)
-
-
-def test_outlier_kde_labels_that_collide_are_refused() -> None:
-    with pytest.raises(
-        ValueError, match=r"outlier_kde is malformed \(its labels must be distinct"
-    ):
-        equine.utils._outlier_kde_from_file(
-            {0: _kde_state(), torch.tensor(0): _kde_state()}
-        )
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)

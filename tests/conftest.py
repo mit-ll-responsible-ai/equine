@@ -304,7 +304,7 @@ def model_state(model: eq.Equine) -> dict[str, object]:
     for name, module in model.named_modules():
         state[f"training[{name}]"] = module.training
     state["temperature.requires_grad"] = model.temperature.requires_grad
-    for attr in ("training_parameters_set", "num_data", "train_batch_size"):
+    for attr in ("num_data", "train_batch_size"):
         if hasattr(model.model, attr):
             state[f"model.{attr}"] = getattr(model.model, attr)
     if hasattr(model.model, "_seen_count"):

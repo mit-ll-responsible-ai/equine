@@ -203,6 +203,39 @@ def test_to_moves_every_stored_tensor(build, device):
         torch.cdist(after.embeddings, model.get_prototypes())
 
 
+class _MovesAPlainTensor(torch.nn.Module):
+    """An embedding whose own ``to`` records its arguments and moves a plain tensor
+    attribute, which ``Module.to`` does not move."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.linear = torch.nn.Linear(FEATURES, CLASSES)
+        self.shift = torch.zeros(CLASSES)
+        self.moved_to: list[tuple] = []
+
+    def to(self, *args, **kwargs):
+        self.moved_to.append(args)
+        self.shift = self.shift.to(*args, **kwargs)
+        return super().to(*args, **kwargs)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.linear(x) + self.shift
+
+
+@pytest.mark.parametrize("device", devices())
+def test_constructors_call_the_embeddings_own_to_with_the_device(device):
+    """Each model's constructor calls its embedding's own ``to`` once, with
+    ``device``."""
+    for build in (
+        lambda embedding: eq.EquineProtonet(embedding, CLASSES, device=device),
+        lambda embedding: eq.EquineGP(embedding, CLASSES, CLASSES, device=device),
+    ):
+        embedding = _MovesAPlainTensor()
+        build(embedding)
+        assert embedding.moved_to == [(device,)]
+        assert embedding.shift.device.type == device
+
+
 @_WITH_SUPPORT
 def test_to_meta_moves_every_stored_tensor(build):
     """The same move onto ``meta`` (no data)."""

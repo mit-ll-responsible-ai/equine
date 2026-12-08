@@ -404,6 +404,8 @@
 - `EquineGP.device_type`: read `EquineGP.device` (a `str`); to move a model,
   call `model.to(device)`. Assigning `device_type` raises an `AttributeError`
   that says so.
+- `equine.equine.AnyEquine` (a `TypeVar`) and `equine.equine_gp.BatchType`
+  (a type alias), which no EQUINE function used.
 
 ### Fixed
 - An `EquineProtonet` given its support with `update_support` alone (no

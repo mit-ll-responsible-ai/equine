@@ -51,7 +51,6 @@ from .utils import (
     generate_train_summary,
 )
 
-BatchType = tuple[torch.Tensor, ...]
 # -------------------------------------------------------------------------------
 # Note that the below code for
 # * `_random_ortho`,
@@ -134,7 +133,7 @@ class _RandomFourierFeatures(torch.nn.Module):
     feature_scale: torch.Tensor
 
     def __init__(
-        self, in_dim: int, num_random_features: int, feature_scale: float | None
+        self, in_dim: int, num_random_features: int, feature_scale: float
     ) -> None:
         """
         Initialize the _RandomFourierFeatures module, which generates random Fourier features
@@ -146,13 +145,10 @@ class _RandomFourierFeatures(torch.nn.Module):
             The input dimensionality.
         num_random_features : int
             The number of random Fourier features to generate.
-        feature_scale : float | None
-            The scaling factor for the random Fourier features. If None, defaults to sqrt(num_random_features / 2).
+        feature_scale : float
+            The scaling factor for the random Fourier features.
         """
         super().__init__()
-        if feature_scale is None:
-            feature_scale = math.sqrt(num_random_features / 2)
-
         self.register_buffer("feature_scale", torch.tensor(feature_scale))
 
         if num_random_features <= in_dim:
@@ -245,6 +241,7 @@ class _Laplace(torch.nn.Module):
     """
 
     random_matrix: torch.Tensor
+    covariance: torch.Tensor
     # The tensor _set_covariance last copied into the covariance buffer.
     _unrounded: torch.Tensor | None = None
 
@@ -253,11 +250,10 @@ class _Laplace(torch.nn.Module):
         feature_extractor: torch.nn.Module,
         num_deep_features: int,
         num_gp_features: int,
-        normalize_gp_features: bool,
         num_random_features: int,
         num_outputs: int,
-        feature_scale: float | None,
-        mean_field_factor: float | None,  # required for classification problems
+        feature_scale: float,
+        mean_field_factor: float,
         ridge_penalty: float = 1.0,
     ) -> None:
         """
@@ -271,17 +267,14 @@ class _Laplace(torch.nn.Module):
             The number of features output by the feature extractor.
         num_gp_features : int
             The number of features to use in the Gaussian process.
-        normalize_gp_features : bool
-            Whether to normalize the GP features.
         num_random_features : int
             The number of random Fourier features to use.
         num_outputs : int
             The number of outputs of the model.
-        feature_scale : float | None
+        feature_scale : float
             The scaling factor for the random Fourier features.
-        mean_field_factor : float | None
+        mean_field_factor : float
             The mean-field factor for the Gaussian-Softmax approximation.
-            Required for classification problems.
         ridge_penalty : float, optional
             The ridge penalty for the Laplace approximation.
         """
@@ -289,28 +282,20 @@ class _Laplace(torch.nn.Module):
         self.feature_extractor = feature_extractor
         self.mean_field_factor = mean_field_factor
         self.ridge_penalty = ridge_penalty
-        self.train_batch_size = 0  # to be set later
+        self.train_batch_size = 0
 
-        if num_gp_features > 0:
-            self.num_gp_features = num_gp_features
-            random_matrix: torch.Tensor = torch.normal(
-                0, 0.05, (num_gp_features, num_deep_features)
-            )
-            self.register_buffer("random_matrix", random_matrix)
-        else:
-            self.num_gp_features: int = num_deep_features
-        self._has_projection: bool = num_gp_features > 0
-
-        self.normalize_gp_features = normalize_gp_features
-        if normalize_gp_features:
-            self.normalize: torch.nn.LayerNorm = torch.nn.LayerNorm(num_gp_features)
+        random_matrix: torch.Tensor = torch.normal(
+            0, 0.05, (num_gp_features, num_deep_features)
+        )
+        self.register_buffer("random_matrix", random_matrix)
+        self.normalize: torch.nn.LayerNorm = torch.nn.LayerNorm(num_gp_features)
 
         self.rff: _RandomFourierFeatures = _RandomFourierFeatures(
             num_gp_features, num_random_features, feature_scale
         )
         self.beta: torch.nn.Linear = torch.nn.Linear(num_random_features, num_outputs)
 
-        self.num_data = 0  # to be set later
+        self.num_data = 0
         self.register_buffer("seen_data", torch.tensor(0))
         # A Python mirror of seen_data, read back from the buffer after load_state_dict.
         self._seen_count: int = 0
@@ -321,7 +306,6 @@ class _Laplace(torch.nn.Module):
 
         self.recompute_covariance = True
         self.register_buffer("covariance", torch.eye(num_random_features))
-        self.training_parameters_set = False
 
     def jl(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -335,12 +319,9 @@ class _Laplace(torch.nn.Module):
         Returns
         -------
         torch.Tensor
-            The projected features, or ``x`` unchanged when no
-            projection was built.
+            The projected features.
         """
-        if self._has_projection:
-            return torch.nn.functional.linear(x, self.random_matrix)
-        return x
+        return torch.nn.functional.linear(x, self.random_matrix)
 
     def reset_precision_matrix(self) -> None:
         """
@@ -366,7 +347,7 @@ class _Laplace(torch.nn.Module):
         keep it for ``_unrounded_covariance`` (the buffer itself when the dtypes are
         equal), and set ``recompute_covariance`` to False.
         """
-        covariance = cast(torch.Tensor, self.covariance)
+        covariance = self.covariance
         with torch.no_grad():
             covariance.copy_(unrounded)
         self._unrounded = (
@@ -387,7 +368,7 @@ class _Laplace(torch.nn.Module):
         torch.linalg.LinAlgError
             As ``_covariance_from`` does.
         """
-        covariance = cast(torch.Tensor, self.covariance)
+        covariance = self.covariance
         if self.recompute_covariance:
             return _covariance_from(self.precision)
         kept = self._unrounded
@@ -395,10 +376,6 @@ class _Laplace(torch.nn.Module):
             return kept
         return covariance
 
-    @icontract.require(lambda num_data: num_data > 0)
-    @icontract.require(
-        lambda num_data, batch_size: (0 < batch_size) & (batch_size <= num_data)
-    )
     def set_training_params(self, num_data: int, batch_size: int) -> None:
         """
         Set the training parameters for the Laplace approximation.
@@ -412,18 +389,15 @@ class _Laplace(torch.nn.Module):
         """
         self.num_data: int = num_data
         self.train_batch_size: int = batch_size
-        self.training_parameters_set: bool = True
 
     def clear_training_params(self) -> None:
         """
-        Set ``num_data`` and the training batch size to 0 and mark the training
-        parameters as not set, as in a newly built ``_Laplace``.
+        Set ``num_data`` and the training batch size to 0, as in a newly built
+        ``_Laplace``.
         """
         self.num_data = 0
         self.train_batch_size = 0
-        self.training_parameters_set = False
 
-    @icontract.require(lambda mean_field_factor: mean_field_factor is not None)
     def mean_field_logits(
         self, logits: torch.Tensor, pred_var: torch.Tensor, mean_field_factor: float
     ) -> torch.Tensor:
@@ -449,14 +423,9 @@ class _Laplace(torch.nn.Module):
         # Based on: https://arxiv.org/abs/2006.07584
 
         logits_scale = torch.sqrt(1.0 + pred_var * mean_field_factor)
-        if mean_field_factor > 0:
-            logits = logits / logits_scale.unsqueeze(-1)
+        return logits / logits_scale.unsqueeze(-1)
 
-        return logits
-
-    def forward(
-        self, x: torch.Tensor
-    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Compute the forward pass of the Laplace approximation to the Gaussian Process.
 
@@ -469,19 +438,16 @@ class _Laplace(torch.nn.Module):
 
         Returns
         -------
-        torch.Tensor | tuple[torch.Tensor, torch.Tensor]
+        torch.Tensor
             The logits of shape (batch_size, num_outputs). In training mode
             they are the raw GP mean; in evaluation mode they are mean-field
-            adjusted with the predictive covariance when ``mean_field_factor``
-            is set (always, in equine). Only when ``mean_field_factor`` is
-            ``None`` does evaluation mode return the tuple ``(mean, pred_cov)``
-            instead, with ``pred_cov`` of shape (batch_size, batch_size).
+            adjusted with the predictive variance.
         """
         return self._forward_with_features(x)[0]
 
     def _forward_with_features(
         self, x: torch.Tensor
-    ) -> tuple[torch.Tensor | tuple[torch.Tensor, torch.Tensor], torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         ``forward`` that also returns the random Fourier features it computed.
 
@@ -493,15 +459,11 @@ class _Laplace(torch.nn.Module):
 
         Returns
         -------
-        tuple
-            The value ``forward(x)`` would return (the logits, or
-            ``(logits, pred_cov)`` when ``mean_field_factor`` is ``None``)
-            and the post-``rff`` features.
+        tuple[torch.Tensor, torch.Tensor]
+            The logits ``forward(x)`` returns and the post-``rff`` features.
         """
         f = self.feature_extractor(x)
-        f_reduc = self.jl(f)
-        if self.normalize_gp_features:
-            f_reduc = self.normalize(f_reduc)
+        f_reduc = self.normalize(self.jl(f))
         if f_reduc.dim() == 1:
             # A single unbatched example: give it a batch dimension of one.
             f_reduc = f_reduc.unsqueeze(0)
@@ -532,15 +494,10 @@ class _Laplace(torch.nn.Module):
             if self.recompute_covariance:
                 self._refresh_covariance()
 
-            if self.mean_field_factor is None:
-                with torch.no_grad():
-                    pred_cov = k @ ((self.covariance @ k.t()) * self.ridge_penalty)
-                return (pred, pred_cov), k
-            else:
-                with torch.no_grad():
-                    # The diagonal of k @ covariance @ k.T * ridge_penalty.
-                    pred_var = ((k @ self.covariance) * k).sum(-1) * self.ridge_penalty
-                pred = self.mean_field_logits(pred, pred_var, self.mean_field_factor)
+            with torch.no_grad():
+                # The diagonal of k @ covariance @ k.T * ridge_penalty.
+                pred_var = ((k @ self.covariance) * k).sum(-1) * self.ridge_penalty
+            pred = self.mean_field_logits(pred, pred_var, self.mean_field_factor)
 
         return pred, k
 
@@ -676,9 +633,7 @@ def _require_covariance(covariance: torch.Tensor, saving: bool = False) -> None:
         )
     raise ValueError(
         "Model file's laplace_model_save['covariance'] is not a finite, symmetric, "
-        "positive-definite matrix; the file was not written by save() or was "
-        "changed after. Save the model again, or upgrade the original file again "
-        "with `python -m equine.upgrade`."
+        "positive-definite matrix; " + _model_file._FILE_CHANGED
     )
 
 
@@ -702,6 +657,8 @@ class EquineGP(Equine):
     bound, and the GP's variance is not guaranteed to track how far an input is from
     the training data.
     """
+
+    temperature: torch.Tensor
 
     def __init__(
         self,
@@ -773,7 +730,6 @@ class EquineGP(Equine):
             self.embedding_model,
             self.num_deep_features,
             self.num_gp_features,
-            self.normalize_gp_features,
             self.num_random_features,
             self.num_outputs,
             self.feature_scale,
@@ -959,7 +915,7 @@ class EquineGP(Equine):
                 self.model.reset_precision_matrix()
                 epoch_loss = torch.zeros((), dtype=torch.float32, device=self.device)
                 num_batches = 0
-                for i, (xs, labels) in enumerate(train_loader):
+                for xs, labels in train_loader:
                     opt.zero_grad()
                     xs = self._input_to_model(xs)
                     labels = labels.to(self.device)
@@ -987,7 +943,7 @@ class EquineGP(Equine):
                 ):
                     for metric in val_metrics:
                         metric.reset()
-                    for _, (xs_val, labels_val) in enumerate(val_loader):
+                    for xs_val, labels_val in val_loader:
                         xs_val = self._input_to_model(xs_val)
                         labels_val = labels_val.to(self.device)
                         yhats_val = self.model(xs_val)
@@ -1133,15 +1089,10 @@ class EquineGP(Equine):
 
             # Embedded without autograd: the result carries no graph.
             with torch.no_grad():
-                support_embeddings = OrderedDict().fromkeys(
-                    self.support.keys(), torch.Tensor()
+                self.support_embeddings = OrderedDict(
+                    (label, self.compute_embeddings(x))
+                    for label, x in self.support.items()
                 )
-                for label in self.support:
-                    support_embeddings[label] = self.compute_embeddings(
-                        self.support[label]
-                    )
-
-                self.support_embeddings = support_embeddings
                 self.prototypes = self._prototypes_from_embeddings()
 
     def compute_embeddings(self, x: torch.Tensor) -> torch.Tensor:
@@ -1160,11 +1111,7 @@ class EquineGP(Equine):
         """
         x = self._input_to_model(x)
         f = self.model.feature_extractor(x)
-        f_reduc = self.model.jl(f)
-        if self.model.normalize_gp_features:
-            f_reduc = self.model.normalize(f_reduc)
-
-        return self.model.rff(f_reduc)
+        return self.model.rff(self.model.normalize(self.model.jl(f)))
 
     def compute_prototypes(self) -> torch.Tensor:
         """
@@ -1190,7 +1137,6 @@ class EquineGP(Equine):
         embeddings = [self.compute_embeddings(x) for x in self.support.values()]
         return torch.stack([torch.mean(e, dim=0) for e in embeddings])
 
-    @icontract.require(lambda self: len(self.support_embeddings) > 0)
     def _prototypes_from_embeddings(self) -> torch.Tensor:
         """Mean of ``self.support_embeddings`` per class, in support order; embeds nothing."""
         return torch.stack([e.mean(dim=0) for e in self.support_embeddings.values()])
@@ -1253,7 +1199,7 @@ class EquineGP(Equine):
         ValueError
             If neither ``train_model`` nor ``load`` has set the training parameters.
         """
-        if not self.model.training_parameters_set:
+        if self.model.num_data == 0:
             raise ValueError(
                 f"EquineGP.{method} needs a trained model, and this model has not "
                 "been trained; call train_model first."
@@ -1307,7 +1253,7 @@ class EquineGP(Equine):
             dataset, calibration_batch_size, shuffle=True
         )
 
-        temperature = cast(torch.Tensor, self.temperature)
+        temperature = self.temperature
         # Restored if calibration raises.
         initial_temperature = temperature.detach().clone()
         loss_fn = torch.nn.functional.cross_entropy
@@ -1385,9 +1331,7 @@ class EquineGP(Equine):
         """
         X = self._input_to_model(X)
         logits, embeddings = self.model._forward_with_features(X)
-        logits = cast(torch.Tensor, logits)  # mean_field_factor is always set
-        temperature = cast(torch.Tensor, self.temperature)  # registered buffer
-        return logits / temperature, embeddings
+        return logits / self.temperature, embeddings
 
     @icontract.ensure(
         lambda result: all((0 <= result.ood_scores) & (result.ood_scores <= 1.0))
@@ -1669,11 +1613,11 @@ class EquineGP(Equine):
         _adopt_stored_dtypes(
             eq_model.model, model_save["laplace_model_save"], "laplace_model_save"
         )
-        laplace_save = cast(dict[str, Any], model_save.get("laplace_model_save"))
+        laplace_save = model_save["laplace_model_save"]
         _require_covariance(laplace_save["covariance"])
         eq_model.model.load_state_dict(laplace_save, strict=False)
         # The covariance buffer gets beta.weight's dtype.
-        covariance = cast(torch.Tensor, eq_model.model.covariance)
+        covariance = eq_model.model.covariance
         covariance.data = covariance.data.to(eq_model.model.beta.weight.dtype)
         eq_model.model._set_covariance(laplace_save["covariance"])
 

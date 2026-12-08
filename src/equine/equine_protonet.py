@@ -319,9 +319,7 @@ def _load_head_weights(head: torch.nn.Module, stored: dict[str, Any]) -> None:
     if problem is not None:
         raise ValueError(
             "Model file's model_head_save does not match the model head its "
-            f"settings build ({problem}); the file was not written by save() or was "
-            "changed after. Save the model again, or upgrade the original file "
-            "again with `python -m equine.upgrade`."
+            f"settings build ({problem}); {_model_file._FILE_CHANGED}"
         )
     _adopt_stored_dtypes(head, stored, "model_head_save")
     head.load_state_dict(stored)
@@ -494,21 +492,14 @@ class Protonet(torch.nn.Module):
         torch.Tensor
             Tensor containing the generated regularized covariance matrix.
         """
-        class_cov_dict = OrderedDict().fromkeys(
-            self.support_embeddings.keys(), torch.Tensor()
+        class_cov_dict = OrderedDict(
+            (label, self.compute_covariance_by_type(cov_type, embeddings))
+            for label, embeddings in self.support_embeddings.items()
         )
-        for label in self.support_embeddings.keys():
-            class_covariance = self.compute_covariance_by_type(
-                cov_type, self.support_embeddings[label]
-            )
-            class_cov_dict[label] = class_covariance
-
         reg_covariance_dict = self.regularize_covariance(
             class_cov_dict, cov_type, self.cov_reg_type
         )
-        reg_covariance = torch.stack(list(reg_covariance_dict.values()))
-
-        return reg_covariance  # TODO try putting everything on GPU with .to() and see if faster
+        return torch.stack(list(reg_covariance_dict.values()))
 
     def compute_covariance_by_type(
         self, cov_type: CovType, embedding: torch.Tensor
@@ -819,8 +810,8 @@ class Protonet(torch.nn.Module):
         """
         if len(self.support) == 0 or len(self.support_embeddings) == 0:
             raise ValueError(
-                "No support examples found. Protonet Model requires model support to \
-                    be set with the 'update_support()' method before calling forward."
+                "No support examples found. Protonet Model requires model support to "
+                "be set with the 'update_support()' method before calling forward."
             )
 
         X_embed = self.compute_embeddings(X)
@@ -860,14 +851,10 @@ class Protonet(torch.nn.Module):
         self.support = OrderedDict(
             (label, _input_to_model(x, self.embedding_model, self.device))
             for label, x in support.items()
-        )  # TODO torch.nn.ParameterDict(support)
+        )
 
-        support_embs = OrderedDict().fromkeys(support.keys(), torch.Tensor())
-        for label in self.support:
-            support_embs[label] = self.compute_embeddings(self.support[label])
-
-        self.support_embeddings = (
-            support_embs  # TODO torch.nn.ParameterDict(support_embs)
+        self.support_embeddings = OrderedDict(
+            (label, self.compute_embeddings(x)) for label, x in self.support.items()
         )
 
         self.prototypes: torch.Tensor = self.compute_prototypes()
@@ -890,10 +877,8 @@ class Protonet(torch.nn.Module):
         self.global_covariance = torch.unsqueeze(
             self.compute_covariance_by_type(self.ood_cov_type, embeddings), dim=0
         )
-        global_reg_input = OrderedDict().fromkeys([0], torch.Tensor())
-        global_reg_input[0] = self.global_covariance
         self.global_covariance: torch.Tensor = self.regularize_covariance(
-            global_reg_input, self.ood_cov_type, "epsilon"
+            OrderedDict({0: self.global_covariance}), self.ood_cov_type, "epsilon"
         )[0]
         self.global_mean: torch.Tensor = torch.mean(embeddings, dim=0)
 
@@ -1356,7 +1341,7 @@ class EquineProtonet(Equine):
         model_calib_y = calib_y.to(self.device)
 
         sampler = _EpisodeSampler(train_x, train_y)
-        for i in tqdm(range(num_episodes)):
+        for _ in tqdm(range(num_episodes)):
             optimizer.zero_grad()
 
             support, episode_x, episode_y = sampler.sample(
@@ -1464,10 +1449,10 @@ class EquineProtonet(Equine):
         targets = _labels_to_columns(calib_y, self._label_order()).to(self.device)
         self.temperature.requires_grad = True
         optimizer = torch.optim.Adam([self.temperature], lr=calibration_lr)
-        for t in range(num_calibration_epochs):
+        for _ in range(num_calibration_epochs):
             optimizer.zero_grad()
             with torch.no_grad():
-                pred_probs, dists = self.model(calib_x)
+                _, dists = self.model(calib_x)
             dists = dists.to(self.device) / self.temperature.to(self.device)
             loss = torch.nn.functional.cross_entropy(
                 torch.neg(dists).to(self.device), targets
@@ -1478,7 +1463,6 @@ class EquineProtonet(Equine):
                 self.temperature.clamp_(min=MIN_TEMPERATURE)
         self.temperature.requires_grad = False
 
-    @icontract.ensure(lambda self: len(self.model.support_embeddings) > 0)
     def _fit_outlier_scores(
         self,
         ood_dists: torch.Tensor,
@@ -1489,7 +1473,8 @@ class EquineProtonet(Equine):
         Private function to fit outlier scores with a kernel density estimate (KDE).
 
         Replaces ``outlier_score_kde`` with one KDE per support label, keyed
-        by label, in support order, and drops the tabulated outlier scores.
+        by label, in support order. With ``min_kde_samples`` None it also drops
+        the tabulated outlier scores.
 
         Parameters
         ----------
@@ -1537,7 +1522,6 @@ class EquineProtonet(Equine):
                     "larger calib_frac), or build the model with min_kde_samples to "
                     "share the pooled KDE."
                 )
-        # TODO convert to torch func
         fitted = OrderedDict(
             (label, gaussian_kde(dists.cpu().detach().numpy()))
             for label, dists in class_ood_dists.items()
@@ -1691,37 +1675,6 @@ class EquineProtonet(Equine):
             grids[label] = (key, grid)
         return grid
 
-    @icontract.ensure(lambda result: len(result) > 0)
-    def _compute_ood_dist(
-        self,
-        X_embeddings: torch.Tensor,
-        predictions: torch.Tensor,
-        distances: torch.Tensor,
-    ) -> torch.Tensor:
-        """
-        Private function to compute OOD distances using a distance function.
-
-        With ``relative_mahal``, the distance to the predicted class minus the
-        distance to the global mean (``ood_distance="rmd_sqrt"``) or the
-        difference of their squares (``"rmd_sq"``); otherwise the distance to
-        the predicted class.
-
-        Parameters
-        ----------
-        X_embeddings : torch.Tensor
-            Tensor of example embeddings.
-        predictions : torch.Tensor
-            Tensor of model protonet predictions for the given embeddings.
-        distances : torch.Tensor
-            Tensor of calculated protonet distances for the given embeddings.
-
-        Returns
-        -------
-        torch.Tensor
-            Tensor of OOD distances for the given embeddings.
-        """
-        return self._ood_dist_and_magnitude(X_embeddings, predictions, distances)[0]
-
     def _ood_dist_and_magnitude(
         self,
         X_embeddings: torch.Tensor,
@@ -1729,11 +1682,12 @@ class EquineProtonet(Equine):
         distances: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
-        The OOD distances of ``_compute_ood_dist`` and, per example, the largest
-        magnitude among the distances its OOD distance is computed from: with
-        ``relative_mahal``, the distance to the predicted class and the distance
-        to the global mean (their squares for ``"rmd_sq"``); otherwise the
-        distance to the predicted class.
+        Per example, the OOD distance and the largest magnitude among the distances
+        it is computed from. With ``relative_mahal``, the OOD distance is the
+        distance to the predicted class minus the distance to the global mean
+        (``ood_distance="rmd_sqrt"``), or the difference of their squares
+        (``"rmd_sq"``, whose magnitudes are those of the squares); otherwise it is
+        the distance to the predicted class.
         """
         preds = torch.argmax(predictions, dim=1)
         preds = preds.unsqueeze(dim=-1)
@@ -1812,7 +1766,7 @@ class EquineProtonet(Equine):
                 # scaled ones.
                 if self.ood_distance == "rmd_sqrt":
                     dists = scaled
-            ood_dist = self._compute_ood_dist(X_embed, preds, dists)
+            ood_dist = self._ood_dist_and_magnitude(X_embed, preds, dists)[0]
             ood_scores = self._compute_outlier_scores(ood_dist, preds)
 
         self.validate_feature_label_names(X.shape[-1], preds.shape[-1])
@@ -2226,9 +2180,8 @@ class EquineProtonet(Equine):
             except (ValueError, TypeError) as err:
                 raise ValueError(
                     f"Model file's settings['{key}'] ({_shown(cov_type)}) is not "
-                    f"one of {[member.value for member in CovType]}; the file was not "
-                    "written by save() or was changed after. Save the model again, or "
-                    "upgrade the original file again with `python -m equine.upgrade`."
+                    f"one of {[member.value for member in CovType]}; "
+                    + _model_file._FILE_CHANGED
                 ) from err
         if settings.get("min_kde_samples") is not None:
             try:
@@ -2242,11 +2195,7 @@ class EquineProtonet(Equine):
                     "with `python -m equine.upgrade`."
                 ) from err
         if "cov_reg_type" in settings:
-            file_repair = (
-                "the file was not written by save() or was changed after. Save the "
-                "model again, or upgrade the original file again with "
-                "`python -m equine.upgrade`."
-            )
+            file_repair = _model_file._FILE_CHANGED
             _require_cov_reg_type(
                 settings["cov_reg_type"],
                 settings.get("cov_type", CovType.UNIT),

@@ -474,7 +474,7 @@ def test_dict_keys_whose_hashes_repeat_are_refused_at_save() -> None:
 
 def test_values_nested_deeper_than_read_allows_are_refused_at_save() -> None:
     deep: Any = OrderedDict()
-    deep._metadata = _nested(_model_file._MAX_DEPTH)  # type: ignore[attr-defined]
+    deep._metadata = _nested(_model_file._MAX_DEPTH)
     looped: list = []
     looped.append(looped)
     for value in (deep, looped):

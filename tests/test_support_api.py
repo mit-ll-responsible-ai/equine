@@ -545,15 +545,18 @@ def test_gp_load_keeps_the_support_embeddings(tmp_path) -> None:
 
 def test_unpickled_protonet_drops_instance_support_entries() -> None:
     """Unpickling an ``EquineProtonet`` whose instance dict holds ``support``,
-    ``support_embeddings`` and ``prototypes`` entries drops them, and dtype and
-    device moves work."""
+    ``support_embeddings``, ``prototypes``, ``cov_type``, ``cov_reg_type`` and
+    ``epsilon`` entries drops them, and dtype and device moves work."""
     model = eq.EquineProtonet(BasicEmbeddingModel(6, 3), 3)
+    read_only = dict(cov_type=eq.CovType.FULL, cov_reg_type="shared", epsilon=0.5)
     model.__dict__.update(
         support=OrderedDict(),
         support_embeddings=OrderedDict(),
         prototypes=torch.Tensor(),
+        **read_only,
     )
     restored = pickle.loads(pickle.dumps(model))
-    assert not {"support", "support_embeddings", "prototypes"} & set(vars(restored))
+    names = {"support", "support_embeddings", "prototypes", *read_only}
+    assert not names & set(vars(restored))
     restored.to(torch.float64)
     restored.cpu()

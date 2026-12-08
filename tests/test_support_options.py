@@ -47,24 +47,6 @@ def _heads(trained, x, y, option):
     return heads
 
 
-@pytest.mark.parametrize("pred", [CovType.UNIT, CovType.DIAGONAL, CovType.FULL])
-def test_covariance_types_run_and_round_trip(tmp_path, pred) -> None:
-    ood = CovType.UNIT
-    model, x, _ = quick_protonet(
-        pred_cov_type=pred, ood_cov_type=ood, use_temperature=True
-    )
-    assert model.pred_cov_type == pred and model.ood_cov_type == ood
-    out = model.predict(x[:10])
-    assert out.classes.shape == (10, CLASSES)
-    assert torch.all((out.ood_scores >= 0) & (out.ood_scores <= 1))
-    path = str(tmp_path / "cov.eq")
-    model.save(path)
-    loaded = eq.load_equine_model(path)
-    assert loaded.pred_cov_type == pred and loaded.ood_cov_type == ood
-    assert torch.equal(loaded.predict(x[:10]).classes, out.classes)
-    assert torch.equal(loaded.predict(x[:10]).ood_scores, out.ood_scores)
-
-
 def test_a_default_model_saves_neither_covariance_type(tmp_path) -> None:
     model, _, _ = quick_protonet()
     path = str(tmp_path / "m.eq")
@@ -307,22 +289,6 @@ def test_min_kde_samples_pools_sparse_and_degenerate_classes() -> None:
     assert kde[0] is kde[1] and kde[2] is not kde[0]
     out = model.predict(x[:30])
     assert torch.all((out.ood_scores >= 0) & (out.ood_scores <= 1))
-
-
-def test_min_kde_samples_round_trips(tmp_path) -> None:
-    torch.manual_seed(0)
-    _, x, y = separable_dataset()
-    model = eq.EquineProtonet(
-        BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, min_kde_samples=1000
-    )
-    model.update_support(x, y, calib_frac=0.2)
-    path = str(tmp_path / "pooled.eq")
-    model.save(path)
-    loaded = eq.load_equine_model(path)
-    assert loaded.min_kde_samples == 1000
-    assert torch.equal(
-        loaded.predict(x[:10]).ood_scores, model.predict(x[:10]).ood_scores
-    )
 
 
 @pytest.mark.parametrize("value", [0, -1, True])

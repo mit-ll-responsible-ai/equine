@@ -405,6 +405,34 @@ def test_a_float64_gp_with_a_float32_precision_accumulates_in_float64() -> None:
     assert model.model.precision.dtype == torch.float64
 
 
+def test_cpu_float32_precision_matches_float64_over_many_batches() -> None:
+    """On the CPU, a float32 precision matrix accumulated in training mode over
+    22,528 rows of a tight cluster, in 352 batches of 64, is within 3e-6 of the
+    float64 sum of the identity and every batch's ``k.t() @ k``, relative to its
+    largest entry."""
+    torch.manual_seed(0)
+    laplace = eq.equine_gp._Laplace(
+        feature_extractor=torch.nn.Identity(),
+        num_deep_features=16,
+        num_gp_features=16,
+        num_random_features=256,
+        num_outputs=CLASSES,
+        feature_scale=2.0,
+        mean_field_factor=25,
+    )
+    laplace.set_training_params(num_data=22528, batch_size=64)
+    laplace.train()
+    x = torch.randn(16) + 0.01 * torch.randn(22528, 16)
+    expected = torch.eye(256, dtype=torch.float64)
+    with torch.no_grad():
+        for batch in x.split(64):
+            k = laplace._forward_with_features(batch)[1].double()
+            expected += k.t() @ k
+    error = (laplace.precision.double() - expected).abs().max() / expected.abs().max()
+    assert laplace.precision.dtype == torch.float32
+    assert error <= 3e-6
+
+
 def _batchnorm_dropout_embedding() -> torch.nn.Sequential:
     """An embedding from ``FEATURES`` to ``CLASSES`` with BatchNorm and dropout."""
     return torch.nn.Sequential(
@@ -572,7 +600,6 @@ def _assert_untrained(model: eq.EquineGP, dataset, x, tmp_path) -> None:
     identity with no rows seen, no module is in training mode, and forward, predict,
     calibrate_model and save refuse the model."""
     laplace = model.model
-    assert laplace.training_parameters_set is False
     assert (laplace.num_data, laplace.train_batch_size) == (0, 0)
     assert laplace._seen_count == 0
     assert int(laplace.seen_data) == 0
@@ -1236,24 +1263,6 @@ def test_laplace_jl_projects_through_its_own_random_matrix_after_deepcopy() -> N
     assert model_copy.model.jl(f).abs().sum().item() == 0.0
 
 
-def test_laplace_jl_is_identity_without_a_projection() -> None:
-    """Without a GP projection, ``jl`` returns its input unchanged."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
-        laplace = eq.equine_gp._Laplace(
-            feature_extractor=torch.nn.Identity(),
-            num_deep_features=4,
-            num_gp_features=0,
-            normalize_gp_features=False,
-            num_random_features=0,
-            num_outputs=3,
-            feature_scale=None,
-            mean_field_factor=25,
-        )
-    x = torch.randn(5, 4)
-    assert laplace.jl(x) is x
-
-
 def test_equine_gp_predict_and_forward_accept_a_single_1d_example() -> None:
     """A single unbatched example gets a batch dimension, as ``EquineProtonet`` does."""
     model, x, _ = quick_gp()
@@ -1420,7 +1429,7 @@ def test_train_model_refuses_labels_that_are_not_1d_whole_numbers(labels) -> Non
     after = model.state_dict()
     assert all(torch.equal(state[key], after[key]) for key in state)
     assert not model.training
-    assert not model.model.training_parameters_set
+    assert model.model.num_data == 0
     assert model.train_summary == summary
 
 
@@ -1491,7 +1500,7 @@ def test_train_model_refuses_bad_input(
 
     options.update(repair)
     model.train_model(dataset, torch.nn.CrossEntropyLoss(), optimizer, 1, **options)
-    assert model.model.training_parameters_set
+    assert model.model.num_data > 0
     assert model.predict(dataset.tensors[0][:5]).classes.shape == (5, CLASSES)
     if options.get("vis_support"):
         assert [len(r) for r in model.get_support().values()] == [5] * CLASSES
@@ -1516,7 +1525,7 @@ def test_train_model_without_vis_support_does_not_read_support_size(
         batch_size=32,
         support_size=support_size,
     )
-    assert model.model.training_parameters_set
+    assert model.model.num_data > 0
     assert len(model.support) == 0
     assert model.predict(dataset.tensors[0][:5]).classes.shape == (5, CLASSES)
 
@@ -1763,7 +1772,7 @@ def test_update_support_refuses_labels_that_are_not_1d_whole_numbers(labels) -> 
     assert torch.equal(model.prototypes, prototypes)
 
 
-def _float64_laplace(mean_field_factor):
+def _float64_laplace():
     """A float64 ``_Laplace`` over identity features, seeded with 0, trained on one
     epoch of 40 random rows and set to eval mode."""
     torch.manual_seed(0)
@@ -1771,11 +1780,10 @@ def _float64_laplace(mean_field_factor):
         feature_extractor=torch.nn.Identity(),
         num_deep_features=FEATURES,
         num_gp_features=FEATURES,
-        normalize_gp_features=True,
         num_random_features=32,
         num_outputs=CLASSES,
         feature_scale=2.0,
-        mean_field_factor=mean_field_factor,
+        mean_field_factor=25,
         ridge_penalty=0.5,
     ).to(torch.float64)
     laplace.set_training_params(num_data=40, batch_size=40)
@@ -1787,15 +1795,18 @@ def _float64_laplace(mean_field_factor):
 @pytest.mark.parametrize("batch_size", [1, 7])
 def test_laplace_eval_logits_equal_the_full_covariance_formula(batch_size) -> None:
     """In float64, eval-mode logits are ``beta(k)`` divided by
-    ``sqrt(1 + diag(k @ covariance @ k.T * ridge_penalty) * mean_field_factor)``.
+    ``sqrt(1 + diag(k @ covariance @ k.T * ridge_penalty) * mean_field_factor)``,
+    where ``covariance`` is the inverse of ``precision + 1e-7 * identity``.
     """
-    laplace = _float64_laplace(mean_field_factor=25)
+    laplace = _float64_laplace()
     x = 2 * torch.randn(batch_size, FEATURES, dtype=torch.float64)
 
     with torch.no_grad():
         logits, k = laplace._forward_with_features(x)
         mean = laplace.beta(k)
-        pred_cov = k @ ((laplace.covariance @ k.t()) * 0.5)
+        identity = torch.eye(32, dtype=torch.float64)
+        covariance = torch.linalg.inv(laplace.precision + 1e-7 * identity)
+        pred_cov = k @ ((covariance @ k.t()) * 0.5)
         expected = mean / torch.sqrt(1.0 + torch.diag(pred_cov) * 25).unsqueeze(-1)
 
     assert logits.dtype == torch.float64
@@ -1817,23 +1828,6 @@ def test_mean_field_logits_receives_one_variance_per_example(monkeypatch) -> Non
     model.predict(x[:5])
     model(x[:5])
     assert shapes == [(5,), (5,)]
-
-
-def test_laplace_without_mean_field_returns_the_full_covariance() -> None:
-    """With ``mean_field_factor=None``, eval mode returns ``beta(k)`` and the full
-    ``k @ covariance @ k.T * ridge_penalty`` matrix."""
-    laplace = _float64_laplace(mean_field_factor=None)
-    x = 2 * torch.randn(7, FEATURES, dtype=torch.float64)
-
-    with torch.no_grad():
-        (pred, pred_cov), k = laplace._forward_with_features(x)
-        identity = torch.eye(32, dtype=torch.float64)
-        covariance = torch.linalg.inv(laplace.precision + 1e-7 * identity)
-        expected = k @ ((covariance @ k.t()) * 0.5)
-
-    assert pred_cov.shape == (7, 7)
-    torch.testing.assert_close(pred, laplace.beta(k), atol=1e-12, rtol=0)
-    torch.testing.assert_close(pred_cov, expected, atol=1e-12, rtol=0)
 
 
 class _ReversedFeatures(torch.utils.data.TensorDataset):

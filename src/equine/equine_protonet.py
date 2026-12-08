@@ -501,6 +501,16 @@ class Protonet(torch.nn.Module):
         """
         return torch.stack([e.mean(dim=0) for e in self.support_embeddings.values()])
 
+    def _working_dtype(self) -> torch.dtype:
+        """
+        The dtype the covariances are built in: the one that the support embeddings'
+        dtype and float32 promote to, or the default dtype without a support.
+        """
+        embeddings = next(iter(self.support_embeddings.values()), None)
+        if embeddings is None:
+            return torch.get_default_dtype()
+        return torch.promote_types(embeddings.dtype, torch.float32)
+
     @icontract.require(lambda self: len(self.support_embeddings) > 0)
     def compute_covariance(self, cov_type: CovType) -> torch.Tensor:
         """
@@ -564,7 +574,9 @@ class Protonet(torch.nn.Module):
         elif cov_type == CovType.DIAGONAL:
             class_covariance = torch.var(embedding, dim=0)
         elif cov_type == CovType.UNIT:
-            class_covariance = torch.ones(self.emb_out_dim, device=self.device)
+            class_covariance = torch.ones(
+                self.emb_out_dim, dtype=self._working_dtype(), device=self.device
+            )
         else:  # pragma: no cover
             members = ", ".join(f"CovType.{member.name}" for member in CovType)
             values = ", ".join(repr(member.value) for member in CovType)
@@ -607,14 +619,15 @@ class Protonet(torch.nn.Module):
             refuses a non-string first unless Python runs with ``-O``.
         """
 
+        like = {"dtype": self._working_dtype(), "device": self.device}
         if cov_type == CovType.FULL:
-            regularization = torch.diag(self.epsilon * torch.ones(self.emb_out_dim)).to(
-                self.device
+            regularization = torch.diag(
+                self.epsilon * torch.ones(self.emb_out_dim, **like)
             )
         elif cov_type == CovType.DIAGONAL:
-            regularization = self.epsilon * torch.ones(self.emb_out_dim).to(self.device)
+            regularization = self.epsilon * torch.ones(self.emb_out_dim, **like)
         elif cov_type == CovType.UNIT:
-            regularization = torch.zeros(self.emb_out_dim).to(self.device)
+            regularization = torch.zeros(self.emb_out_dim, **like)
 
         if cov_reg_type == "shared":
             if cov_type != CovType.FULL and cov_type != CovType.DIAGONAL:
@@ -685,11 +698,9 @@ class Protonet(torch.nn.Module):
             ``class_cov_dict`` or classes of one support embedding each.
         """
         if cov_type == CovType.FULL:
-            shared_covariance = torch.zeros(
-                (self.emb_out_dim, self.emb_out_dim), device=self.device
-            )
+            shape = (self.emb_out_dim, self.emb_out_dim)
         elif cov_type == CovType.DIAGONAL:
-            shared_covariance = torch.zeros(self.emb_out_dim, device=self.device)
+            shape = (self.emb_out_dim,)
         else:
             shown = (
                 f"CovType.{cov_type.name}"
@@ -717,6 +728,9 @@ class Protonet(torch.nn.Module):
                 f"{list(self.support_embeddings)}."
             )
 
+        shared_covariance = torch.zeros(
+            shape, dtype=self._working_dtype(), device=self.device
+        )
         total_support = 0
         for label, class_covariance in class_cov_dict.items():
             num_class_support = self.support_embeddings[label].shape[0]
@@ -874,7 +888,12 @@ class Protonet(torch.nn.Module):
         # Through the model boundary: on the device and, for floating support, in the
         # embedding's dtype.
         self.support = OrderedDict(
-            (label, _input_to_model(x, self.embedding_model, self.device).detach())
+            (
+                label,
+                _input_to_model(
+                    x, self.embedding_model, self.device, "support_x"
+                ).detach(),
+            )
             for label, x in support.items()
         )
 
@@ -990,6 +1009,8 @@ class EquineProtonet(Equine):
     to generate OOD and model confidence scores. This wraps any pytorch embedding neural network
     and provides the `forward`, `predict`, `save`, and `load` methods required by Equine.
     """
+
+    temperature: torch.Tensor
 
     def __init__(
         self,
@@ -1287,6 +1308,7 @@ class EquineProtonet(Equine):
             If ``X`` is empty, the model has no support, a setting was assigned
             after the fit (see ``__init__``), or, in eval mode, the embeddings of
             ``X`` hold a NaN or infinite value.
+            If ``X`` is float64 on MPS and the embedding model has no parameters.
         """
         _require_examples(X, "forward")
         self._require_fitted_settings("forward")
@@ -1371,6 +1393,8 @@ class EquineProtonet(Equine):
             NaN or infinite value, or a class's calibration examples all have the
             same OOD distance up to rounding (see ``min_kde_samples``); the model is
             then untrained (see Notes).
+            If ``dataset``'s inputs are float64 on MPS and the embedding model has
+            no parameters; the model is then unchanged.
         beartype.roar.BeartypeCallHintParamViolation
             If ``calib_frac`` or ``calibration_lr`` is not a float (an ``int``
             included, and a bool ``calibration_lr``), or ``num_calibration_epochs``
@@ -1425,22 +1449,24 @@ class EquineProtonet(Equine):
         if self.min_kde_samples is None:
             _require_examples_per_class(calib_y, labels, "calibration", 2)
 
+        # Episodes and the support are sampled from train_x/train_y on the
+        # dataset's device and cross to self.device at the model boundary. The
+        # model uses the calibration split on self.device; the caller's is returned.
+        model_calib_x = _input_to_model(
+            calib_x, self.embedding_model, self.device, "dataset"
+        )
+        model_calib_y = calib_y.to(self.device)
+
         try:
             self.train()
 
             if self.use_temperature:
                 # Rounded through the default dtype, then widened to the buffer's dtype.
-                self.temperature: torch.Tensor = torch.full(
+                self.temperature = torch.full(
                     (1,), self.init_temperature, device=self.temperature.device
                 ).to(self.temperature.dtype)
 
             optimizer = opt_class(self.parameters())
-
-            # Episodes and the support are sampled from train_x/train_y on the
-            # dataset's device and cross to self.device at the model boundary. The
-            # model uses the calibration split on self.device; the caller's is returned.
-            model_calib_x = _input_to_model(calib_x, self.embedding_model, self.device)
-            model_calib_y = calib_y.to(self.device)
 
             sampler = _EpisodeSampler(train_x, train_y)
             for _ in tqdm(range(num_episodes)):
@@ -1592,6 +1618,8 @@ class EquineProtonet(Equine):
             fit (see ``__init__``), before anything changes; or if
             `calib_y` holds a label that is not in the support, or, in eval mode,
             the embeddings of ``calib_x`` hold a NaN or infinite value.
+            If ``calib_x`` is float64 on MPS and the embedding model has no
+            parameters.
         beartype.roar.BeartypeCallHintParamViolation
             If ``num_calibration_epochs`` is not an int, or ``calibration_lr`` is
             not a float (an ``int`` or bool included), while contracts are on.
@@ -1603,6 +1631,7 @@ class EquineProtonet(Equine):
                 "before calibrate_temperature."
             )
         self._require_fitted_settings("calibrate_temperature")
+        calib_x = _input_to_model(calib_x, self.embedding_model, self.device, "calib_x")
         targets = _labels_to_columns(calib_y, self._label_order()).to(self.device)
         # Restored if calibration raises.
         initial_temperature = self.temperature.detach().clone()
@@ -1922,6 +1951,7 @@ class EquineProtonet(Equine):
             If ``X`` is empty, a setting was assigned after the fit (see
             ``__init__``), its embeddings hold a NaN or infinite value, or a
             support label has no outlier-score KDE.
+            If ``X`` is float64 on MPS and the embedding model has no parameters.
         """
         _require_examples(X, "predict")
         self._require_fitted_settings("predict")
@@ -2003,6 +2033,8 @@ class EquineProtonet(Equine):
             value, or a class's calibration examples all have the same OOD
             distance up to rounding (see ``min_kde_samples``). A failed update
             leaves the model as it was.
+            If ``support_x`` or ``calib_x`` is float64 on MPS and the embedding
+            model has no parameters.
         beartype.roar.BeartypeCallHintParamViolation
             If ``calib_frac`` is not a float or None (an ``int`` included), while
             contracts are on.
@@ -2064,6 +2096,9 @@ class EquineProtonet(Equine):
                 # The support and the calibration pass record no autograd graph.
                 with torch.no_grad():
                     self.model.update_support(support)
+                    calib_x = _input_to_model(
+                        calib_x, self.embedding_model, self.device, "calib_x"
+                    )
                     preds, dists, X_embed = self.model._forward_with_embeddings(calib_x)
                     ood_dists, magnitudes = self._ood_dist_and_magnitude(
                         X_embed, preds, dists

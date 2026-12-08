@@ -22,7 +22,7 @@ import shutil
 
 import pytest
 import torch
-from golden_data import fixture_query_batch
+from golden_data import fixture_dataset, fixture_query_batch
 
 import equine as eq
 from equine import _model_file
@@ -211,6 +211,7 @@ def test_subclass_requiring_ood_distance_receives_the_files_value(
     file holds."""
     model = eq.EquineProtonet.load(_fixture("protonet_v4.eq"))
     model.ood_distance = ood_distance
+    model.update_support(*fixture_dataset().tensors, calib_frac=0.2)
     path = str(tmp_path / "saved.eq")
     model.save(path)
     loaded = _ProtonetRequiringOodDistance.load(path)

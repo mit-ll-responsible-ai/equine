@@ -1065,6 +1065,38 @@ def test_require_device_refuses_a_device_type_this_build_cannot_query() -> None:
         eq.utils._require_device({"device": "xla"})
 
 
+def test_dtype_kind_mismatch_skips_the_values_of_a_meta_tensor() -> None:
+    module = {"steps": torch.zeros(2, dtype=torch.int8)}
+    stored = {"steps": torch.zeros(2, dtype=torch.int64, device="meta")}
+    assert eq.utils._dtype_kind_mismatch(module, stored) is None
+
+
+def test_dtype_kind_mismatch_refuses_only_integer_values_the_module_cannot_hold():
+    """For every pair of integer or bool dtypes, a stored tensor of the other dtype is
+    accepted when its values fit the module's dtype, and described when its smallest
+    or largest value does not. The values of a sparse tensor are not read."""
+    sparse = {"steps": torch.tensor([0, 300], dtype=torch.int16).to_sparse()}
+    module = {"steps": torch.zeros(2, dtype=torch.int8)}
+    assert eq.utils._dtype_kind_mismatch(module, sparse) is None
+    kinds = [torch.bool, torch.uint8, torch.int8, torch.int16, torch.int32]
+    kinds += [torch.int64, torch.uint16, torch.uint32, torch.uint64]
+
+    def bounds(dtype):
+        info = None if dtype == torch.bool else torch.iinfo(dtype)
+        return (0, 1) if info is None else (info.min, info.max)
+
+    for want, have in [(a, b) for a in kinds for b in kinds if a != b]:
+        module = {"steps": torch.zeros(2, dtype=want)}
+        fits = {"steps": torch.tensor([0, 1], dtype=have)}
+        assert eq.utils._dtype_kind_mismatch(module, fits) is None, (want, have)
+        low, high = bounds(have)
+        for value in (bounds(want)[0] - 1, bounds(want)[1] + 1):
+            if low <= value <= high:
+                stored = {"steps": torch.tensor([0, value], dtype=have)}
+                problem = eq.utils._dtype_kind_mismatch(module, stored)
+                assert problem is not None and "cannot hold" in problem, (want, have)
+
+
 def test_shuffle_idxs_keep_a_class_with_one_example() -> None:
     train_y = torch.tensor([0, 0, 0, 1, 1, 1, 2])
     idxs = eq.utils._get_shuffle_idxs_by_class(train_y, [0, 1, 2])

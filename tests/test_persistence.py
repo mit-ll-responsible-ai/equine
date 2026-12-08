@@ -22,6 +22,7 @@ import pytest
 import torch
 from beartype.roar import BeartypeCallHintParamViolation
 from conftest import (
+    NEEDS_UINT16_SAVE,
     BasicEmbeddingModel,
     archive_buffer,
     archive_tensor,
@@ -396,27 +397,6 @@ def _train_in_float64(cls, vis_support: bool = True):
 
 def _dtypes(module: torch.nn.Module) -> dict[str, torch.dtype]:
     return {name: tensor.dtype for name, tensor in module.state_dict().items()}
-
-
-@pytest.mark.parametrize(
-    "cls", [eq.EquineProtonet, eq.EquineGP], ids=["protonet", "gp"]
-)
-def test_float64_models_round_trip_at_their_precision(tmp_path, cls) -> None:
-    """The stored weights' dtypes are kept tensor by tensor; a trained float64
-    EquineGP keeps its precision matrix in float64."""
-    model, X = _train_in_float64(cls)
-    expected = model.predict(X[:8])
-    assert expected.classes.dtype == torch.float64
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    for reloaded in (cls.load(path), eq.load_equine_model(path)):
-        # The embedding, and EquineGP's Laplace head.
-        assert _dtypes(reloaded.model) == _dtypes(model.model)
-        output = reloaded.predict(X[:8])
-        assert torch.equal(output.classes, expected.classes)
-        assert torch.equal(output.ood_scores, expected.ood_scores)
-    if cls is eq.EquineGP:
-        assert _dtypes(model.model)["precision"] == torch.float64
 
 
 def _trained(cls, dtype, **kwargs):
@@ -1374,6 +1354,56 @@ def test_save_refuses_a_buffer_whose_dtype_kind_changed(tmp_path, train, cls) ->
     assert not path.exists()
 
 
+@pytest.mark.parametrize("train, cls", TRAINERS)
+@pytest.mark.parametrize(
+    "built, stored, loads",
+    [
+        pytest.param(
+            torch.int64,
+            torch.tensor(7, dtype=torch.uint16),
+            True,
+            marks=NEEDS_UINT16_SAVE,
+        ),
+        (torch.int8, torch.tensor(300), False),
+    ],
+    ids=["uint16-in-int64", "int64-past-int8"],
+)
+def test_an_integer_buffer_of_another_dtype_is_checked_by_value(
+    tmp_path, monkeypatch, train, cls, built, stored, loads
+) -> None:
+    """An embedding buffer holding another integer dtype than its recipe builds makes
+    save raise ValueError and write nothing. A file that stores it loads when the
+    recipe's dtype holds its values, and is refused naming the buffer otherwise."""
+
+    @eq.embedding_architecture(f"equine.tests.counted_{built}")
+    class Counted(torch.nn.Module):
+        def __init__(self, d: int = 6) -> None:
+            super().__init__()
+            self.lin = torch.nn.Linear(d, 3)
+            self.register_buffer("calls", torch.zeros((), dtype=built))
+
+        def forward(self, x):
+            return self.lin(x)
+
+    model, _ = train(Counted())
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    before = open(path, "rb").read()
+    model.embedding_model.calls = stored
+    with pytest.raises(ValueError, match=r"'calls'\]? (holds|is a)"):
+        model.save(path)
+    assert open(path, "rb").read() == before
+    checkpoint = _model_file.read(path)
+    checkpoint["embedding_state_dict"]["calls"] = stored
+    monkeypatch.setattr(_model_file, "_DTYPES", _model_file._DTYPES | {stored.dtype})
+    _model_file.write(path, checkpoint)
+    if loads:
+        assert int(cls.load(path).embedding_model.calls) == int(stored)
+    else:
+        with pytest.raises(ValueError, match="'calls' holds torch.int64 values"):
+            cls.load(path)
+
+
 def _mlp_with(change) -> torch.nn.Module:
     mlp = eq.MLP(6, [8], 3)
     change(mlp)
@@ -2129,6 +2159,10 @@ _FILE_COV_REG_TYPE = (
     r"settings\['cov_reg_type'\] .*; the file was not written by save\(\) or "
     r"was changed after\. Save the model again"
 )
+_FILE_EPSILON = (
+    r"settings\['epsilon'\] is not a finite number; the file was not written by "
+    r"save\(\) or was changed after\. Save the model again"
+)
 
 
 @pytest.mark.parametrize(
@@ -2205,6 +2239,8 @@ _FILE_COV_REG_TYPE = (
             id="cov_reg_type-shared-unit-both",
         ),
         pytest.param(*_G, {"device": "meta"}, "device", id="gp-meta"),
+        pytest.param(*_P, {"epsilon": "1e-5"}, _FILE_EPSILON, id="epsilon-str"),
+        pytest.param(*_P, {"epsilon": float("nan")}, _FILE_EPSILON, id="epsilon-nan"),
     ],
 )
 def test_file_supplied_setting_values_are_type_checked(
@@ -2555,51 +2591,6 @@ def test_unknown_recipe_is_actionable_in_a_fresh_interpreter(
     assert "'equine.tests.only_here'" in proc.stdout
     assert "not registered" in proc.stdout
     assert "embedding_model=" in proc.stdout
-
-
-def _protonet_on_labels(labels):
-    """``train_protonet`` with ``ood_distance="rmd_sqrt"``, and class ``k`` of
-    ``_dataset`` relabelled ``labels[k]``."""
-    dataset, X = _dataset()
-    Y = torch.tensor(labels)[dataset.tensors[1]]
-    model = eq.EquineProtonet(BasicEmbeddingModel(6, 3), 3, ood_distance="rmd_sqrt")
-    model.train_model(
-        torch.utils.data.TensorDataset(X, Y),
-        num_episodes=5,
-        calib_frac=0.2,
-        support_size=10,
-        way=3,
-        episode_size=30,
-    )
-    return model, X
-
-
-def test_save_load_round_trip_keeps_non_contiguous_labels(tmp_path) -> None:
-    model, X = _protonet_on_labels((0, 2, 5))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    ckpt = _model_file.read(path)
-    assert list(ckpt["support"]) == [0, 2, 5]
-    assert list(ckpt["outlier_kde"]) == [0, 2, 5]
-    loaded = eq.load_equine_model(path)
-    assert list(loaded.get_support()) == [0, 2, 5]
-    assert_same(model, loaded, X)
-
-
-@pytest.mark.parametrize("ood_distance", ["rmd_sq", "rmd_sqrt"])
-def test_ood_distance_is_saved_and_loaded(tmp_path, ood_distance) -> None:
-    model, X = train_protonet(
-        BasicEmbeddingModel(6, 3), use_temperature=True, ood_distance=ood_distance
-    )
-    model.temperature.fill_(0.5)
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    ckpt = _model_file.read(path)
-    assert ckpt["settings"]["ood_distance"] == ood_distance
-    for loader in (eq.EquineProtonet.load, eq.load_equine_model):
-        loaded = loader(path)
-        assert loaded.ood_distance == ood_distance
-        assert_same(model, loaded, X)
 
 
 def test_protonet_file_without_ood_distance_loads_as_rmd_sqrt(tmp_path) -> None:

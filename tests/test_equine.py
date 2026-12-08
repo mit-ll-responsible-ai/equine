@@ -272,3 +272,15 @@ def test_calibration_keeps_the_temperature_at_or_above_the_floor(
     assert len(used) == 200
     assert min(used) >= MIN_TEMPERATURE
     assert model.temperature.item() >= MIN_TEMPERATURE
+
+
+def test_a_model_given_only_a_support_lists_no_training_examples(tmp_path) -> None:
+    """``numTrainExamples`` of a model that was never trained is an empty list, in
+    the model and in the file it saves."""
+    _, x, y = separable_dataset()
+    model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
+    model.update_support(x, y, calib_frac=0.2)
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    assert model.train_summary["numTrainExamples"] == []
+    assert eq.load_equine_model(path).train_summary["numTrainExamples"] == []

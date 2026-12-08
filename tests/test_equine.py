@@ -8,7 +8,7 @@ import pytest
 import torch
 from builders import quick_gp, quick_protonet
 from conftest import BasicEmbeddingModel, stored_tensors
-from golden_data import CLASSES, FEATURES
+from golden_data import CLASSES, FEATURES, separable_dataset
 
 import equine as eq
 from equine.equine import MIN_TEMPERATURE
@@ -203,6 +203,30 @@ def test_a_trained_model_keeps_no_autograd_history(build) -> None:
     model, _, _ = build()
     _assert_no_autograd_history(model)
     copy.deepcopy(model)
+
+
+@pytest.mark.parametrize(
+    "build, options",
+    [(quick_protonet, {"calib_frac": 0.2}), (quick_gp, {"support_size": 5})],
+    ids=["protonet", "gp"],
+)
+def test_a_support_with_autograd_history_is_stored_without_it(build, options) -> None:
+    """update_support given a ``support_x`` with a grad_fn stores no autograd
+    history; ``copy.deepcopy`` works."""
+    model, x, y = build()
+    model.update_support(x.clone().requires_grad_() * 1.0, y, **options)
+    _assert_no_autograd_history(model)
+    copy.deepcopy(model)
+
+
+def test_a_protonet_trains_on_inputs_that_require_grad() -> None:
+    """train_model on a dataset whose inputs require grad runs every episode and
+    keeps no autograd history."""
+    _, x, y = separable_dataset()
+    model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
+    dataset = torch.utils.data.TensorDataset(x.requires_grad_(), y.float())
+    model.train_model(dataset, num_episodes=3, calib_frac=0.2, support_size=10)
+    _assert_no_autograd_history(model)
 
 
 @pytest.mark.parametrize(

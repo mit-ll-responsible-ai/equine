@@ -23,10 +23,13 @@ from builders import quick_gp, quick_protonet
 from conftest import (
     BasicEmbeddingModel,
     assert_model_unchanged,
+    assert_on_device,
     assert_valid_prediction as assert_valid,
+    available_devices,
     model_state,
+    stored_tensors,
 )
-from golden_data import CLASSES, FEATURES
+from golden_data import CLASSES, FEATURES, golden_dtype
 from hypothesis import given, reject, strategies as st
 from torch.utils.data import TensorDataset
 from torchmetrics.classification import MulticlassAccuracy
@@ -39,9 +42,13 @@ BUILD = {
     "gp": functools.partial(quick_gp, vis_support=True),
 }
 both_kinds = pytest.mark.parametrize("kind", list(BUILD))
-F32, F64 = torch.float32, torch.float64
+F32, F64, BF16 = torch.float32, torch.float64, torch.bfloat16
 UNIT, FULL = eq.CovType.UNIT, eq.CovType.FULL
 COUNTER = itertools.count()
+
+
+def double_embedding():
+    return BasicEmbeddingModel(FEATURES, CLASSES).double()
 
 
 def defects(run, rows):
@@ -325,6 +332,73 @@ ATOMICITY = {
     "protonet-save-write-fails": ("protonet", "save", 1, RuntimeError, False),
 }
 test_atomicity_defects = defects(test_atomicity, ATOMICITY)
+
+
+@both_kinds
+@pytest.mark.parametrize("device", available_devices())
+@given(
+    dtype=st.sampled_from([F32, F64]),
+    embedding=st.sampled_from([None, double_embedding, torch.nn.Flatten]),
+    default=st.sampled_from([F32, F64, BF16]),
+    query=st.sampled_from([F32, F64]),
+)
+def test_dtype_and_device(kind, device, dtype, embedding, default, query):
+    """On each device, for a model cast to float32 or float64, or built over an
+    embedding in float64 or without parameters: stored tensors are on the device;
+    predictions are valid, in the model's dtype and on its device for a float32 or
+    float64 query, and the same bits under another default dtype. The model cast to
+    the other precision, and the model trained, given a support and calibrated under
+    another default, agree within 1e-4 (800 float32 epsilons). A GP built under that
+    default predicts in it, a Protonet in it or float32, whichever is wider."""
+    if device == "mps" and (F64 in (dtype, default) or embedding is double_embedding):
+        reject()
+    options = {"dtype": dtype} if embedding is None else {"make_embedding": embedding}
+    if embedding is torch.nn.Flatten:
+        options["emb_out_dim"] = FEATURES
+    model, x, y = trained(kind, device=device, **options)
+    try:
+        out = model.predict(x.to(query))
+    except ValueError:
+        assert device == "mps" and query == F64
+    else:
+        weights = list(model.embedding_model.parameters())
+        if kind == "gp":
+            weights = [model.model.beta.weight]
+        expected = weights[0].dtype if weights else query
+        assert out.classes.dtype == out.ood_scores.dtype == expected
+        assert out.classes.device.type == out.ood_scores.device.type == device
+        assert_on_device(model, device)
+        assert_valid(out, len(x), CLASSES)
+        with golden_dtype(default):
+            assert same(model.predict(x.to(query)), out)
+    if embedding is None and device != "mps":
+        other = copy.deepcopy(model).to(F64 if dtype == F32 else F32)
+        assert all(t.dtype != dtype for t in stored_tensors(other).values())
+        wide, narrow = model.predict(x), other.predict(x)
+        assert (wide.classes - narrow.classes).abs().max() <= 1e-4
+        assert (wide.ood_scores - narrow.ood_scores).abs().max() <= 1e-4
+    outputs = []
+    for under in (F32, default):
+        clone = copy.deepcopy(model)
+        with golden_dtype(under):
+            for name in ("train_model", "update_support", "calibrate"):
+                call(kind, clone, x, y, name)
+        outputs.append(clone.predict(x))
+    assert same(*outputs, 1e-4, 1e-4)
+    with golden_dtype(default):
+        out = BUILD[kind](device=device, data=(x, y.long()))[0].predict(x)
+    built = default if kind == "gp" else torch.promote_types(default, F32)
+    assert out.classes.dtype == out.ood_scores.dtype == built
+    assert_valid(out, len(x), CLASSES)
+
+
+DTYPE_AND_DEVICE = {
+    "gp-float64-embedding": ("gp", "cpu", F32, double_embedding, F32, F32),
+    "gp-bfloat16-default": ("gp", "cpu", F32, None, BF16, F32),
+    "protonet-bfloat16-default": ("protonet", "cpu", F32, None, BF16, F32),
+    "protonet-float64-default": ("protonet", "cpu", F32, None, F64, F32),
+}
+test_dtype_and_device_defects = defects(test_dtype_and_device, DTYPE_AND_DEVICE)
 
 
 @both_kinds

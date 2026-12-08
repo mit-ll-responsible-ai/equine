@@ -143,6 +143,8 @@ class Equine(torch.nn.Module, ABC):
         If a subclass that does not implement every abstract method is instantiated.
     """
 
+    temperature: torch.Tensor
+
     def __init__(
         self,
         embedding_model: torch.nn.Module,

@@ -460,7 +460,7 @@ def _shown(value: Any) -> str:
 
 
 def _input_to_model(
-    X: torch.Tensor, module: torch.nn.Module, device: str
+    X: torch.Tensor, module: torch.nn.Module, device: str, name: str = "X"
 ) -> torch.Tensor:
     """
     Move ``X`` to ``device`` for ``module``, casting a floating input to its dtype.
@@ -469,9 +469,21 @@ def _input_to_model(
     parameter (a mixed-dtype module follows whichever parameter is registered first). A
     non-floating input (integer indices for an ``nn.Embedding``, booleans) keeps its
     dtype and is only moved, as is any input to a module without parameters.
+
+    Raises
+    ------
+    ValueError
+        If ``X`` is float64, ``device`` is an MPS device and ``module`` has no
+        parameters; the message calls ``X`` ``name``.
     """
     param = next(module.parameters(), None)
     if param is None or not X.is_floating_point():
+        if X.dtype == torch.float64 and torch.device(device).type == "mps":
+            raise ValueError(
+                f"{name} is float64, which the mps device does not hold, and the "
+                f"embedding model has no parameters to cast it to; pass {name} as "
+                "float32."
+            )
         return X.to(device=device)
     return X.to(device=device, dtype=param.dtype)
 

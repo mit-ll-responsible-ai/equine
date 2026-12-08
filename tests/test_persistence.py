@@ -30,7 +30,7 @@ from conftest import (
     assert_predictions_close,
     available_devices,
 )
-from golden_data import trained_protonet
+from golden_data import golden_dtype, separable_dataset, trained_protonet
 
 import equine as eq
 import equine.equine_gp
@@ -295,6 +295,26 @@ def test_requested_mps_index_is_validated(tmp_path, train, cls) -> None:
         reloaded = loader(path, device="mps:0")
         assert reloaded.device == "mps:0"
         assert_predictions_close(model.predict(X[:8]), reloaded.predict(X[:8]))
+
+
+def test_a_float64_protonet_loads_under_a_float32_default_with_the_same_bits(
+    tmp_path,
+) -> None:
+    """A Protonet built, trained and saved under the float64 default loads under the
+    float32 default with the saving model's covariances and predictions, bit for
+    bit."""
+    model = trained_protonet()
+    path = str(tmp_path / "m.eq")
+    with golden_dtype():
+        x = separable_dataset()[1]
+        model.save(path)
+        expected = model.predict(x)
+    loaded = eq.EquineProtonet.load(path)
+    for name in ("covariance", "global_covariance"):
+        assert torch.equal(getattr(loaded.model, name), getattr(model.model, name))
+    output = loaded.predict(x)
+    assert torch.equal(output.classes, expected.classes)
+    assert torch.equal(output.ood_scores, expected.ood_scores)
 
 
 @pytest.mark.accelerator

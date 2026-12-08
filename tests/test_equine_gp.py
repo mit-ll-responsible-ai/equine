@@ -857,9 +857,7 @@ def test_a_bfloat16_gp_predicts_after_training() -> None:
     assert bool(torch.isfinite(output.ood_scores).all())
 
 
-@pytest.mark.parametrize(
-    "default_dtype", [torch.float16, torch.bfloat16, torch.float64]
-)
+@pytest.mark.parametrize("default_dtype", [torch.float16])
 def test_predict_does_not_depend_on_the_default_dtype(default_dtype) -> None:
     """A float32 GP's first predict under ``default_dtype`` gives the probabilities,
     OOD scores and covariance it gives under float32."""

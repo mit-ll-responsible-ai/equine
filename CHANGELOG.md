@@ -126,7 +126,10 @@
   point, cast to the model's parameter dtype (the embedding model's; for an
   `EquineGP` whose embedding has no parameters, such as `nn.Identity`, the
   Laplace head's). A float64 input to a float32 model used to raise; integer
-  inputs, e.g. embedding indices, keep their dtype. `EquineProtonet.train_model`
+  inputs, e.g. embedding indices, keep their dtype. A floating input to an
+  `EquineProtonet` whose embedding has no parameters keeps its dtype; on MPS,
+  which has no float64, a float64 one raises `ValueError` saying to pass it as
+  float32. `EquineProtonet.train_model`
   samples its episodes and support where the dataset is and moves each batch
   at that boundary. `EquineGP.device`
   is a `str` like `EquineProtonet.device`; `EquineGP.device_type` is
@@ -391,7 +394,11 @@
   `EquineProtonet.model` is declared as a `Protonet` instead of a
   `torch.nn.Module`. The datasets that `EquineGP.train_model` and
   `EquineGP.calibrate_model` take are declared as `Dataset[Any]` instead of
-  `Dataset`; they accept the same values. pyright reports no errors in `src/`
+  `Dataset`; they accept the same values. `Equine` declares `temperature` as a
+  `torch.Tensor`, so a type checker accepts `model.temperature.item()` on any
+  model, including one that `load_equine_model` returns (with EQUINE 0.1.8
+  pyright reported it as an error for `EquineGP` and `load_equine_model`).
+  pyright reports no errors in `src/`
   and a 100% type-completeness score for the public API, and CI runs both
   checks (`tox -e pyright`) (#172, #208, #233).
 - `generate_episode` accepts `support_size=1` (a one-shot episode;
@@ -435,6 +442,29 @@
   (a type alias), which no EQUINE function used.
 
 ### Fixed
+- `EquineGP` can be built under a float16 or bfloat16 default dtype: its random
+  projection is drawn and orthonormalized in float32 and cast to the default
+  dtype. EQUINE 0.1.8 raised `NotImplementedError` (`"geqrf_cpu" not
+  implemented`). Under the float32 and float64 defaults the projection is
+  unchanged.
+- An `EquineGP` over an embedding model whose output dtype differs from the
+  GP head's (a float16, bfloat16 or float64 embedding in a float32 model, for
+  example) trains and predicts: the head casts the embedding's output to its
+  own dtype. EQUINE 0.1.8 raised `RuntimeError: expected m1 and m2 to have the
+  same dtype` at the first batch. A float64 embedding's output is rounded to a
+  float32 head's dtype; `model.double()` computes in float64 throughout.
+- An `EquineProtonet` builds its covariances (the UNIT covariance, the epsilon
+  regularization and the pooled `"shared"` covariance) in the dtype that its
+  support embeddings' dtype and float32 promote to, not in the default dtype.
+  In EQUINE 0.1.8 a float32 model given its support under a float64 default
+  stored float64 covariances and returned float64 probabilities; a float64
+  model's epsilon was rounded through a float32 default, so a model saved under
+  the float64 default and loaded under the float32 default moved its
+  probabilities by about 1e-10; and a model built and trained under a bfloat16
+  default raised `TypeError: Got unsupported ScalarType BFloat16`
+  (`NotImplementedError` with a FULL covariance). A bfloat16 model computes its
+  distances in float32 and returns float32 probabilities and OOD scores under
+  any default dtype, as under the float32 default.
 - `train_summary["numTrainExamples"]` of a model that `train_model` never ran
   on is an empty list, in the model and in the file `save()` writes; for a
   trained model it is a list of labels and counts. EQUINE 0.1.8 set it to 0.

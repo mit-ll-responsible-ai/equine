@@ -542,9 +542,9 @@ def test_an_error_in_train_model_leaves_the_model_untrained(
     a KeyboardInterrupt on epoch 1's second batch, the loss or the optimizer step on
     the sixth batch, the scheduler after epoch 1, a validation metric in epoch 2,
     the embedding on the precision rebuild's last batch, update_support
-    (vis_support) and the train summary. The model is then untrained, and
-    train_model with no epochs leaves no rows in its precision matrix. train_model
-    then trains it again."""
+    (vis_support) and the train summary. The model is then untrained, and stays
+    untrained when train_model refuses num_epochs=0. train_model then trains it
+    again."""
     torch.manual_seed(0)
     dataset, x, _ = separable_dataset()
     embedding = _Failing()
@@ -613,12 +613,9 @@ def test_an_error_in_train_model_leaves_the_model_untrained(
     monkeypatch.undo()
     _assert_untrained(model, dataset, x, tmp_path)
 
-    train(num_epochs=0)
-    assert model.model._seen_count == 0
-    with pytest.raises(
-        RuntimeError, match=r"^Not seen sufficient data for precision matrix$"
-    ):
-        model.predict(x)
+    with pytest.raises(ValueError, match=r"^num_epochs must be a positive integer"):
+        train(num_epochs=0)
+    _assert_untrained(model, dataset, x, tmp_path)
 
     train()
     torch.testing.assert_close(
@@ -799,30 +796,6 @@ def test_the_last_validation_pass_uses_the_rebuilt_precision() -> None:
     torch.testing.assert_close(
         result["val_metrics"][0][-1], metric.compute(), rtol=0, atol=1e-9
     )
-
-
-@pytest.mark.parametrize("num_epochs", [0, -1])
-def test_train_model_without_epochs_leaves_the_precision_and_mode(num_epochs) -> None:
-    """With no epoch to run, train_model passes nothing through the embedding and
-    leaves the precision matrix and the training mode as they were."""
-    model, x, y = quick_gp()
-    model.train()
-    calls: list[int] = []
-    model.embedding_model.register_forward_pre_hook(
-        lambda module, args: calls.append(args[0].shape[0])
-    )
-    precision = model.model.precision.clone()
-    result = model.train_model(
-        torch.utils.data.TensorDataset(x, y),
-        torch.nn.CrossEntropyLoss(),
-        torch.optim.SGD(model.parameters(), lr=0.05),
-        num_epochs=num_epochs,
-        batch_size=32,
-    )
-    assert calls == []
-    assert torch.equal(model.model.precision, precision)
-    assert result["train_loss"] == []
-    assert model.training
 
 
 def _bfloat16_gp(classes: int):
@@ -1261,7 +1234,9 @@ def test_update_support_refuses_support_x_and_support_y_of_different_lengths() -
     for seed in range(20):
         torch.manual_seed(seed)
         state = torch.get_rng_state()
-        with pytest.raises(ValueError, match="support_x has 19 examples"):
+        with pytest.raises(
+            ValueError, match=r"support_x has 19 row\(s\) and support_y 20 label\(s\)"
+        ):
             model.update_support(x[1:], y, support_size=3)
         assert torch.equal(torch.get_rng_state(), state)
 
@@ -1548,6 +1523,37 @@ def test_calibrate_model_with_0_epochs_leaves_the_temperature_unchanged() -> Non
     model.calibrate_model(dataset, num_calibration_epochs=0)
     assert model.temperature.item() == 0.5
     assert not model.temperature.requires_grad
+
+
+def test_calibrate_model_refuses_a_dataset_of_single_numbers() -> None:
+    """A model without a support refuses inputs of one number per example by name;
+    the temperature is left as it was."""
+    model, x, y = quick_gp()
+    before = model.temperature.clone()
+    with pytest.raises(ValueError, match="^dataset's examples are single numbers"):
+        model.calibrate_model(torch.utils.data.TensorDataset(x[:, 0], y.float()))
+    assert torch.equal(model.temperature, before)
+
+
+def test_calibrate_model_reads_the_dataset_only_through_its_batches() -> None:
+    """For a dataset whose items draw from the global generator, calibrate_model
+    draws from it what iterating its shuffled batches draws."""
+    model, x, y = quick_gp()
+
+    class Noisy(torch.utils.data.Dataset):
+        def __len__(self):
+            return len(x)
+
+        def __getitem__(self, i):
+            return x[i] + torch.rand(()), y[i]
+
+    torch.manual_seed(0)
+    model.calibrate_model(Noisy(), calibration_batch_size=16)
+    state = torch.get_rng_state()
+    torch.manual_seed(0)
+    for _ in torch.utils.data.DataLoader(Noisy(), batch_size=16, shuffle=True):
+        pass
+    assert torch.equal(torch.get_rng_state(), state)
 
 
 @pytest.mark.parametrize("labels", GP_LABEL_KINDS)
@@ -1926,8 +1932,9 @@ def test_train_model_on_a_tensor_dataset_matches_a_subset_of_it() -> None:
 def test_training_and_calibration_batches_are_shuffled_and_validation_and_rebuild_batches_are_not(
     monkeypatch,
 ) -> None:
-    """The loaders in order: training (shuffled), validation, the precision rebuild
-    over the training set (its own generator), calibration (shuffled)."""
+    """The loaders in order: training (shuffled), validation, the pass over the
+    validation labels (its own generator), the precision rebuild over the training set
+    (its own generator), calibration (shuffled)."""
     import equine.equine_gp as equine_gp
 
     calls = []
@@ -1961,6 +1968,7 @@ def test_training_and_calibration_batches_are_shuffled_and_validation_and_rebuil
     expected = [
         (train, True, True),
         (validation, False, True),
+        (validation, False, False),
         (train, False, False),
         (calibration, True, True),
     ]

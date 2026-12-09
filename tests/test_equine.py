@@ -9,6 +9,7 @@ import torch
 from builders import quick_gp, quick_protonet
 from conftest import BasicEmbeddingModel, assert_valid_prediction, stored_tensors
 from golden_data import CLASSES, FEATURES, separable_dataset
+from torchmetrics.classification import MulticlassAccuracy
 
 import equine as eq
 from equine.equine import MIN_TEMPERATURE
@@ -306,3 +307,168 @@ def test_a_model_given_only_a_support_lists_no_training_examples(tmp_path) -> No
     model.save(path)
     assert model.train_summary["numTrainExamples"] == []
     assert eq.load_equine_model(path).train_summary["numTrainExamples"] == []
+
+
+def _calibrate(model, x, y, **options):
+    if isinstance(model, eq.EquineGP):
+        data = torch.utils.data.TensorDataset(x, y.float())
+        return model.calibrate_model(data, **options)
+    return model.calibrate_temperature(x, y, **options)
+
+
+@pytest.mark.parametrize("build", [quick_protonet, quick_gp], ids=["protonet", "gp"])
+def test_a_calibration_step_that_overflows_names_calibration_lr(build) -> None:
+    """A calibration_lr so large that the optimizer step overflows the temperature's
+    dtype is refused naming it and the repair, which calibrates; the temperature is
+    left as it was, and EquineProtonet.train_model refuses it before training."""
+    model, x, y = build()
+    before = copy.deepcopy(model.state_dict())
+    calls = [lambda: _calibrate(model, x, y, calibration_lr=1e38)]
+    if isinstance(model, eq.EquineProtonet):
+        data = torch.utils.data.TensorDataset(x, y)
+        calls.append(lambda: model.train_model(data, 2, calibration_lr=1e38))
+    for call in calls:
+        with pytest.raises(ValueError, match=r"^calibration_lr \(1e\+38\) .* as 0.01"):
+            call()
+    assert all(torch.equal(before[k], v) for k, v in model.state_dict().items())
+    _calibrate(model, x, y, calibration_lr=0.01)
+
+
+def test_a_gp_temperature_made_infinite_names_calibration_lr_as_a_cause() -> None:
+    model, x, y = quick_gp()
+    with pytest.raises(ValueError, match="or calibration_lr .* is too large"):
+        _calibrate(model, x, y, calibration_lr=1e37, num_calibration_epochs=5)
+
+
+@pytest.mark.parametrize(
+    "build, options",
+    [
+        (quick_protonet, {"calib_frac": 0.2}),
+        (functools.partial(quick_gp, vis_support=True), {"support_size": 5}),
+    ],
+    ids=["protonet", "gp"],
+)
+@pytest.mark.parametrize(
+    "change, examples",
+    [
+        (lambda x: x[:, :-1], r"\(5,\) and dtype torch.float32"),
+        (lambda x: x > 0, r"\(6,\) and dtype torch.bool"),
+    ],
+    ids=["width", "dtype"],
+)
+@pytest.mark.parametrize(
+    "name, call",
+    [
+        (
+            "support_x",
+            lambda model, x, y, options: model.update_support(x, y, **options),
+        ),
+        ("X", lambda model, x, y, options: model.predict(x[0])),
+    ],
+    ids=["support_x", "one-example-X"],
+)
+def test_an_input_the_embedding_cannot_read_is_named_with_its_examples(
+    build, options, change, examples, name, call
+) -> None:
+    """An input whose examples the embedding model cannot read, of another width or
+    dtype than the support's, is refused naming the argument and the shape and dtype
+    of its examples: a support_x, which update_support embeds one class at a time,
+    and an X of one unbatched example."""
+    model, x, y = build()
+    message = f"could not read {name}, whose examples have shape {examples} "
+    with pytest.raises(ValueError, match=message):
+        call(model, change(x), y, options)
+
+
+def _fit_gp(model, x, y, **options):
+    data = torch.utils.data.TensorDataset(x, y.float())
+    opt = torch.optim.SGD(model.parameters(), lr=0.05)
+    return model.train_model(data, torch.nn.CrossEntropyLoss(), opt, 1, **options)
+
+
+_gp_with_support = functools.partial(quick_gp, vis_support=True)
+
+
+@pytest.mark.parametrize(
+    "build, name, call",
+    [
+        (
+            quick_protonet,
+            "calib_x",
+            lambda m, x, y: m.update_support(x, y, calib_x=x > 0, calib_y=y),
+        ),
+        (quick_protonet, "calib_x", lambda m, x, y: _calibrate(m, x > 0, y)),
+        (_gp_with_support, "dataset", lambda m, x, y: _calibrate(m, x > 0, y)),
+        (_gp_with_support, "dataset", lambda m, x, y: _fit_gp(m, x > 0, y)),
+        (
+            _gp_with_support,
+            "validation_dataset",
+            lambda m, x, y: _fit_gp(
+                m,
+                x,
+                y,
+                validation_dataset=torch.utils.data.TensorDataset(x > 0, y),
+                val_metrics=[MulticlassAccuracy(CLASSES)],
+            ),
+        ),
+    ],
+    ids=[
+        "update_support",
+        "calibrate_temperature",
+        "calibrate_model",
+        "train_model",
+        "validation_dataset",
+    ],
+)
+def test_a_batch_the_embedding_cannot_read_is_named_as_its_argument(
+    build, name, call
+) -> None:
+    """A bool calib_x of update_support or calibrate_temperature, dataset or
+    validation_dataset, whose examples the embedding model of a model with a support
+    cannot read, is refused naming that argument."""
+    model, x, y = build()
+    examples = r"whose examples have shape \(6,\) and dtype torch.bool "
+    with pytest.raises(ValueError, match=f"could not read {name}, {examples}"):
+        call(model, x, y)
+
+
+def test_a_protonet_refuses_x_whose_examples_embed_to_more_than_one_row() -> None:
+    model, x, _ = quick_protonet()
+    with pytest.raises(ValueError, match=r"pass X with examples of shape \(6,\)"):
+        model.predict(x[:5].unsqueeze(1).repeat(1, 2, 1))
+
+
+@pytest.mark.parametrize("episodes", [None, 2, 0], ids=["X", "episodes", "no-episodes"])
+def test_examples_of_the_support_shape_that_embed_to_more_rows_name_the_embedding(
+    episodes,
+) -> None:
+    """Examples of the support's shape that the embedding model maps to more than one
+    row each, or to rows with an extra dimension, are refused naming the argument,
+    the shape of its examples and the repair in the embedding model: an X whose
+    embedding a forward hook gives an extra dimension, and a dataset that train_model
+    fits with or without episodes."""
+    model, x, y = quick_protonet()
+    name, shape, call = "X", r"\(6,\)", functools.partial(model.predict, x)
+    if episodes is None:
+        model.embedding_model.register_forward_hook(lambda m, i, out: out.unsqueeze(1))
+    else:
+        name, shape = "dataset", r"\(2, 6\)"
+        data = torch.utils.data.TensorDataset(x.unsqueeze(1).repeat(1, 2, 1), y)
+        call = functools.partial(
+            model.train_model, data, episodes, support_size=10, episode_size=30
+        )
+    message = rf"for {name}, whose examples have shape {shape}, not one row per "
+    message += rf"example; make it output one row per example of shape {shape}\.$"
+    with pytest.raises(ValueError, match=message):
+        call()
+
+
+@pytest.mark.parametrize("name", ["support_x", "calib_x"])
+def test_update_support_names_the_argument_its_calibration_rows_come_from(name) -> None:
+    """Calibration rows whose embedding a forward hook gives an extra dimension are
+    refused naming support_x when calib_frac splits them off it, else calib_x."""
+    model, x, y = quick_protonet()
+    model.embedding_model.register_forward_hook(lambda m, i, out: out.unsqueeze(1))
+    calib = dict(calib_frac=0.2) if name == "support_x" else dict(calib_x=x, calib_y=y)
+    with pytest.raises(ValueError, match=f"for {name}, .* not one row per example"):
+        model.update_support(x, y, **calib)

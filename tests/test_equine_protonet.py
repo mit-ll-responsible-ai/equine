@@ -2674,30 +2674,55 @@ def test_two_classes_train_and_update_support() -> None:
     assert list(model.get_support()) == [0, 1]
 
 
-@pytest.mark.skipif(
-    __debug__, reason="runs only under python -O, where beartype is off"
-)
-def test_cov_type_that_is_not_a_member_is_refused_with_its_conversion_under_python_O() -> (
-    None
-):
+def test_a_query_of_another_rank_that_the_embedding_reads_predicts() -> None:
+    """A Protonet over torch.nn.Flatten whose support rows have shape (12,) predicts
+    a query of shape (examples, 2, 6) as it predicts the same rows flattened; a
+    query the embedding cannot read, shaped unlike the support, is refused naming
+    both shapes."""
+    _, x, y = separable_dataset()
+    torch.manual_seed(0)
+    model = eq.EquineProtonet(torch.nn.Flatten(), 2 * FEATURES)
+    flat = x.repeat(1, 2)
+    model.update_support(flat, y.float(), calib_frac=0.2)
+    out = model.predict(flat.view(-1, 2, FEATURES))
+    assert torch.equal(out.classes, model.predict(flat).classes)
+    linear, x, _ = quick_protonet()
+    with pytest.raises(
+        ValueError, match=r"whose examples have shape \(6, 1\) .* have shape \(6,\)"
+    ):
+        linear.predict(x.unsqueeze(-1))
+
+
+@pytest.mark.parametrize("name", ["cov_type", "pred_cov_type", "ood_cov_type"])
+def test_a_cov_type_that_is_not_a_member_is_refused_naming_its_conversion(name) -> None:
+    """The constructor, the cov_type setter and the two covariance helpers refuse a
+    value that is not a CovType member: beartype while contracts are on, and under
+    python -O a ValueError naming the argument and the conversion. The converted
+    value builds a model that trains."""
     dataset, _, _ = separable_dataset()
-    model = eq.EquineProtonet(
-        BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, cov_type="full"
-    )
+    error = BeartypeCallHintParamViolation if __debug__ else ValueError
     message = (
-        "cov_type must be one of CovType.UNIT, CovType.DIAGONAL, CovType.FULL; "
+        f"{name} must be one of CovType.UNIT, CovType.DIAGONAL, CovType.FULL; "
         "got 'full'. CovType(value) converts one of 'unit', 'diag', 'full'."
     )
-    with pytest.raises(ValueError) as err:
-        model.train_model(
-            dataset, num_episodes=2, support_size=10, way=3, episode_size=30
+    match = "" if __debug__ else f"^{re.escape(message)}$"
+    with pytest.raises(error, match=match):
+        eq.EquineProtonet(
+            BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, **{name: "full"}
         )
-    assert str(err.value) == message
-
-    repaired = eq.EquineProtonet(
-        BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, cov_type=eq.CovType("full")
+    model = eq.EquineProtonet(
+        BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, **{name: eq.CovType("full")}
     )
-    repaired.train_model(
-        dataset, num_episodes=2, support_size=10, way=3, episode_size=30
-    )
-    assert repaired.cov_type is eq.CovType.FULL
+    model.train_model(dataset, num_episodes=2, support_size=10, way=3, episode_size=30)
+    assert getattr(model, name) is eq.CovType.FULL
+    if name != "cov_type":
+        return
+    covariances = OrderedDict((label, torch.ones(CLASSES)) for label in range(CLASSES))
+    for refused in (
+        lambda: setattr(model, "cov_type", "full"),
+        lambda: model.model.compute_covariance_by_type("full", torch.ones(4, CLASSES)),
+        lambda: model.model.regularize_covariance(covariances, "full", "epsilon"),
+    ):
+        with pytest.raises(error, match=match):
+            refused()
+    assert model.cov_type is eq.CovType.FULL

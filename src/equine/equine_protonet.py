@@ -52,7 +52,7 @@ from .utils import (
     _require_device,
     _require_entries,
     _require_examples,
-    _require_finite_embeddings,
+    _require_finite_parameters,
     _require_fraction,
     _require_names,
     _require_rows,
@@ -750,7 +750,6 @@ class Protonet(torch.nn.Module):
         return shared_covariance / (total_support - len(class_cov_dict))
 
     @icontract.require(lambda X_embed, mu: X_embed.shape[-1] == mu.shape[-1])
-    @icontract.ensure(lambda result: torch.all(result >= 0))
     def compute_distance(
         self, X_embed: torch.Tensor, mu: torch.Tensor, cov: torch.Tensor
     ) -> torch.Tensor:
@@ -770,6 +769,12 @@ class Protonet(torch.nn.Module):
         -------
         torch.Tensor
             The calculated distances from each of the class prototypes for the given embeddings.
+
+        Raises
+        ------
+        ValueError
+            If a distance is NaN or infinite: the embeddings or the prototypes hold
+            a NaN or infinite value, or lie too far apart for the distances' dtype.
         """
         _queries = torch.unsqueeze(X_embed, 1)  # examples x 1 x dimension
         diff = torch.sub(mu, _queries)
@@ -786,6 +791,14 @@ class Protonet(torch.nn.Module):
             dist = _mahalanobis_from_factor(diff, _cholesky_with_jitter(cov))
             dist = torch.sqrt(dist.permute(1, 0) + self.epsilon)  # examples x classes
             dist = dist.squeeze(dim=1)
+        if not bool(torch.isfinite(dist).all()):
+            raise ValueError(
+                f"The {dist.dtype} distances from the embeddings to the prototypes "
+                "hold NaN or infinite values: the embeddings of X or of the support "
+                "hold NaN or infinite values or lie too far apart. Pass X and the "
+                "support without NaN or infinite values and scaled to a smaller "
+                "range, or cast the model and X to float64."
+            )
         return dist
 
     def compute_classes(self, distances: torch.Tensor) -> torch.Tensor:
@@ -822,8 +835,8 @@ class Protonet(torch.nn.Module):
         Raises
         ------
         ValueError
-            If the model has no support, or, in eval mode, the embeddings of
-            ``X`` hold a NaN or infinite value.
+            If the model has no support, or the embeddings of ``X`` or their
+            distances to the prototypes hold a NaN or infinite value.
         """
         classes, distances, _ = self._forward_with_embeddings(X)
         return classes, distances
@@ -844,8 +857,8 @@ class Protonet(torch.nn.Module):
         Raises
         ------
         ValueError
-            If the model has no support, or, in eval mode, the embeddings of
-            ``X`` hold a NaN or infinite value.
+            If the model has no support, or the embeddings of ``X`` or their
+            distances to the prototypes hold a NaN or infinite value.
         """
         if len(self.support) == 0 or len(self.support_embeddings) == 0:
             raise ValueError(
@@ -856,8 +869,6 @@ class Protonet(torch.nn.Module):
         X_embed = self.compute_embeddings(X)
         if X_embed.shape == torch.Size([self.emb_out_dim]):
             X_embed = X_embed.unsqueeze(dim=0)  # handle single examples
-        if not self.training:
-            _require_finite_embeddings(X_embed)
         distances = self.compute_distance(X_embed, self.prototypes, self.covariance)
         classes = self.compute_classes(distances)
 
@@ -1306,8 +1317,8 @@ class EquineProtonet(Equine):
         ------
         ValueError
             If ``X`` is empty, the model has no support, a setting was assigned
-            after the fit (see ``__init__``), or, in eval mode, the embeddings of
-            ``X`` hold a NaN or infinite value.
+            after the fit (see ``__init__``), or the embeddings of ``X`` or their
+            distances to the prototypes hold a NaN or infinite value.
             If ``X`` is float64 on MPS and the embedding model has no parameters.
         """
         _require_examples(X, "forward")
@@ -1388,11 +1399,12 @@ class EquineProtonet(Equine):
             the pooled KDE) or too few training examples (more than ``support_size``
             when ``num_episodes`` is positive, ``support_size`` otherwise); the
             model is then unchanged. An ``int`` ``calib_frac``, or an ``int`` or
-            bool ``calibration_lr``, raises it under ``python -O`` only. Also, after
-            training, if a calibration example's embedding or OOD distance holds a
-            NaN or infinite value, or a class's calibration examples all have the
-            same OOD distance up to rounding (see ``min_kde_samples``); the model is
-            then untrained (see Notes).
+            bool ``calibration_lr``, raises it under ``python -O`` only. Also, if
+            training made a parameter NaN or infinite, a distance from an embedding
+            to a prototype is NaN or infinite, a calibration example's embedding or
+            OOD distance holds a NaN or infinite value, or a class's calibration
+            examples all have the same OOD distance up to rounding (see
+            ``min_kde_samples``); the model is then untrained (see Notes).
             If ``dataset``'s inputs are float64 on MPS and the embedding model has
             no parameters; the model is then unchanged.
         beartype.roar.BeartypeCallHintParamViolation
@@ -1479,12 +1491,18 @@ class EquineProtonet(Equine):
                 # global moments are computed by the full-support update below.
                 self.model.update_support(support, _global_moments=False)
 
-                _, dists = self.model(episode_x)
+                try:
+                    _, dists = self.model(episode_x)
+                except (ValueError, torch.linalg.LinAlgError):  # type: ignore
+                    # A non-finite parameter raises ValueError here, naming it.
+                    _require_finite_parameters(self, "EquineProtonet.train_model")
+                    raise
                 loss_value = loss_fn(
                     torch.neg(dists).to(self.device), episode_y.to(self.device)
                 )
                 loss_value.backward()
                 optimizer.step()
+            _require_finite_parameters(self, "EquineProtonet.train_model")
 
             self.eval()
             full_support = generate_support(
@@ -1616,8 +1634,9 @@ class EquineProtonet(Equine):
             ``int`` or bool ``calibration_lr`` raises it under ``python -O``
             only), the model has no support, or a setting was assigned after the
             fit (see ``__init__``), before anything changes; or if
-            `calib_y` holds a label that is not in the support, or, in eval mode,
-            the embeddings of ``calib_x`` hold a NaN or infinite value.
+            `calib_y` holds a label that is not in the support, or the embeddings
+            of ``calib_x`` or their distances to the prototypes hold a NaN or
+            infinite value.
             If ``calib_x`` is float64 on MPS and the embedding model has no
             parameters.
         beartype.roar.BeartypeCallHintParamViolation
@@ -1949,8 +1968,8 @@ class EquineProtonet(Equine):
         ------
         ValueError
             If ``X`` is empty, a setting was assigned after the fit (see
-            ``__init__``), its embeddings hold a NaN or infinite value, or a
-            support label has no outlier-score KDE.
+            ``__init__``), its embeddings or their distances to the prototypes hold
+            a NaN or infinite value, or a support label has no outlier-score KDE.
             If ``X`` is float64 on MPS and the embedding model has no parameters.
         """
         _require_examples(X, "predict")
@@ -2029,10 +2048,10 @@ class EquineProtonet(Equine):
             or ``calib_x``'s rows are shaped unlike ``support_x``'s; if a class has
             fewer than 2 support examples (1 with a UNIT ``pred_cov_type``) or, with
             ``min_kde_samples`` None, fewer than 2 calibration examples; or if a
-            calibration example's embedding or OOD distance holds a NaN or infinite
-            value, or a class's calibration examples all have the same OOD
-            distance up to rounding (see ``min_kde_samples``). A failed update
-            leaves the model as it was.
+            calibration example's embedding, distance to a prototype or OOD
+            distance holds a NaN or infinite value, or a class's calibration
+            examples all have the same OOD distance up to rounding (see
+            ``min_kde_samples``). A failed update leaves the model as it was.
             If ``support_x`` or ``calib_x`` is float64 on MPS and the embedding
             model has no parameters.
         beartype.roar.BeartypeCallHintParamViolation

@@ -13,12 +13,15 @@ import io
 import itertools
 import os
 import tempfile
+import traceback
 from enum import Enum
 from unittest import mock
 
+import icontract
 import numpy as np
 import pytest
 import torch
+from beartype.roar import BeartypeCallHintParamViolation
 from builders import quick_gp, quick_protonet
 from conftest import (
     BasicEmbeddingModel,
@@ -29,7 +32,7 @@ from conftest import (
     model_state,
     stored_tensors,
 )
-from golden_data import CLASSES, FEATURES, golden_dtype
+from golden_data import CLASSES, FEATURES, golden_dtype, separable_dataset
 from hypothesis import given, reject, strategies as st
 from torch.utils.data import TensorDataset
 from torchmetrics.classification import MulticlassAccuracy
@@ -45,6 +48,8 @@ both_kinds = pytest.mark.parametrize("kind", list(BUILD))
 F32, F64, BF16 = torch.float32, torch.float64, torch.bfloat16
 UNIT, FULL = eq.CovType.UNIT, eq.CovType.FULL
 COUNTER = itertools.count()
+# Beartype's refusal of an argument, raised only while contracts are on.
+CONTRACT = BeartypeCallHintParamViolation if __debug__ else ()
 
 
 def double_embedding():
@@ -119,6 +124,23 @@ def assert_rolled_back(model, before, x, path, may_untrain=False):
         for call in (lambda: model.predict(x), lambda: model.save(path)):
             with pytest.raises((ValueError, RuntimeError), match="train_model|update_"):
                 call()
+
+
+def assert_refusal(error):
+    """``error`` refuses an argument: a ValueError, TypeError or LinAlgError that a
+    ``raise`` of EQUINE raised, an OSError from a line of EQUINE or, with contracts
+    on, beartype's refusal of an argument or an icontract precondition (a
+    postcondition is about ``result``)."""
+    if isinstance(error, icontract.ViolationError):
+        assert "result" not in str(error).partition(":\n")[2].partition(":")[0]
+        return
+    last = traceback.extract_tb(error.__traceback__)[-1]
+    if not last.filename.startswith(os.path.dirname(eq.__file__)):
+        assert isinstance(error, CONTRACT), f"raised {error!r}"
+        return
+    worded = (ValueError, TypeError, torch.linalg.LinAlgError)
+    raised = isinstance(error, worded) and last.line.startswith("raise")
+    assert raised or isinstance(error, OSError), f"raised {error!r}"
 
 
 def entries(kind, model, x, y, folder):
@@ -434,6 +456,57 @@ def test_equivariance(kind, labels):
             clone.calibrate_temperature(x[::2], new[::2])
         close(renamed.predict(x), model.predict(x), columns=columns)
         assert torch.allclose(renamed.temperature, model.temperature, rtol=1e-5)
+
+
+@both_kinds
+@given(
+    rows=st.integers(1, 240),
+    scale=st.sampled_from([1e-30, 1e-6, 1.0, 1e6, 1e30]),
+    dtype=st.sampled_from([F32, F64, BF16]),
+    cov_type=st.sampled_from(eq.CovType),
+    hot=st.sampled_from([1.0, 1e8]),
+    rate=st.sampled_from([0.01, 5.0]),
+)
+def test_range_and_finiteness(kind, rows, scale, dtype, cov_type, hot, rate):
+    """Training in each dtype, covariance type and starting temperature on ``rows``
+    scaled examples per class is refused (a ValueError or LinAlgError that
+    ``assert_refusal`` accepts) or returns a model with finite stored tensors;
+    calibrating it at a generated rate is refused with such a ValueError or leaves
+    finite tensors and a temperature of at least 1e-3. Its predictions for queries,
+    some too large to embed, are valid or refused with such a ValueError."""
+    parts = [separable_dataset(seed)[1:] for seed in range(6)]
+    x, y = torch.cat([p[0] for p in parts]), torch.cat([p[1] for p in parts])
+    x, y = x[y.argsort(stable=True)], y.sort().values
+    x, y = (t.view(CLASSES, 240, *t.shape[1:])[:, :rows].flatten(0, 1) for t in (x, y))
+    x = x * scale
+    options = {"cov_type": cov_type} if kind == "protonet" else {}
+    with golden_dtype(dtype):
+        try:
+            model = BUILD[kind](data=(x, y), init_temperature=hot, **options)[0]
+        except (ValueError, torch.linalg.LinAlgError) as error:
+            return assert_refusal(error)
+        function, valid = entries(kind, model, x, y.to(x.dtype), "")["calibrate"]
+        try:
+            function(**valid | dict(num_calibration_epochs=9, calibration_lr=rate))
+        except ValueError as error:
+            assert_refusal(error)
+        assert all(t.isfinite().all() for t in stored_tensors(model).values())
+        assert model.temperature >= 1e-3
+        for query in (x, x[:1], -x, x * 1e30, torch.zeros_like(x)):
+            try:
+                assert_valid(model.predict(query), len(query), CLASSES)
+            except ValueError as error:
+                assert_refusal(error)
+
+
+RANGE_AND_FINITENESS = {
+    "gp-inputs-scaled-1e30": ("gp", 11, 1e30, F32, UNIT, 1.0, 0.01),
+    "protonet-full-cov-bfloat16": ("protonet", 14, 1.0, BF16, FULL, 1.0, 0.01),
+    "protonet-inputs-scaled-1e-6": ("protonet", 14, 1e-6, F32, UNIT, 1.0, 0.01),
+}
+test_range_and_finiteness_defects = defects(
+    test_range_and_finiteness, RANGE_AND_FINITENESS
+)
 
 
 @both_kinds

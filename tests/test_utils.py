@@ -106,6 +106,47 @@ def test_generate_support_refuses_support_size_larger_than_a_class() -> None:
         eq.generate_support(x, y, support_size=4, selected_labels=[0, 1])
 
 
+@pytest.mark.parametrize(
+    ("small", "support_size", "repair"),
+    [
+        (1, 1, "leave class 2 out of train_x and train_y"),
+        (
+            3,
+            3,
+            "pass a support_size of at most 2, or leave class 2 out of train_x "
+            "and train_y",
+        ),
+    ],
+)
+def test_generate_episode_refuses_a_class_with_too_few_examples_whatever_the_draw(
+    small, support_size, repair
+) -> None:
+    """A class with no more examples than support_size is refused for every seed,
+    whichever classes the episode would draw, before any random number is drawn,
+    naming the repair; each repair it names gives an episode."""
+    x = torch.rand(12 + small, 4)
+    y = torch.tensor([0] * 6 + [1] * 6 + [2] * small)
+    message = (
+        f"Class 2 has {small} examples; an episode needs more than support_size "
+        f"({support_size}); {repair}."
+    )
+    for seed in range(12):
+        torch.manual_seed(seed)
+        state = torch.get_rng_state()
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            eq.generate_episode(x, y, support_size, way=2, episode_size=4)
+        assert torch.equal(torch.get_rng_state(), state)
+    kept = y != 2
+    repaired = [(x[kept], y[kept], support_size)]
+    if small > 1:
+        repaired.append((x, y, small - 1))
+    for train_x, train_y, size in repaired:
+        support, query_x, query_y = eq.generate_episode(
+            train_x, train_y, size, way=2, episode_size=4
+        )
+        assert len(support) == 2 and len(query_x) == len(query_y) > 0
+
+
 def test_generate_episode_refuses_support_size_larger_than_a_class() -> None:
     x = torch.rand(8, 2)
     y = torch.tensor([0, 0, 0, 1, 1, 1, 1, 1]).float()
@@ -462,6 +503,55 @@ def test_metric_bounds(metric, in_bounds, two_tensors) -> None:
     assert in_bounds(metric(yh, yt.int()))  # int32 labels as well as int64
 
 
+_EMPTY = "y_hat and y_test are empty; pass at least one example."
+_X4 = torch.zeros(4, 2)
+
+
+@pytest.mark.parametrize(
+    "function, refused, repaired, message",
+    [
+        (
+            eq.brier_score,
+            (torch.empty(0, 3), torch.empty(0)),
+            (torch.full((1, 3), 1 / 3), torch.zeros(1)),
+            _EMPTY,
+        ),
+        (
+            eq.expected_calibration_error,
+            (torch.empty(0, 3), torch.empty(0)),
+            (torch.full((1, 3), 1 / 3), torch.zeros(1)),
+            _EMPTY,
+        ),
+        (
+            eq.brier_skill_score,
+            (torch.ones(4, 1), torch.zeros(4)),
+            (torch.full((4, 2), 0.5), torch.tensor([0, 1, 0, 1])),
+            "pass the probabilities of 2 classes or more",
+        ),
+        (
+            eq.utils.stratified_train_test_split,
+            (_X4, torch.tensor([0.0, 0.0, 1.0, math.nan]), 0.5),
+            (_X4, torch.tensor([0.0, 0.0, 1.0, 1.0]), 0.5),
+            "pass Y without NaN",
+        ),
+    ],
+    ids=["brier_score-empty", "ece-empty", "brier_skill_score-one-class", "split-nan"],
+)
+def test_metrics_and_split_refuse_what_they_cannot_score_naming_the_repair(
+    function, refused, repaired, message
+) -> None:
+    """Both inputs of a metric empty, ``brier_skill_score`` with one class and a NaN
+    label of ``stratified_train_test_split`` raise ``ValueError`` naming the repair,
+    with contracts on or off; the repaired call returns its result."""
+    with pytest.raises(ValueError, match=re.escape(message)):
+        function(*refused)
+    result = function(*repaired)
+    if function is eq.utils.stratified_train_test_split:
+        assert sum(len(part) for part in result[:2]) == len(repaired[0])
+    else:
+        assert math.isfinite(result)
+
+
 @pytest.mark.parametrize(
     "metric",
     [eq.brier_score, eq.brier_skill_score, eq.expected_calibration_error],
@@ -731,9 +821,19 @@ def test_require_calibration_settings_refuses_what_is_not_a_count_and_a_rate(
     epochs, lr, message
 ) -> None:
     with pytest.raises(ValueError, match=re.escape(message)):
-        _require_calibration_settings(epochs, lr)
-    assert _require_calibration_settings(0, 0.01) is None
-    assert _require_calibration_settings(2, 1.0) is None
+        _require_calibration_settings(epochs, lr, torch.float32)
+    assert _require_calibration_settings(0, 0.01, torch.float32) is None
+    assert _require_calibration_settings(2, 1.0, torch.float32) is None
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_require_calibration_settings_refuses_a_first_adam_step_past_the_dtype(dtype):
+    """calibration_lr is refused when Adam's first step size, calibration_lr / (1 -
+    0.9), exceeds the largest value of the temperature's dtype."""
+    bound = torch.finfo(dtype).max * (1 - 0.9)
+    assert _require_calibration_settings(1, bound * 0.99, dtype) is None
+    with pytest.raises(ValueError, match=r"^calibration_lr \(.*\) is too large for a"):
+        _require_calibration_settings(1, bound * 1.01, dtype)
 
 
 def test_stratified_split_imbalanced_classes():
@@ -836,6 +936,33 @@ def test_expected_calibration_error_known_values() -> None:
     assert eq.utils.expected_calibration_error(two_bins, y_two) == pytest.approx(
         0.25, abs=1e-6
     )
+    # logits, finite and outside [0, 1], score as their softmax
+    logits = torch.tensor([[2.0, -1.0], [0.5, 3.0]] * 5)
+    assert eq.utils.expected_calibration_error(logits, y) == pytest.approx(
+        eq.utils.expected_calibration_error(logits.softmax(1), y), abs=1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    "metric", ["brier_score", "brier_skill_score", "expected_calibration_error"]
+)
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+def test_the_metrics_refuse_a_y_hat_that_is_not_finite(metric, value) -> None:
+    y_hat = torch.full((4, 3), 1 / 3)
+    y_hat[0, 0] = value
+    with pytest.raises(ValueError, match="^y_hat holds NaN or infinite values; "):
+        getattr(eq.utils, metric)(y_hat, torch.tensor([0, 1, 2, 0]))
+
+
+def test_mahalanobis_computes_a_half_precision_cov_in_float32() -> None:
+    x, root = torch.randn(2, 3, 5), torch.randn(2, 3, 3)
+    cov = root @ root.mT + torch.eye(3)
+    for dtype in (torch.float16, torch.bfloat16):
+        half = eq.utils.mahalanobis_distance_nosq(x.to(dtype), cov.to(dtype))
+        wide = eq.utils.mahalanobis_distance_nosq(
+            x.to(dtype).float(), cov.to(dtype).float()
+        )
+        assert half.dtype == torch.float32 and torch.equal(half, wide)
 
 
 def test_generate_model_metrics_known_confusion_matrix() -> None:
@@ -1054,6 +1181,36 @@ def test_mahalanobis_works_under_vmap():
     batched = torch.func.vmap(eq.mahalanobis_distance_nosq)(x, cov)
     looped = torch.stack([eq.mahalanobis_distance_nosq(x[i], cov[i]) for i in range(4)])
     torch.testing.assert_close(batched, looped)
+
+
+@pytest.mark.parametrize(
+    ("where", "error", "message"),
+    [
+        ("x", ValueError, "x gives NaN or infinite distances"),
+        ("cov", ValueError, "cov holds NaN or infinite values"),
+        ("indefinite", torch.linalg.LinAlgError, "A matrix of cov is not positive"),
+    ],
+)
+def test_mahalanobis_refuses_under_vmap(where, error, message) -> None:
+    """Under torch.func.vmap, one batch element with a NaN x, a NaN cov or an
+    indefinite cov is refused with the message of an unbatched call."""
+    torch.manual_seed(0)
+    m = torch.randn(4, 2, 3, 3)
+    cov = m @ m.transpose(-1, -2) + torch.eye(3)
+    x = torch.randn(4, 2, 3, 5)
+    if where == "x":
+        x[2, 1, 0, 0] = float("nan")
+    elif where == "cov":
+        cov[2, 1, 0, 0] = float("nan")
+    else:
+        cov[2, 1] = -torch.eye(3)
+    for distance in (torch.func.vmap(eq.mahalanobis_distance_nosq), _batch_of(2)):
+        with pytest.raises(error, match=f"^{re.escape(message)}"):
+            distance(x, cov)
+
+
+def _batch_of(index):
+    return lambda x, cov: eq.mahalanobis_distance_nosq(x[index], cov[index])
 
 
 def test_require_device_accepts_settings_without_a_device() -> None:

@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: MIT
 """One property per invariant of the models, their files and the utilities. Each
 property runs on generated inputs; a ``_defects`` test runs it on fixed inputs named
-by defect id. Trained models are built once per set of options and copied for each
+by defect id, except refuse-or-work, whose test calls every entry point with every
+junk value. Trained models are built once per set of options and copied for each
 use."""
 
 import contextlib
@@ -15,6 +16,7 @@ import itertools
 import os
 import tempfile
 import traceback
+import typing
 from enum import Enum
 from unittest import mock
 
@@ -22,6 +24,7 @@ import icontract
 import numpy as np
 import pytest
 import torch
+from beartype.door import is_bearable
 from beartype.roar import BeartypeCallHintParamViolation
 from builders import quick_gp, quick_protonet
 from conftest import (
@@ -32,6 +35,7 @@ from conftest import (
     available_devices,
     model_state,
     stored_tensors,
+    use_save_load_model_tests,
 )
 from golden_data import CLASSES, FEATURES, golden_dtype, separable_dataset
 from hypothesis import given, reject, strategies as st
@@ -39,7 +43,7 @@ from torch.utils.data import TensorDataset
 from torchmetrics.classification import MulticlassAccuracy
 
 import equine as eq
-from equine import _model_file
+from equine import _model_file, utils
 
 BUILD = {
     "protonet": quick_protonet,
@@ -80,8 +84,9 @@ def _built(kind, **options):
 
 
 def trained(kind, **options):
-    """A copy of the model ``BUILD[kind](**options)`` trains, and its data."""
-    model, x, y = _built(kind, **options)
+    """A copy of the model ``BUILD[kind](**options)`` trains, and its data; the
+    utilities ("utils") use the Protonet's."""
+    model, x, y = _built(kind if kind in BUILD else "protonet", **options)
     return copy.deepcopy(model), x, y
 
 
@@ -152,36 +157,127 @@ def poisoned(tensor, value):
     return result
 
 
+NUMBERS = {str(v): v for v in (None, NAN, INF, -INF, 0, 0.0, 1, -1, -1.5, 1e30)}
+TENSORS = {
+    "None": lambda t: None,
+    "empty": lambda t: t[:0],
+    "short": lambda t: t[:-1],
+    "rank": lambda t: t.unsqueeze(-1),
+    "complex": lambda t: t.to(torch.complex64),
+    **{str(v): functools.partial(poisoned, value=v) for v in (NAN, INF, -INF, 1e30)},
+    **{str(v): functools.partial(poisoned, value=v) for v in (-1, 0.5)},
+    "zeros": torch.zeros_like,
+    "0-d": lambda t: t.flatten()[0],
+    "bool": lambda t: t > 0,
+}
+PARTS = [key for key in TENSORS if key not in ("None", "empty", "short", "0-d")]
+DESCRIPTOR, FOLDER = "<a descriptor of the saved file>", "<the folder>"
+
+
+def junk(name, valid):
+    """``{label: junk value}`` for the parameter ``name`` whose valid value is
+    ``valid``; empty when the parameter takes none."""
+    if name in ("path", "model_path"):
+        return {"None": None, "descriptor": DESCRIPTOR, "folder": FOLDER}
+    if isinstance(valid, torch.Tensor):
+        return {label: make(valid) for label, make in TENSORS.items()}
+    if isinstance(valid, TensorDataset):
+        x, y = valid.tensors
+        rows = {"None": None, "empty": TensorDataset(x[:0], y[:0])}
+        rows |= {"x 0-d rows": TensorDataset(x[:, 0], y)}
+        rows |= {f"x {k}": TensorDataset(TENSORS[k](x), y) for k in PARTS}
+        return rows | {f"y {k}": TensorDataset(x, TENSORS[k](y)) for k in PARTS}
+    if isinstance(valid, (str, Enum)):
+        return {"None": None, "bogus": "bogus", "3": 3}
+    if isinstance(valid, list):
+        return {"None": None, "short": valid[:-1], "nones": [None] * len(valid), "3": 3}
+    if isinstance(valid, bool):
+        return {"1": 1, "0": 0, "None": None, "bogus": "bogus"}
+    if isinstance(valid, (int, float)):
+        return NUMBERS
+    objects = (torch.optim.Optimizer, torch.optim.lr_scheduler.LRScheduler)
+    if callable(valid) or isinstance(valid, (*objects, eq.EquineOutput)):
+        return {"None": None, "bogus": "bogus"}
+    return {}
+
+
+UTILITIES = "brier_score brier_skill_score expected_calibration_error generate_support"
+UTILITIES += " generate_episode generate_model_metrics generate_model_summary"
+UTILITIES += " generate_train_summary mahalanobis_distance_nosq"
+UTILITIES = [
+    *UTILITIES.split(),
+    "get_num_examples_per_label",
+    "stratified_train_test_split",
+]
+METHODS = "init train_model update_support calibrate predict forward save load"
+METHODS = [*METHODS.split(), "load_equine_model"]
+
+
 def entries(kind, model, x, y, folder):
-    """The public entry points ``train_model``, ``update_support``, ``calibrate``
-    and ``save`` of the model ``kind`` as ``{name: (function, valid keyword
-    arguments)}`` for ``model``, its data and a ``folder`` to save in."""
+    """The public entry points of ``kind`` ("utils": ``UTILITIES`` of ``equine`` and
+    ``equine.utils``; else ``METHODS``) as ``{name: (function, valid keyword
+    arguments)}`` for ``model`` and its data."""
     data, saved = TensorDataset(x, y), os.path.join(folder, "saved.eq")
+    if kind == "utils":
+        out, labels = model.predict(x), y.long()
+        metric = dict(y_hat=out.classes, y_test=labels)
+        rows = dict(train_x=x, train_y=y, support_size=5)
+        spread = dict(x=out.embeddings.T.repeat(CLASSES, 1, 1))
+        spread["cov"] = model.model.covariance.diag_embed()
+        valid = [
+            metric,
+            metric,
+            metric,
+            rows | dict(selected_labels=[0, 1, 2]),
+            rows | dict(way=2, episode_size=10),
+            dict(eq_preds=out, true_y=labels, label_order=[0, 1, 2]),
+            dict(model=model, eq_preds=out, test_y=labels),
+            dict(model=model, train_y=y, date_trained=""),
+            spread,
+            dict(Y=labels),
+            dict(X=x, Y=y, test_size=0.25),
+        ]
+        functions = [
+            getattr(eq, name, None) or getattr(utils, name) for name in UTILITIES
+        ]
+        return dict(zip(UTILITIES, zip(functions, valid)))
+    embedding = dict(embedding_model=BasicEmbeddingModel(FEATURES, CLASSES))
+    init = dict(emb_out_dim=CLASSES, init_temperature=1.0, device="cpu", **embedding)
+    init |= dict(feature_names=list("abcdef"), label_names=list("xyz"))
     steps = dict(calibration_lr=0.01)
     if kind == "gp":
         train = functools.wraps(model.train_model)(
             lambda **kw: model.train_model(**kw)["val_metrics"]
         )
+        opt = torch.optim.SGD(model.parameters(), lr=0.05)
         fit = dict(dataset=TensorDataset(x.repeat(2, 1), y.repeat(2)), num_epochs=1)
         fit |= dict(loss_fn=torch.nn.CrossEntropyLoss(), batch_size=32, support_size=5)
-        fit |= dict(opt=torch.optim.SGD(model.parameters(), lr=0.05), vis_support=True)
+        fit |= dict(opt=opt, scheduler=torch.optim.lr_scheduler.StepLR(opt, 1))
         fit |= dict(validation_dataset=data, val_metrics=[MulticlassAccuracy(CLASSES)])
+        fit |= dict(vis_support=True)
+        init |= dict(num_classes=CLASSES)
         support = dict(support_x=x, support_y=y, support_size=5)
         calibrate = model.calibrate_model
         sizes = dict(dataset=data, calibration_batch_size=32, **steps)
     else:
+        init |= dict(relative_mahal=True, use_temperature=False)
         train, calibrate = model.train_model, model.calibrate_temperature
         fit = dict(dataset=data, num_episodes=2, calib_frac=0.2, support_size=10)
         fit |= dict(way=3, episode_size=30, **steps)
+        fit |= dict(
+            loss_fn=torch.nn.functional.cross_entropy, opt_class=torch.optim.Adam
+        )
         support = dict(support_x=x[1::2], support_y=y[1::2], calib_frac=0.2)
         support |= dict(calib_x=x[::2], calib_y=y[::2], label_names=list("xyz"))
         sizes = dict(calib_x=x, calib_y=y, **steps)
-    return {
-        "train_model": (train, fit),
-        "update_support": (model.update_support, support),
-        "calibrate": (calibrate, sizes),
-        "save": (model.save, dict(path=saved)),
-    }
+    build = functools.wraps(type(model).__init__)(
+        lambda embedding_model, **kw: BUILD[kind](lambda: embedding_model, **kw)[0]
+    )
+    functions = [build, train, model.update_support, calibrate, model.predict]
+    functions += [model.forward, model.save, type(model).load, eq.load_equine_model]
+    valid = [init, fit, support, sizes, dict(X=x), dict(X=x), dict(path=saved)]
+    valid += [dict(path=saved, **embedding), dict(model_path=saved, **embedding)]
+    return dict(zip(METHODS, zip(functions, valid)))
 
 
 def call(kind, model, x, y, name, seed=0):
@@ -453,6 +549,63 @@ ATOMICITY = {
     "protonet-save-write-fails": ("protonet", "save", 1, RuntimeError, False),
 }
 test_atomicity_defects = defects(test_atomicity, ATOMICITY)
+
+
+def refuse_or_work(kind, entry, name, label):
+    """Call ``entry`` with the junk ``label`` as ``name``. It is accepted, is of the
+    parameter's type unless that is bool, gives a valid result (a model it returns
+    also saves and loads) and leaves a model that predicts; or it is refused
+    (``assert_refusal``) and the model is unchanged (a refused train_model may leave
+    an untrained model)."""
+    model, x, y = trained(kind)
+    with tempfile.TemporaryDirectory() as folder:
+        function, valid = entries(kind, model, x, y, folder)[entry]
+        saved = os.path.join(folder, "saved.eq")
+        model.save(saved)
+        value = junk(name, valid[name])[label]
+        if value is DESCRIPTOR or value is FOLDER:
+            value = folder if value is FOLDER else os.open(saved, os.O_RDWR)
+        before = model_state(model)
+        torch.manual_seed(0)
+        try:
+            result = function(**{**valid, name: value})
+        except Exception as error:
+            assert_refusal(error)
+            return assert_rolled_back(model, before, x, saved, entry == "train_model")
+        hint = typing.get_type_hints(function).get(name, typing.Any)
+        assert hint is bool or is_bearable(value, hint), (
+            "accepted a value of the wrong type"
+        )
+        if isinstance(result, eq.Equine):
+            result = use_save_load_model_tests(result, x).predict(x)
+        if isinstance(result, eq.EquineOutput):
+            assert_valid(result, len(result.classes), CLASSES)
+        elif isinstance(result, torch.Tensor):
+            assert result.numel() and torch.isfinite(result).all()
+        elif isinstance(result, float):
+            assert result <= 2, "larger than the largest Brier score"
+        assert_valid(model.predict(x), len(x), CLASSES)
+
+
+ENTRIES = [(kind, entry) for kind in BUILD for entry in METHODS]
+ENTRIES += [("utils", name) for name in UTILITIES]
+
+
+@pytest.mark.parametrize("kind,entry", ENTRIES, ids=map("-".join, ENTRIES))
+def test_refuse_or_work(kind, entry):
+    """Every junk value (NaN, infinities, 0, 1, negatives, 1e30, None, a non-member,
+    wrong length, rank or dtype, a 0-d or bool tensor, inputs of one number per
+    example, an int for a list, an int or a string for a bool, a string for a
+    callable or an optimizer) in each parameter of a public entry point is refused
+    or works (``refuse_or_work``); the failures are listed together."""
+    valid = entries(kind, *trained(kind), "")[entry][1]
+    failures = []
+    for name, label in [(n, label) for n in valid for label in junk(n, valid[n])]:
+        try:
+            refuse_or_work(kind, entry, name, label)
+        except (Exception, pytest.fail.Exception) as failure:
+            failures.append(f"{name} [{label}]: {str(failure)[:200]}")
+    assert not failures, "\n".join(failures)
 
 
 @both_kinds

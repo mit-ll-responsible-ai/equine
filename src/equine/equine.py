@@ -142,6 +142,17 @@ class Equine(torch.nn.Module, ABC):
     ------
     TypeError
         If a subclass that does not implement every abstract method is instantiated.
+
+    Notes
+    -----
+    Input a model cannot use, which its methods refuse with ``ValueError``: examples
+    that are not a tensor, are complex while the model's parameters are real, or make
+    the embedding model raise while shaped unlike the support examples or of another
+    dtype. An ``EquineProtonet`` also refuses examples that its embedding model does
+    not embed to one row per example, and ``EquineGP.train_model`` and
+    ``calibrate_model`` refuse a dataset whose examples are single numbers.
+    For a model without a support (an ``EquineGP`` trained without
+    ``vis_support``), the embedding model's error propagates as it is.
     """
 
     temperature: torch.Tensor

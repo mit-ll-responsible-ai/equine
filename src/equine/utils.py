@@ -25,7 +25,7 @@ from torchmetrics.classification import (
 
 from . import _model_file
 from ._model_file import EQUINE_FORMAT_VERSION
-from .equine import Equine
+from .equine import MIN_TEMPERATURE, Equine
 from .equine_output import EquineOutput
 from .registry import (
     _check_plain,
@@ -124,6 +124,23 @@ def _warn_if_torch_crashes_with_threads() -> None:
         )
 
 
+def _require_path(path: object, name: str) -> None:
+    """
+    Refuse ``path`` unless it is a ``str`` or an ``os.PathLike`` (a file descriptor
+    is refused).
+
+    Raises
+    ------
+    ValueError
+        Naming ``name``, before any file is opened.
+    """
+    if not isinstance(path, (str, os.PathLike)):
+        raise ValueError(
+            f"{name} must be the path of the model file, a str or os.PathLike such "
+            f"as 'model.eq'; got {type(path).__name__}."
+        )
+
+
 def load_checkpoint(
     path: str | os.PathLike[str], map_location: str | None = None
 ) -> dict[str, Any]:
@@ -157,15 +174,17 @@ def load_checkpoint(
     Raises
     ------
     ValueError
-        If ``map_location`` names a device this machine cannot build on, or an
-        accelerator without a dtype the file holds (float64 on MPS). If the file is
-        not a safetensors file, declares a format version this EQUINE does not know,
-        or its header is malformed. If the file holds a TorchScript embedding
+        If ``path`` is not a str or os.PathLike (a file descriptor included), before
+        anything is read. If ``map_location`` names a device this machine cannot build
+        on, or an accelerator without a dtype the file holds (float64 on MPS). If the
+        file is not a safetensors file, declares a format version this EQUINE does not
+        know, or its header is malformed. If the file holds a TorchScript embedding
         (``embed_jit_save``, or ``contains_executable`` set to true), which ``save``
         never writes. A file that starts like a PyTorch archive, or like a pickle with
         first 8 bytes that safetensors cannot take for a header length, raises
         ``LegacyFormatError``, a ``ValueError``.
     """
+    _require_path(path, "path")
     if map_location is not None:
         # Checked before the file is opened.
         _require_device({"device": map_location}, what="The requested device")
@@ -534,10 +553,17 @@ def _input_to_model(
     Raises
     ------
     ValueError
-        If ``X`` is float64, ``device`` is an MPS device and ``module`` has no
-        parameters; the message calls ``X`` ``name``.
+        Naming ``X`` ``name``: if ``X`` is not a tensor; is complex and the module's
+        first parameter is not (or it has none); or is float64, ``device`` is an MPS
+        device and ``module`` has no parameters.
     """
+    _require_tensor(X, name)
     param = next(module.parameters(), None)
+    if X.is_complex() and not (param is not None and param.is_complex()):
+        raise ValueError(
+            f"{name} is complex ({X.dtype}) and the model's parameters are real; "
+            f"pass a real-valued {name}."
+        )
     if param is None or not X.is_floating_point():
         if X.dtype == torch.float64 and torch.device(device).type == "mps":
             raise ValueError(
@@ -549,6 +575,85 @@ def _input_to_model(
     return X.to(device=device, dtype=param.dtype)
 
 
+def _embed(
+    embedding: torch.nn.Module,
+    X: torch.Tensor,
+    support: Mapping[Any, torch.Tensor],
+    name: str = "X",
+) -> torch.Tensor:
+    """
+    ``embedding(X)``. ``X`` holds one example when it has fewer dimensions than the
+    tensors of ``support``, else one example per row. When ``embedding`` raises an
+    ``Exception`` and the examples of ``X`` have another shape or dtype than those of
+    ``support``, a ValueError naming ``X`` as ``name`` and the shape and dtype of
+    both is raised from it; otherwise, also when ``support`` is empty, the error
+    propagates as it is.
+    """
+    try:
+        return embedding(X)
+    except Exception as err:
+        example = next(iter(support.values()), None)
+        if example is None:
+            raise
+        shape = X.shape[1:] if X.dim() >= example.dim() else X.shape
+        if (shape, X.dtype) == (example.shape[1:], example.dtype):
+            raise
+        raise ValueError(
+            f"The embedding model could not read {name}, whose examples have shape "
+            f"{tuple(shape)} and dtype {X.dtype} "
+            f"({_truncate(_describe_error(err), 200)}); the examples this model "
+            f"holds have shape {tuple(example.shape[1:])} and dtype {example.dtype}; "
+            f"pass {name} with examples of that shape and dtype."
+        ) from err
+
+
+_MODULE_EXAMPLE = "a torch.nn.Module, such as equine.MLP(6, [16], 3)"
+_LOSS_EXAMPLE = "a callable loss, such as torch.nn.functional.cross_entropy"
+
+
+def _require_instance(value: object, kind: Any, name: str, example: str) -> None:
+    """
+    Refuse ``value`` unless it is an instance of ``kind`` (a type or a tuple of
+    types), with a ValueError naming ``name`` and ``example``, what to pass instead.
+    """
+    if not isinstance(value, kind):
+        raise ValueError(f"{name} must be {example}; got {type(value).__name__}.")
+
+
+def _require_tensor(value: object, name: str, real: bool = False) -> None:
+    """
+    Refuse ``value`` unless it is a tensor and, with ``real``, not a complex one.
+
+    Raises
+    ------
+    ValueError
+        Naming ``name``.
+    """
+    if not isinstance(value, torch.Tensor) or (real and value.is_complex()):
+        held = getattr(value, "dtype", type(value).__name__)
+        kind = "real-valued tensor" if real else "torch.Tensor"
+        raise ValueError(f"{name} must be a {kind}; got {held}.")
+
+
+def _require_emb_out_dim(output: torch.Tensor, emb_out_dim: int) -> None:
+    """
+    Refuse an embedding model's ``output`` whose last dimension is not
+    ``emb_out_dim``.
+
+    Raises
+    ------
+    ValueError
+        If ``output`` is 0-d or its last dimension is not ``emb_out_dim``.
+    """
+    if output.dim() == 0 or output.shape[-1] != emb_out_dim:
+        raise ValueError(
+            f"The embedding model's output has shape {tuple(output.shape)}, but "
+            f"the model head takes emb_out_dim={emb_out_dim} features in its last "
+            "dimension; build the model with emb_out_dim set to the number of "
+            "features the embedding model outputs."
+        )
+
+
 def _require_examples(X: torch.Tensor, method: str) -> None:
     """
     Refuse an empty input batch to ``method``.
@@ -556,8 +661,9 @@ def _require_examples(X: torch.Tensor, method: str) -> None:
     Raises
     ------
     ValueError
-        If ``X`` has no elements.
+        If ``X`` is not a tensor or has no elements.
     """
+    _require_tensor(X, "X")
     if X.numel() == 0:
         raise ValueError(f"X is empty; {method} needs at least one example.")
 
@@ -621,9 +727,11 @@ def _require_whole_number_labels(
     Raises
     ------
     ValueError
-        If ``y`` is not 1-D, or ``y`` is a floating-point tensor and a value in
-        ``labels`` is not a whole number (a fraction, an infinity or NaN).
+        If ``y`` is not a real-valued tensor or not 1-D, or ``y`` is a
+        floating-point tensor and a value in ``labels`` is not a whole number (a
+        fraction, an infinity or NaN).
     """
+    _require_tensor(y, name, real=True)
     if y.dim() != 1:
         raise ValueError(f"{name} must be 1-D, got shape {tuple(y.shape)}.")
     if y.is_floating_point():
@@ -653,8 +761,11 @@ def _require_same_length(
     Raises
     ------
     ValueError
-        If ``x`` or ``y`` is 0-d, or ``len(x)`` and ``len(y)`` differ.
+        If ``x`` is not a tensor, ``y`` is not a real-valued tensor, either is 0-d,
+        or ``len(x)`` and ``len(y)`` differ.
     """
+    _require_tensor(x, x_name)
+    _require_tensor(y, y_name, real=True)
     for tensor, name in ((x, x_name), (y, y_name)):
         if tensor.dim() == 0:
             raise ValueError(
@@ -706,8 +817,9 @@ def _require_rows(x: torch.Tensor, name: str) -> None:
     Raises
     ------
     ValueError
-        If ``x`` has fewer than 2 dimensions.
+        If ``x`` is not a tensor or has fewer than 2 dimensions.
     """
+    _require_tensor(x, name)
     if x.dim() < 2:
         raise ValueError(
             f"{name} must have a row dimension and at least one feature dimension; "
@@ -716,11 +828,11 @@ def _require_rows(x: torch.Tensor, name: str) -> None:
 
 
 def _require_calibration_settings(
-    num_calibration_epochs: object, calibration_lr: object
+    num_calibration_epochs: object, calibration_lr: object, dtype: torch.dtype
 ) -> None:
     """
     Refuse temperature-calibration settings that are not a count of epochs and a
-    learning rate.
+    learning rate of ``torch.optim.Adam`` for a temperature of ``dtype``.
 
     Parameters
     ----------
@@ -728,13 +840,16 @@ def _require_calibration_settings(
         The number of calibration epochs.
     calibration_lr : object
         The learning rate of the temperature.
+    dtype : torch.dtype
+        The dtype of the temperature.
 
     Raises
     ------
     ValueError
         If ``num_calibration_epochs`` is not an int of at least 0 (a bool is
-        refused), or ``calibration_lr`` is not a float that is finite and above 0
-        (an int or a bool is refused).
+        refused), ``calibration_lr`` is not a float that is finite and above 0
+        (an int or a bool is refused), or Adam's first step size,
+        ``calibration_lr / (1 - 0.9)``, is above the largest value of ``dtype``.
     """
     epochs = num_calibration_epochs
     if type(epochs) is not int or epochs < 0:
@@ -749,6 +864,12 @@ def _require_calibration_settings(
         raise ValueError(
             "calibration_lr must be a finite float above 0 (not an int or a bool), "
             f"such as 0.01 or 1.0; got {_truncate(repr(lr), 80)}."
+        )
+    if lr / (1 - 0.9) > torch.finfo(dtype).max:
+        raise ValueError(
+            f"calibration_lr ({lr}) is too large for a {dtype} temperature: Adam's "
+            f"first step size, calibration_lr / (1 - 0.9), is above "
+            f"{torch.finfo(dtype).max:g}; pass a smaller calibration_lr, such as 0.01."
         )
 
 
@@ -837,7 +958,8 @@ def _require_device(
         device = torch.device(value)
     except (TypeError, ValueError, RuntimeError) as err:
         raise ValueError(
-            f"{what} is not a torch device name ({_shown(value)})."
+            f"{what} is not a torch device name such as 'cpu', 'cuda:0' or 'mps' "
+            f"({_shown(value)})."
         ) from err
     if device.type == "cpu":
         return
@@ -914,29 +1036,40 @@ def _checked_temperature(
 ) -> torch.Tensor:
     """
     A checkpoint's ``temperature``: a floating-point tensor of shape (1,) holding a
-    finite value above 0. A missing entry or any other value is refused with a
-    ValueError whose repair is for a model file, or, with ``saving``, for the model
-    being saved.
+    finite value above 0, with a ``settings["init_temperature"]`` that, when it is
+    a number, is finite and above 0. A missing temperature or any other value is
+    refused with a ValueError whose repair is for a model file, or, with
+    ``saving``, for the model being saved.
     """
     value = checkpoint.get("temperature")
+    settings = checkpoint.get("settings")
+    initial = settings.get("init_temperature") if isinstance(settings, dict) else 1.0
+    number = _finite_float(initial) if type(initial) in (int, float) else 1.0
+    rule, calibrate = None, ", or calibrate it again"
     if isinstance(value, torch.Tensor):
         held = f"a tensor of dtype {str(value.dtype).removeprefix('torch.')}"
         if not (value.is_floating_point() and value.shape == (1,)):
             held += f" and shape {tuple(value.shape)}"
-        elif bool(torch.isfinite(value).all() & (value > 0).all()):
-            return value
-        else:
+        elif not bool(torch.isfinite(value).all() & (value > 0).all()):
             held += f" holding {value.item()}"
+        elif number is None or number <= 0:
+            shown = repr(initial) if isinstance(initial, float) else "an int"
+            rule = (
+                f"init_temperature must be a finite number above 0, but it is {shown}"
+            )
+            calibrate = ""
+        else:
+            return value
     else:
         held = _shown(value) if "temperature" in checkpoint else "missing"
-    rule = (
+    rule = rule or (
         "temperature must be a floating-point tensor of shape (1,) holding a finite "
         f"value above 0, but it is {held}"
     )
     if saving:
         raise ValueError(
             f"Cannot save: the model's {rule}; build the model with an "
-            "init_temperature above 0, or calibrate it again, then save."
+            f"init_temperature of at least {MIN_TEMPERATURE}{calibrate}, then save."
         )
     raise ValueError(f"Model file's {rule}; {_model_file._FILE_CHANGED}")
 
@@ -1012,15 +1145,52 @@ def _outlier_kde_from_file(value: Any) -> OrderedDict[int, gaussian_kde]:
     return kdes
 
 
-def _require_names(value: Any, key: str) -> None:
+def _require_names(value: Any, what: str) -> None:
     """Refuse ``feature_names`` / ``label_names`` that are not None or a list of str."""
     if value is None or (
         isinstance(value, list) and all(isinstance(name, str) for name in value)
     ):
         return
-    raise ValueError(
-        f"Model file's {key} must be None or a list of strings; got {_shown(value)}."
+    raise ValueError(f"{what} must be None or a list of strings; got {_shown(value)}.")
+
+
+def _require_init_arguments(
+    embedding_model: object,
+    init_temperature: object,
+    device: object,
+    feature_names: object,
+    label_names: object,
+) -> None:
+    """
+    Refuse the constructor arguments that ``EquineGP`` and ``EquineProtonet`` share.
+
+    Raises
+    ------
+    ValueError
+        If ``embedding_model`` is not a ``torch.nn.Module``; ``init_temperature``
+        is not a float (an int or a bool is refused) of at least ``MIN_TEMPERATURE``
+        that the default dtype holds as a finite value; ``device`` is not the name of
+        a device this machine has (see ``_require_device``); or ``feature_names`` or
+        ``label_names`` is not None or a list of strings.
+    """
+    _require_instance(
+        embedding_model, torch.nn.Module, "embedding_model", _MODULE_EXAMPLE
     )
+    value = init_temperature
+    if not (
+        isinstance(value, float)
+        and value >= MIN_TEMPERATURE
+        and bool(torch.isfinite(torch.tensor(value)))
+    ):
+        raise ValueError(
+            f"init_temperature must be a float from {MIN_TEMPERATURE} to the largest "
+            f"finite value of the default dtype ({torch.get_default_dtype()}), not an "
+            "int or a bool, such as 1.0, which leaves the outputs unscaled; got "
+            f"{_truncate(repr(value), 80)}."
+        )
+    _require_device({"device": device}, what="device")
+    _require_names(feature_names, "feature_names")
+    _require_names(label_names, "label_names")
 
 
 def _checked_settings(cls: type, settings: Any, base: type) -> dict[str, Any]:
@@ -1097,7 +1267,7 @@ def _checked_settings(cls: type, settings: Any, base: type) -> dict[str, Any]:
             )
     for key in ("feature_names", "label_names"):
         if key in checked:
-            _require_names(checked[key], f"settings[{key!r}]")
+            _require_names(checked[key], f"Model file's settings[{key!r}]")
     return checked
 
 
@@ -1282,6 +1452,12 @@ def _rebuild_embedding(
     module (the file's stored dtypes and weights loaded into it), else the
     file's recipe rebuilt through the registry.
     """
+    _require_instance(
+        embedding_model,
+        (torch.nn.Module, type(None)),
+        "embedding_model",
+        f"{_MODULE_EXAMPLE} of the file's architecture, or None",
+    )
     state_dict = model_save.get("embedding_state_dict")
     if state_dict is not None:
         _require_weights_dict(
@@ -1331,6 +1507,31 @@ def _rebuild_embedding(
     raise ValueError("Model file contains no embedding model (no recipe).")
 
 
+def _metric_inputs(y_hat: torch.Tensor, y_test: torch.Tensor) -> int:
+    """
+    The number of classes of ``y_hat``, once ``y_hat`` and ``y_test`` are known to
+    be finite class scores and class indices of one example per row, and not empty;
+    otherwise a ValueError, as ``expected_calibration_error`` documents.
+    """
+    _require_same_length(y_hat, y_test, "y_hat", "y_test")
+    if len(y_test) == 0:
+        raise ValueError("y_hat and y_test are empty; pass at least one example.")
+    if y_hat.dim() != 2 or not y_hat.is_floating_point():
+        raise ValueError(
+            "y_hat must be a floating-point tensor of shape (examples, classes), one "
+            f"row of class probabilities per example; got {y_hat.dtype} of shape "
+            f"{tuple(y_hat.shape)}."
+        )
+    if not bool(torch.isfinite(y_hat).all()):
+        raise ValueError(
+            "y_hat holds NaN or infinite values; pass the finite class probabilities "
+            "of each example."
+        )
+    _require_whole_number_labels(y_test, None, "y_test")
+    _require_class_indices(y_test, y_hat.shape[1], "y_test")
+    return y_hat.shape[1]
+
+
 @icontract.ensure(lambda result: result >= 0.0)
 @beartype
 def brier_score(y_hat: torch.Tensor, y_test: torch.Tensor) -> float:
@@ -1355,13 +1556,19 @@ def brier_score(y_hat: torch.Tensor, y_test: torch.Tensor) -> float:
     Raises
     ------
     ValueError
-        If ``y_hat`` or ``y_test`` has no row dimension, or ``y_test`` does not
-        hold one label per row of ``y_hat``.
+        If ``y_hat`` is not a floating-point tensor of shape (examples, classes)
+        holding values from 0 to 1, or ``y_test`` is not 1-D, not whole numbers,
+        not class indices of ``y_hat``'s columns, or not one label per row of
+        ``y_hat``, or both are empty.
     """
-    _require_same_length(y_hat, y_test, "y_hat", "y_test")
-    _, num_classes = y_hat.size()
+    num_classes = _metric_inputs(y_hat, y_test)
+    if not bool(((y_hat >= 0) & (y_hat <= 1)).all()):
+        raise ValueError(
+            "y_hat must hold class probabilities from 0 to 1; it holds a value "
+            "outside that range."
+        )
     one_hot_y_test = torch.nn.functional.one_hot(
-        y_test.to(y_hat.device).long(), num_classes=num_classes
+        y_test.long().to(y_hat.device), num_classes=num_classes
     )
     bs = torch.mean(torch.sum((y_hat - one_hot_y_test) ** 2, dim=1)).item()
     return bs
@@ -1387,11 +1594,14 @@ def brier_skill_score(y_hat: torch.Tensor, y_test: torch.Tensor) -> float:
     Raises
     ------
     ValueError
-        If ``y_hat`` or ``y_test`` has no row dimension, or ``y_test`` does not
-        hold one label per row of ``y_hat``.
+        As ``brier_score`` raises it, and if ``y_hat`` holds one class.
     """
-    _require_same_length(y_hat, y_test, "y_hat", "y_test")
-    _, num_classes = y_hat.size()
+    num_classes = _metric_inputs(y_hat, y_test)
+    if num_classes < 2:
+        raise ValueError(
+            "brier_skill_score compares y_hat with a random guess, which scores 0 "
+            "with one class; pass the probabilities of 2 classes or more."
+        )
     random_guess = torch.full_like(y_hat, 1.0 / num_classes)
     bs0 = brier_score(random_guess, y_test)
     bs1 = brier_score(y_hat, y_test)
@@ -1408,7 +1618,8 @@ def expected_calibration_error(y_hat: torch.Tensor, y_test: torch.Tensor) -> flo
     Parameters
     ----------
     y_hat : torch.Tensor
-        Probabilities for each class.
+        Probabilities for each class, or scores such as logits: when a value lies
+        outside [0, 1], each row of ``y_hat`` is passed through a softmax first.
     y_test : torch.Tensor
         Class label indices (ground truth), moved to ``y_hat``'s device.
 
@@ -1420,13 +1631,14 @@ def expected_calibration_error(y_hat: torch.Tensor, y_test: torch.Tensor) -> flo
     Raises
     ------
     ValueError
-        If ``y_hat`` or ``y_test`` has no row dimension, or ``y_test`` does not
-        hold one label per row of ``y_hat``.
+        If ``y_hat`` is not a floating-point tensor of shape (examples, classes) or
+        holds a NaN or infinite value, or ``y_test`` is not 1-D, not whole numbers,
+        not class indices of ``y_hat``'s columns, or not one label per row of
+        ``y_hat``, or both are empty.
     """
-    _require_same_length(y_hat, y_test, "y_hat", "y_test")
-    _, num_classes = y_hat.size()
+    num_classes = _metric_inputs(y_hat, y_test)
     metric = MulticlassCalibrationError(num_classes=num_classes, n_bins=25, norm="l1")
-    ece = metric.to(y_hat.device)(y_hat, y_test.to(y_hat.device)).item()
+    ece = metric.to(y_hat.device)(y_hat, y_test.long().to(y_hat.device)).item()
     return ece
 
 
@@ -1513,6 +1725,7 @@ def generate_support(
         example of another label.
     """
     _positive_int(support_size, "support_size")
+    _require_instance(selected_labels, list, "selected_labels", "a list of labels")
     if not selected_labels:
         raise ValueError(
             "selected_labels is empty; give at least one label of train_y."
@@ -1612,31 +1825,35 @@ def generate_episode(
         integer; ``train_x`` has fewer than 2 dimensions; ``train_y`` is not
         1-D or, as a floating-point tensor, holds a value that is not a whole
         number; ``train_x`` and ``train_y`` hold different numbers of rows;
-        ``way`` exceeds the number of labels; or a selected class has no more
-        than ``support_size`` examples.
+        ``way`` exceeds the number of labels; or a class has no more than
+        ``support_size`` examples, whichever classes the episode draws. A refusal
+        draws no random number.
     """
     _positive_int(support_size, "support_size")
     _positive_int(way, "way")
     _positive_int(episode_size, "episode_size")
     _require_rows(train_x, "train_x")
+    _require_same_length(train_x, train_y, "train_x", "train_y")
     labels, counts = torch.unique(train_y, return_counts=True)
     _require_whole_number_labels(train_y, labels.tolist(), "train_y")
-    _require_same_length(train_x, train_y, "train_x", "train_y")
     if way > len(labels):
         raise ValueError(
             f"The way (#classes in each episode), {way}, must be <= number of labels, {len(labels)}"
         )
+    for label, count in zip(labels.tolist(), counts.tolist()):
+        if count <= support_size:
+            shown = _label_text(label)
+            repair = f"leave class {shown} out of train_x and train_y"
+            if count > 1:
+                repair = f"pass a support_size of at most {count - 1}, or {repair}"
+            raise ValueError(
+                f"Class {shown} has {count} examples; an episode needs more than "
+                f"support_size ({support_size}); {repair}."
+            )
 
     selected_labels = sorted(
         labels[torch.randperm(labels.shape[0])][:way].tolist()
     )  # need to be in same order every time
-
-    for label, count in zip(labels.tolist(), counts.tolist()):
-        if (label in selected_labels) and (count <= support_size):
-            raise ValueError(
-                f"Class {_label_text(label)} has {count} examples; an episode needs "
-                f"more than support_size ({support_size})."
-            )
     shuffled_idxs = _get_shuffle_idxs_by_class(train_y, selected_labels)
 
     support = generate_support(
@@ -1744,9 +1961,6 @@ def _labels_to_columns(y: torch.Tensor, label_order: list[int]) -> torch.Tensor:
     return matches.long().argmax(dim=1)
 
 
-@icontract.require(
-    lambda eq_preds, true_y: eq_preds.classes.size(dim=0) == true_y.size(dim=0)
-)
 @beartype
 def generate_model_metrics(
     eq_preds: EquineOutput,
@@ -1779,12 +1993,19 @@ def generate_model_metrics(
     Raises
     ------
     ValueError
-        If ``label_order`` does not name one distinct label per column, or
-        ``true_y`` holds a label that is not in it.
+        If ``true_y`` is not 1-D, not whole numbers or not one label per row of
+        ``eq_preds.classes``; ``label_order`` does not name one distinct label per
+        column, or ``true_y`` holds a label that is not in it; or, without
+        ``label_order``, ``true_y`` holds a label that is not a column index.
     """
+    _require_instance(eq_preds, EquineOutput, "eq_preds", "the EquineOutput of predict")
+    _require_instance(label_order, (list, type(None)), "label_order", "a list or None")
+    _require_same_length(eq_preds.classes, true_y, "eq_preds.classes", "true_y")
+    _require_whole_number_labels(true_y, None, "true_y")
     device = eq_preds.classes.device
-    true_y = true_y.to(device)
-    if label_order is not None:
+    if label_order is None:
+        _require_class_indices(true_y, eq_preds.classes.shape[1], "true_y")
+    else:
         columns = eq_preds.classes.shape[1]
         if len(label_order) != columns or len(set(label_order)) != columns:
             raise ValueError(
@@ -1792,6 +2013,7 @@ def generate_model_metrics(
                 f"of predictions; got {_truncate(str(label_order), 200)}."
             )
         true_y = _labels_to_columns(true_y, label_order)
+    true_y = true_y.long().to(device)
     pred_y = torch.argmax(eq_preds.classes, dim=1)
     accuracy = MulticlassAccuracy(num_classes=eq_preds.classes.shape[1]).to(device)
     f1_score = MulticlassF1Score(
@@ -1813,7 +2035,6 @@ def generate_model_metrics(
     return metrics
 
 
-@icontract.require(lambda Y: len(Y.shape) == 1)
 @beartype
 def get_num_examples_per_label(Y: torch.Tensor) -> list[dict[str, Any]]:
     """
@@ -1828,7 +2049,15 @@ def get_num_examples_per_label(Y: torch.Tensor) -> list[dict[str, Any]]:
     -------
     list[dict[str, Any]]
         list of dictionaries containing label and number of examples.
+
+    Raises
+    ------
+    ValueError
+        If ``Y`` is not a real-valued tensor or not 1-D.
     """
+    _require_tensor(Y, "Y", real=True)
+    if Y.dim() != 1:
+        raise ValueError(f"Y must be 1-D, got shape {tuple(Y.shape)}.")
     tensor_labels, tensor_counts = Y.unique(return_counts=True)
 
     examples_per_label = []
@@ -1864,8 +2093,15 @@ def generate_train_summary(
     Raises
     ------
     ValueError
-        If ``train_y`` is not 1-D or holds no label.
+        If ``train_y`` is not a real-valued tensor, is not 1-D or holds no label,
+        or ``date_trained`` is not a str.
     """
+    _require_instance(model, Equine, "model", "an EquineGP or EquineProtonet")
+    _require_tensor(train_y, "train_y", real=True)
+    if not isinstance(date_trained, str):
+        raise ValueError(
+            f"date_trained must be a str; got {type(date_trained).__name__}."
+        )
     if train_y.dim() != 1 or train_y.shape[0] == 0:
         raise ValueError(
             "train_y must be a 1-D tensor with at least one label; got shape "
@@ -1901,7 +2137,17 @@ def generate_model_summary(
     -------
     dict[str, Any]
         Dictionary containing model summary.
+
+    Raises
+    ------
+    ValueError
+        If ``test_y`` is not 1-D, not whole numbers, not one label per row of
+        ``eq_preds.classes``, or holds a label the model's columns do not.
     """
+    _require_instance(model, Equine, "model", "an EquineGP or EquineProtonet")
+    _require_instance(eq_preds, EquineOutput, "eq_preds", "the EquineOutput of predict")
+    _require_same_length(eq_preds.classes, test_y, "eq_preds.classes", "test_y")
+    _require_whole_number_labels(test_y, None, "test_y")
     summary = generate_model_metrics(eq_preds, test_y, label_order=model._label_order())
     summary["numTestExamples"] = get_num_examples_per_label(test_y)
     summary.update(model.train_summary)  # union of train_summary and generated metrics
@@ -1955,14 +2201,16 @@ def mahalanobis_distance_nosq(x: torch.Tensor, cov: torch.Tensor) -> torch.Tenso
     Compute the squared Mahalanobis distance $x^T C^{-1} x$ (no square root).
 
     Computed as the squared norm of $L^{-1} x$, where $C = L L^T$ is the Cholesky
-    factorization. The result is never negative, and the gradient is finite whenever $C$
-    is positive definite, including when it has repeated eigenvalues.
+    factorization, in the dtype that ``x``'s, ``cov``'s and float32 promote to. The
+    result is never negative, and the gradient is finite whenever $C$ is positive
+    definite, including when it has repeated eigenvalues.
 
     Parameters
     ----------
     x : torch.Tensor
-        Vectors, shape ``(classes, dim, examples)``. A ``(dim, examples)`` or
-        ``(dim,)`` tensor is used for every class.
+        Vectors, shape ``(classes, dim, examples)``. A ``(1, dim, examples)``,
+        ``(dim, examples)`` or ``(dim,)`` tensor is used for every class, and a
+        ``cov`` of one matrix for every matrix of ``x``.
     cov : torch.Tensor
         Symmetric positive-definite covariance matrices, shape
         ``(classes, dim, dim)``.
@@ -1976,23 +2224,56 @@ def mahalanobis_distance_nosq(x: torch.Tensor, cov: torch.Tensor) -> torch.Tenso
     Raises
     ------
     ValueError
-        If ``cov`` does not have shape ``(classes, dim, dim)``.
+        If ``x`` or ``cov`` is not a real-valued tensor, ``cov`` does not have shape
+        ``(classes, dim, dim)`` or holds a NaN or infinite value, ``x`` does not
+        have one of the shapes above for that ``cov``, or a distance is NaN or
+        infinite. Under ``torch.func.vmap`` these checks cover the whole batch.
     torch.linalg.LinAlgError
         If the Cholesky factorization of a covariance matrix fails. A singular
         matrix that rounding leaves positive definite gives very large
-        distances instead, and a matrix that holds NaN gives NaN distances
-        where the LAPACK build reports success for it (OpenBLAS does).
+        distances instead.
     """
+    _require_tensor(x, "x", real=True)
+    _require_tensor(cov, "cov", real=True)
     if cov.dim() != 3 or cov.shape[-2] != cov.shape[-1]:
         raise ValueError(
             "cov must have shape (classes, dim, dim), one square matrix per class "
             f"(a single matrix as cov.unsqueeze(0)); got shape {tuple(cov.shape)}."
         )
-    if x.dim() == 1:
-        return mahalanobis_distance_nosq(x.unsqueeze(-1), cov).squeeze(-1)
-    if x.dim() == 2:
-        x = x.expand(cov.shape[0], -1, -1)
-    return _mahalanobis_from_factor(x, torch.linalg.cholesky(cov))
+    classes, dim = cov.shape[0], cov.shape[-1]
+    rows = x if x.dim() > 1 else x.unsqueeze(-1)
+    if not (
+        rows.dim() in (2, 3)
+        and rows.shape[-2] == dim
+        and (
+            rows.dim() == 2 or rows.shape[0] == classes or 1 in (rows.shape[0], classes)
+        )
+    ):
+        raise ValueError(
+            f"x must have shape ({'k' if classes == 1 else classes}, {dim}, examples), "
+            f"(1, {dim}, examples), ({dim}, examples) or ({dim},) for a cov of shape "
+            f"{tuple(cov.shape)}; got shape {tuple(x.shape)}."
+        )
+    # Tensor._is_all_true also reduces over a torch.func.vmap batch.
+    if not bool(torch.isfinite(cov)._is_all_true()):
+        raise ValueError(
+            "cov holds NaN or infinite values; pass finite covariance matrices."
+        )
+    dtype = torch.promote_types(torch.promote_types(x.dtype, cov.dtype), torch.float32)
+    factor, info = torch.linalg.cholesky_ex(cov.to(dtype))
+    if not bool((info == 0)._is_all_true()):
+        raise torch.linalg.LinAlgError(  # type: ignore
+            "A matrix of cov is not positive definite, so its Cholesky "
+            "factorization failed; pass symmetric positive-definite covariance "
+            "matrices."
+        )
+    dist = _mahalanobis_from_factor(rows.to(dtype), factor)
+    if not bool(torch.isfinite(dist)._is_all_true()):
+        raise ValueError(
+            "x gives NaN or infinite distances; pass an x of finite values whose "
+            f"squared distances stay finite in {dist.dtype}."
+        )
+    return dist if x.dim() > 1 else dist.squeeze(-1)
 
 
 @icontract.ensure(
@@ -2046,13 +2327,18 @@ def stratified_train_test_split(
     ------
     ValueError
         If ``X`` or ``Y`` has no row dimension, ``Y`` does not hold one label per
-        row of ``X``, or ``test_size`` is 0.0, 1.0 or outside (0, 1). An ``int``
-        ``test_size`` raises it under ``python -O`` only.
+        row of ``X`` or holds NaN, or ``test_size`` is 0.0, 1.0 or outside (0, 1).
+        An ``int`` ``test_size`` raises it under ``python -O`` only.
     beartype.roar.BeartypeCallHintParamViolation
         If ``test_size`` is not a float, an ``int`` included, while contracts are
         on.
     """
     _require_same_length(X, Y, "X", "Y")
+    if bool(torch.isnan(Y).any()):
+        raise ValueError(
+            "Y holds NaN, which no label equals, so its rows would be in neither "
+            "split; pass Y without NaN."
+        )
     _require_fraction(test_size, "test_size")
     unique_classes, class_counts = torch.unique(Y, return_counts=True)
     test_counts = (class_counts.float() * test_size).round().long()

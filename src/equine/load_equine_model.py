@@ -11,7 +11,11 @@ from .equine import Equine
 from .equine_gp import EquineGP
 from .equine_protonet import EquineProtonet
 from .registry import _truncate
-from .utils import _load_checkpoint_for_device, _train_summary_from_file
+from .utils import (
+    _load_checkpoint_for_device,
+    _require_path,
+    _train_summary_from_file,
+)
 
 
 def load_equine_model(
@@ -47,6 +51,8 @@ def load_equine_model(
         0.1.x are (see ``equine.utils.load_checkpoint``); a ``ValueError``.
         Rewrite a file from EQUINE 0.1.x once with ``python -m equine.upgrade``.
     ValueError
+        If ``model_path`` is not a str or os.PathLike (a file descriptor
+        included), before anything is read.
         If the model type is missing or unknown, the file is not in the
         current EQUINE format, it holds a TorchScript embedding (see
         ``equine.utils.load_checkpoint``), or its recipe names an unregistered
@@ -61,6 +67,7 @@ def load_equine_model(
     ``utils.load_checkpoint``) and its embedding model is rebuilt through the
     architecture registry.
     """
+    _require_path(model_path, "model_path")
     model_save = _load_checkpoint_for_device(model_path, device)
     model_type = _train_summary_from_file(model_save)["modelType"]
     classes: dict[str, type[EquineProtonet] | type[EquineGP]] = {

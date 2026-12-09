@@ -5,6 +5,7 @@
 import inspect
 import itertools
 import math
+import os
 import sys
 import warnings
 from collections import OrderedDict
@@ -40,6 +41,11 @@ from .registry import (
 _OOD_DISTANCES = ("rmd_sq", "rmd_sqrt")
 
 _UPGRADE_HINT = "python -m equine.upgrade"
+
+_FILE_REPAIR = (
+    "the file was not written by save() or was changed after. Save the model again "
+    "from the code that built it."
+)
 
 _UPGRADE_USAGE = (
     f"`{_UPGRADE_HINT} {{path}} --recipe '<recipe JSON>' [--import MODULE]`, or "
@@ -118,7 +124,9 @@ def _warn_if_torch_crashes_with_threads() -> None:
         )
 
 
-def load_checkpoint(path: str, map_location: str | None = None) -> dict[str, Any]:
+def load_checkpoint(
+    path: str | os.PathLike[str], map_location: str | None = None
+) -> dict[str, Any]:
     """
     Read a saved EQUINE model file: a safetensors file (see ``equine._model_file``).
 
@@ -133,7 +141,7 @@ def load_checkpoint(path: str, map_location: str | None = None) -> dict[str, Any
 
     Parameters
     ----------
-    path : str
+    path : str | os.PathLike[str]
         Filename of the saved model.
     map_location : str | None
         Device to move the loaded tensors to; with None they stay on the CPU,
@@ -183,7 +191,9 @@ def load_checkpoint(path: str, map_location: str | None = None) -> dict[str, Any
     return checkpoint
 
 
-def _load_checkpoint_for_device(path: str, device: str | None) -> dict[str, Any]:
+def _load_checkpoint_for_device(
+    path: str | os.PathLike[str], device: str | None
+) -> dict[str, Any]:
     """
     ``load_checkpoint(path)`` for a model loader that builds on ``device``.
 
@@ -214,8 +224,15 @@ def _plain_train_summary(summary: Any) -> Any:
     """
     Return ``summary`` after the plain-value check, accepting tensors (not quantized,
     without Python attributes), ``torch.Size`` and ``OrderedDict`` too, and str, int,
-    float, bool and None dict keys. A refused entry raises ``ValueError``.
+    float, bool and None dict keys. A refused entry, or a summary that is not a
+    dictionary with a string ``modelType``, raises ``ValueError``.
     """
+    if not (isinstance(summary, dict) and isinstance(summary.get("modelType"), str)):
+        raise ValueError(
+            "Cannot save: the model's train_summary must be a dictionary with a "
+            f"string 'modelType', but it is {_shown(summary)}; set it to a dictionary "
+            "whose 'modelType' is the model's class name, then save."
+        )
     try:
         _check_plain(
             {"train_summary": summary},
@@ -227,6 +244,20 @@ def _plain_train_summary(summary: Any) -> Any:
         )
     except TypeError as err:
         raise ValueError(f"Cannot save: {err}") from err
+    return summary
+
+
+def _train_summary_from_file(model_save: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    A checkpoint's ``train_summary``: a dictionary with a string ``modelType``.
+    Anything else is refused with a ValueError.
+    """
+    summary = model_save.get("train_summary")
+    if not (isinstance(summary, dict) and isinstance(summary.get("modelType"), str)):
+        raise ValueError(
+            "Model file has a malformed train_summary (expected a dictionary with a "
+            f"string 'modelType'); {_FILE_REPAIR}"
+        )
     return summary
 
 
@@ -381,7 +412,7 @@ def _adopt_stored_dtypes(
     if mismatch is not None:
         raise ValueError(
             f"Model file's {key} does not match the model it describes "
-            f"({mismatch}); the file is inconsistent or was tampered with."
+            f"({mismatch}); {_FILE_REPAIR}"
         )
     for name, tensor in owned.items():
         value = stored.get(name)
@@ -435,8 +466,38 @@ def _require_matching_weights(
     if mismatch is not None:
         raise ValueError(
             f"Model file's {key} does not match the model its settings describe "
-            f"({mismatch}); the file is inconsistent or was tampered with."
+            f"({mismatch}); {_FILE_REPAIR}"
         )
+
+
+def _require_finite_weights(
+    stored: Mapping[str, torch.Tensor], key: str, saving: bool = False
+) -> None:
+    """Refuse weights ``model_save[key]`` of a model file or, with ``saving``, of
+    the model being saved, in which a tensor holds a NaN or infinite value."""
+    owner = "Cannot save: " if saving else "Model file's "
+    for name, tensor in stored.items():
+        if not bool(torch.isfinite(tensor).all()):
+            raise ValueError(
+                f"{owner}{key}[{_truncate(repr(name), 80)}] holds NaN or infinite "
+                "values; train a new model and save it."
+            )
+
+
+def _unembedded_support(err: Exception, supplied: bool) -> ValueError:
+    """The refusal of a model file for ``err``, raised while the model was rebuilt
+    from its support; with ``supplied``, one naming the ``embedding_model`` passed to
+    the loader as what raised it."""
+    reason = _truncate(_describe_error(err), 200)
+    if supplied:
+        return ValueError(
+            f"The embedding_model could not embed the model file's support ({reason}); "
+            "pass an embedding_model that embeds it, or none to rebuild the file's own."
+        )
+    return ValueError(
+        f"The model could not be rebuilt from the model file's support ({reason}); "
+        f"{_FILE_REPAIR}"
+    )
 
 
 def _require_entries(
@@ -962,15 +1023,18 @@ def _require_names(value: Any, key: str) -> None:
     )
 
 
-def _checked_settings(cls: type, settings: Any) -> dict[str, Any]:
+def _checked_settings(cls: type, settings: Any, base: type) -> dict[str, Any]:
     """
-    Return a copy of a file's ``settings`` once ``cls`` is known to accept them.
+    Return a copy of a file's ``settings`` once ``cls`` (``base`` or a subclass of
+    it) is known to accept them.
 
     The settings are passed as ``cls(embedding, **settings)``.
     Keys must be strings naming a parameter of ``cls.__init__`` (other than
     ``self`` and ``embedding_model``); a constructor taking ``**kwargs``
-    accepts any string key. The plain values common to the model classes are
-    type-checked here (an ``int`` temperature becomes a ``float``), and so is
+    accepts any string key. Keys that ``base.__init__`` takes and a subclass's
+    ``__init__`` does not are refused with a message naming them. The plain values
+    common to the model classes are type-checked here (an ``int`` temperature
+    becomes a ``float``), and so is
     ``ood_distance``, which must be one of ``_OOD_DISTANCES``; sizes,
     ``cov_type``, ``cov_reg_type`` and ``device`` are checked by the caller.
     """
@@ -983,12 +1047,25 @@ def _checked_settings(cls: type, settings: Any) -> dict[str, Any]:
     if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
         accepted = set(parameters) - {"self", "embedding_model"}
         unknown = sorted(k for k in settings if k not in accepted)
+        inherited = set(inspect.signature(base.__init__).parameters) - {
+            "self",
+            "embedding_model",
+        }
+        if unknown and cls is not base and set(unknown) <= inherited:
+            missing = ", ".join(map(repr, unknown))
+            raise ValueError(
+                f"{cls.__name__}.__init__ does not take {missing}, which the model "
+                f"file's settings hold and {base.__name__}.__init__ "
+                f"takes; add each to {cls.__name__}.__init__ and pass it on to "
+                f"{base.__name__}.__init__."
+            )
         if unknown:
             examples = ", ".join(_truncate(repr(k), 80) for k in unknown[:3])
             raise ValueError(
                 f"Model file's settings contain {len(unknown)} key(s) that "
-                f"{cls.__name__} does not accept, e.g. {examples}; the file was "
-                "written by an incompatible EQUINE version or was tampered with."
+                f"{cls.__name__} does not accept, e.g. {examples}; load the file with "
+                "the EQUINE version that wrote it, or save the model again from the "
+                "code that built it."
             )
     checked = dict(settings)
     if "init_temperature" in checked:
@@ -1241,7 +1318,10 @@ def _rebuild_embedding(
         if problem is not None:
             raise ValueError(
                 f"Refusing to build the embedding recipe {recipe.get('builder')!r} "
-                f"stored in the file: {problem}."
+                f"stored in the file: {problem}. Load the file with embedding_model= "
+                "a module whose parameters and buffers match its embedding weights in "
+                "names, shapes and dtypes, or save the model again from the code that "
+                "built it."
             )
         embedding = build_from_recipe(recipe)
         _adopt_stored_dtypes(embedding, state_dict or {}, "embedding_state_dict")

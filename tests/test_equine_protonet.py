@@ -1560,16 +1560,111 @@ def test_load_refuses_a_class_with_one_support_example(tmp_path) -> None:
         eq.EquineProtonet.load(path)
 
 
-def test_load_refuses_a_one_class_support(tmp_path) -> None:
+def test_predict_and_forward_refuse_a_one_class_support() -> None:
+    """A model whose support holds one class, as an unpickled EQUINE 0.1.8 model
+    can, refuses ``predict`` and ``forward`` naming the repair; after
+    ``update_support`` with examples of 3 classes it predicts."""
+    model, x, y = quick_protonet()
+    label = next(iter(model.model.support))
+    model.model.update_support(OrderedDict({label: model.model.support[label]}))
+    for call in (model.predict, model):
+        with pytest.raises(ValueError, match="holds one class.*Call update_support"):
+            call(x[:4])
+    model.update_support(x, y, calib_frac=0.2)
+    assert_valid_prediction(model.predict(x[:4]), 4, CLASSES)
+
+
+_CUTS = {"rows": lambda rows: rows[:1], "width": lambda rows: rows[:, :-1]}
+_FLAGS = {
+    "relative_mahal": ("relative_mahal", 1),
+    "use_temperature": ("use_temperature", 1),
+    "relative_mahal_tensor": ("relative_mahal", torch.tensor([1.0, 0.0])),
+    "use_temperature_tensor": ("use_temperature", torch.tensor([1.0, 0.0])),
+}
+
+
+def _interrupt(*_):
+    raise RuntimeError("interrupted")
+
+
+@pytest.mark.parametrize("fault", [*_CUTS, "hook", *_FLAGS])
+def test_a_save_refusal_names_a_repair_after_which_the_model_saves(
+    fault, tmp_path
+) -> None:
+    """save() refuses a model whose support has a class of fewer examples than
+    pred_cov_type needs or examples the embedding model cannot read, as an unpickled
+    EQUINE 0.1.8 model's can, whose embedding model raises in a forward hook, or
+    whose relative_mahal or use_temperature is 1 or a two-element tensor, naming the
+    repair and writing nothing; after it the model saves and loads."""
+    model, x, y = quick_protonet()
+    if fault in _CUTS:
+        support, cut = model.model.support, _CUTS[fault]
+        model.model.support = OrderedDict((k, cut(v)) for k, v in support.items())
+        repair = "with EquineProtonet.update_support"
+        follow = functools.partial(model.update_support, x, y, calib_frac=0.2)
+    elif fault == "hook":
+        follow = model.embedding_model.register_forward_hook(_interrupt).remove
+        repair = "; save once it embeds the support, refitting a support it cannot "
+        repair += "read with EquineProtonet.update_support"
+    else:
+        flag, value = _FLAGS[fault]
+        setattr(model, flag, value)
+        repair = f"; set model.{flag} to True or False, then save"
+        follow = functools.partial(setattr, model, flag, True)
+    path = tmp_path / "model.eq"
+    with pytest.raises(ValueError, match=rf"^Cannot save: .*{re.escape(repair)}\.$"):
+        model.save(path)
+    assert not any(tmp_path.iterdir())
+    follow()
+    model.save(path)
+    assert_valid_prediction(eq.EquineProtonet.load(path).predict(x), len(x), CLASSES)
+
+
+@pytest.mark.parametrize("value", ["unit", None])
+def test_save_names_a_pred_cov_type_that_is_not_a_cov_type_assigned_after_the_fit(
+    value, tmp_path
+) -> None:
+    """save() of a model whose pred_cov_type is assigned a value that is not a CovType
+    after the fit, and whose support holds one example per class, raises the
+    ValueError naming pred_cov_type and writes nothing."""
     model, _, _ = quick_protonet()
-    checkpoint = model._to_checkpoint()
-    checkpoint["support"] = {0: checkpoint["support"][0]}
-    checkpoint["outlier_kde"] = {0: checkpoint["outlier_kde"][0]}
-    path = str(tmp_path / "one_class.eq")
-    _model_file.write(path, checkpoint)
-    for loader in (eq.EquineProtonet.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match="support holds one class"):
-            loader(path)
+    model.model.pred_cov_type = value
+    support = model.model.support
+    model.model.support = OrderedDict((k, v[:1]) for k, v in support.items())
+    with pytest.raises(
+        ValueError,
+        match=r"^EquineProtonet\.save: model\.model\.pred_cov_type changed after the "
+        r"covariances and outlier scores were fitted; ",
+    ):
+        model.save(tmp_path / "model.eq")
+    assert not any(tmp_path.iterdir())
+
+
+def test_save_leaves_the_random_state_modes_and_buffers_as_they_were(tmp_path) -> None:
+    """save() of a model in training mode over an embedding with BatchNorm and
+    dropout leaves torch's random state, every module's mode and every buffer as
+    they were."""
+
+    @eq.embedding_architecture("equine.tests.batch_norm_dropout")
+    class Noisy(torch.nn.Module):
+        def __init__(self, tensor_dim: int, num_classes: int) -> None:
+            super().__init__()
+            self.stack = torch.nn.Sequential(
+                torch.nn.Linear(tensor_dim, 16),
+                torch.nn.BatchNorm1d(16),
+                torch.nn.Dropout(0.5),
+                torch.nn.Linear(16, num_classes),
+            )
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.stack(x)
+
+    model, _, _ = quick_protonet(lambda: Noisy(FEATURES, CLASSES))
+    model.train()
+    before, random_state = model_state(model), torch.get_rng_state()
+    model.save(tmp_path / "model.eq")
+    assert torch.equal(torch.get_rng_state(), random_state)
+    assert_model_unchanged(model, before)
 
 
 def test_save_refuses_an_untrained_model(tmp_path) -> None:

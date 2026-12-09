@@ -2687,8 +2687,8 @@ def test_upgrade_reports_an_architecture_the_model_cannot_use(tmp_path) -> None:
     before = Path(path).read_bytes()
     with pytest.raises(
         ValueError,
-        match=r"rewritten file does not load: .*through its embedding model "
-        r"\([A-Za-z]+Error: .*\)\. '",
+        match=r"rewritten file does not load: .*could not be rebuilt from the model "
+        r"file's support \([A-Za-z]+Error: .*\)\. '",
     ) as err:
         upgrade_model_file(path, IntegerOutput(6, 3))
     assert "tampered" not in str(err.value)

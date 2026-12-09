@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: MIT
 
 import math
+import os
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Sequence, Sized
+from collections.abc import Callable, Iterable, Mapping, Sequence, Sized
 from datetime import datetime
 from typing import Any, NoReturn, Self, cast
 
@@ -26,6 +27,7 @@ from . import _model_file
 from .equine import MIN_TEMPERATURE, Equine, EquineOutput, _eval_mode
 from .registry import _describe_error, _positive_int, _truncate
 from .utils import (
+    _FILE_REPAIR,
     EQUINE_FORMAT_VERSION,
     _adopt_stored_dtypes,
     _checked_settings,
@@ -44,11 +46,14 @@ from .utils import (
     _require_examples,
     _require_finite_embeddings,
     _require_finite_parameters,
+    _require_finite_weights,
     _require_matching_weights,
     _require_names,
     _require_support,
     _require_whole_number_labels,
     _support_from_file,
+    _train_summary_from_file,
+    _unembedded_support,
     generate_train_summary,
 )
 
@@ -642,6 +647,32 @@ def _require_covariance(covariance: torch.Tensor, saving: bool = False) -> None:
     raise ValueError(
         "Model file's laplace_model_save['covariance'] is not a finite, symmetric, "
         "positive-definite matrix; " + _model_file._FILE_CHANGED
+    )
+
+
+def _require_trained_laplace(
+    checkpoint: Mapping[str, Any], saving: bool = False
+) -> None:
+    """
+    Refuse a checkpoint whose ``laplace_model_save`` tensors other than ``precision``
+    hold a NaN or infinite value, or whose ``seen_data`` is not above ``num_data``
+    minus ``train_batch_size``: with a ValueError whose repair is for a model file
+    or, with ``saving``, for the model being saved.
+    """
+    laplace = checkpoint["laplace_model_save"]
+    weights = {key: value for key, value in laplace.items() if key != "precision"}
+    _require_finite_weights(weights, "laplace_model_save", saving)
+    seen = int(laplace["seen_data"])
+    num_data, batch_size = checkpoint["num_data"], checkpoint["train_batch_size"]
+    if seen > num_data - batch_size:
+        return
+    retrain = "train the model again with train_model, then save."
+    owner, repair = (
+        ("Cannot save: ", retrain) if saving else ("Model file's ", _FILE_REPAIR)
+    )
+    raise ValueError(
+        f"{owner}laplace_model_save['seen_data'] ({seen}) is not above its num_data "
+        f"({num_data}) minus its train_batch_size ({batch_size}); {repair}"
     )
 
 
@@ -1405,7 +1436,7 @@ class EquineGP(Equine):
 
         return eq_out
 
-    def save(self, path: str) -> None:
+    def save(self, path: str | os.PathLike[str]) -> None:
         """
         Save all model parameters to a file.
 
@@ -1415,7 +1446,7 @@ class EquineGP(Equine):
 
         Parameters
         ----------
-        path : str
+        path : str | os.PathLike[str]
             Filename to write the model.
 
         Raises
@@ -1423,7 +1454,12 @@ class EquineGP(Equine):
         ValueError
             If the embedding model is not a registered architecture, the model
             holds a value a model file does not store (see ``equine._model_file``),
-            or its temperature is not a finite value above 0. Nothing is written.
+            its ``train_summary`` is not a dictionary with a string ``modelType``,
+            its temperature is not a finite value above 0, a tensor of its
+            ``_Laplace`` other than the precision matrix holds a NaN or infinite
+            value, or its ``seen_data`` is not above ``num_data`` minus
+            ``train_batch_size`` (as after ``model.model.reset_precision_matrix()``).
+            Nothing is written.
         RuntimeError
             If the model has not been trained with ``train_model``.
         torch.linalg.LinAlgError
@@ -1438,6 +1474,7 @@ class EquineGP(Equine):
             )
         checkpoint = self._to_checkpoint()
         _checked_temperature(checkpoint, saving=True)
+        _require_trained_laplace(checkpoint, saving=True)
         _model_file.write(path, checkpoint)
 
     def _to_checkpoint(self) -> dict[str, Any]:
@@ -1490,7 +1527,7 @@ class EquineGP(Equine):
     @classmethod
     def load(
         cls,
-        path: str,
+        path: str | os.PathLike[str],
         device: str | None = None,
         *,
         embedding_model: torch.nn.Module | None = None,
@@ -1504,7 +1541,7 @@ class EquineGP(Equine):
 
         Parameters
         ----------
-        path : str
+        path : str | os.PathLike[str]
             Input filename.
         device : str | None
             The device to load the model onto. Overrides the device recorded
@@ -1537,7 +1574,13 @@ class EquineGP(Equine):
             ``num_classes`` is 1. If the file's ``temperature`` is missing, or is
             not a floating-point tensor of shape (1,) holding a finite value above
             0. If the file's Laplace covariance is not finite, not symmetric, or not
-            positive definite.
+            positive definite. If the file's ``train_summary`` is not a dictionary
+            with a string ``modelType``, a tensor of its ``laplace_model_save``
+            other than ``precision`` holds a NaN or infinite value, or its
+            ``seen_data`` is not above
+            ``num_data`` minus ``train_batch_size``. If ``cls`` is a subclass whose
+            ``__init__`` does not take a setting of the file that
+            ``EquineGP.__init__`` takes.
         """
         model_save = _load_checkpoint_for_device(path, device)
         return cls._from_checkpoint(model_save, device, embedding_model=embedding_model)
@@ -1589,13 +1632,14 @@ class EquineGP(Equine):
         )
         if batch_size > num_data:
             raise ValueError(
-                "Model file's train_batch_size is larger than its num_data; the file "
-                "is inconsistent or was tampered with."
+                "Model file's train_batch_size is larger than its num_data; "
+                + _FILE_REPAIR
             )
         for key in ("feature_names", "label_names"):
             _require_names(model_save.get(key), key)
         temperature = _checked_temperature(model_save)
-        settings = _checked_settings(cls, model_save["settings"])
+        train_summary = _train_summary_from_file(model_save)
+        settings = _checked_settings(cls, model_save["settings"], EquineGP)
         # Allow the user to override the saved device state dynamically
         if device is not None:
             settings["device"] = device
@@ -1618,7 +1662,7 @@ class EquineGP(Equine):
 
         eq_model.feature_names = model_save.get("feature_names")
         eq_model.label_names = model_save.get("label_names")
-        eq_model.train_summary = cast(dict[str, Any], model_save.get("train_summary"))
+        eq_model.train_summary = train_summary
         eq_model.temperature = temperature.to(eq_model.device)
 
         _adopt_stored_dtypes(
@@ -1626,6 +1670,7 @@ class EquineGP(Equine):
         )
         laplace_save = model_save["laplace_model_save"]
         _require_covariance(laplace_save["covariance"])
+        _require_trained_laplace(model_save)
         eq_model.model.load_state_dict(laplace_save, strict=False)
         # The covariance buffer gets beta.weight's dtype.
         covariance = eq_model.model.covariance
@@ -1649,10 +1694,6 @@ class EquineGP(Equine):
                     )
                     eq_model.prototypes = eq_model._prototypes_from_embeddings()
         except Exception as err:
-            raise ValueError(
-                "Model file's support could not be passed through its embedding "
-                f"model ({_truncate(_describe_error(err), 200)}); the "
-                "file is inconsistent or was tampered with."
-            ) from err
+            raise _unembedded_support(err, embedding_model is not None) from err
 
         return eq_model

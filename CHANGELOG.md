@@ -111,7 +111,9 @@
   through `__call__`, so hooks on it do not see those passes (temperature
   calibration still calls it), and hooks on the embedding model fire once per
   calibration pass there (previously twice). That calibration pass also runs
-  under `torch.no_grad()` now. `EquineGP.update_support`
+  under `torch.no_grad()` now. `EquineProtonet.save()` runs the embedding model
+  on the first example of the support, so its forward hooks fire once during a
+  save. `EquineGP.update_support`
   and `EquineGP.load` embed the support set once per class; loaded GP models
   expose `support_embeddings` (#214). The public
   `EquineGP.compute_prototypes()` still re-embeds the support and returns the
@@ -250,6 +252,25 @@
   `ValueError`. `EquineGP` files saved by EQUINE 0.1.5 or earlier store
   `use_temperature`, which EquineGP has not accepted since 0.1.6 (such files
   failed to load); `equine.upgrade` drops it, and predictions are unchanged.
+- `EquineGP.load` and `EquineProtonet.load` refuse a file whose `train_summary`
+  is not a dictionary with a string `modelType`, as `load_equine_model` does,
+  and `save()` refuses such a model, naming the repair. EQUINE 0.1.8's class
+  loaders loaded such a file, and its `load_equine_model` raised `TypeError` (a
+  `train_summary` that is not a dictionary), `KeyError` (one without
+  `modelType`) or `ValueError: Unknown model type` (a `modelType` such as 3).
+  Loading also refuses, naming the entry and the repair, a file whose
+  `laplace_model_save` (apart from the precision matrix, which a loaded model
+  does not read to predict) or `model_head_save` holds a NaN or infinite value,
+  whose outlier-score KDEs and support hold different labels, or whose
+  `seen_data` is not above `num_data` minus `train_batch_size`; and `save()`
+  refuses a model that would write such a file, writing nothing (EQUINE 0.1.8
+  saved an `EquineProtonet` whose support `model.model.update_support` had
+  replaced with other labels than its KDEs'). EQUINE 0.1.8 loaded such files: a
+  NaN in the Laplace weights made `predict` fail its postcondition (NaN
+  probabilities and OOD scores under `python -O`), a support without one of the
+  KDE labels loaded with that class's column gone, and inconsistent counters
+  made `predict` raise `AssertionError: Not seen sufficient data for precision
+  matrix` (under `python -O` it predicted).
 - A loaded model keeps its calibrated temperature in its own dtype and reports
   the `init_temperature` it was built with. `save()` stores the temperature as a
   tensor and `settings["init_temperature"]` as the constructor's value; EQUINE
@@ -418,6 +439,13 @@
   which with the default UNIT `cov_type` meant every training episode. The
   UNIT covariance is used as is, as before.
 
+- `save()` refuses an `EquineProtonet` whose `relative_mahal` or
+  `use_temperature` is not True or False (an EQUINE 0.1.8 model built so under
+  `python -O` and unpickled), writing nothing.
+- `save()` and the class loaders `EquineGP.load` and `EquineProtonet.load` take
+  a `pathlib.Path` or another `os.PathLike` path with contracts on, as under
+  `python -O`; with EQUINE 0.1.8 their type hints made beartype refuse one.
+
 ### Deprecated
 - `equine.upgrade`: it converts files saved by EQUINE 0.1.x in this release and
   is removed in the next release. Running it emits a `FutureWarning` (the
@@ -490,6 +518,13 @@
   [0, 1] with one `torch.all`; EQUINE 0.1.8 used Python's `all()`, which reads
   the scores back one at a time. With the rest of this release, a 4096-row
   `predict` on MPS took about 0.8 s with `all()` and takes about 14 ms.
+- An `EquineProtonet` whose support holds one class (an EQUINE 0.1.8 model
+  unpickled after a one-class `train_model` failed, for example) refuses
+  `predict`, `forward` and `save()` with `ValueError`, naming the repair:
+  `update_support` or `train_model` with examples of at least 2 classes, and
+  loading refuses a file whose support holds one class. EQUINE 0.1.8 raised
+  `IndexError` from `predict` and returned a one-dimensional tensor from
+  `forward`.
 - `train_summary["numTrainExamples"]` of a model that `train_model` never ran
   on is an empty list, in the model and in the file `save()` writes; for a
   trained model it is a list of labels and counts. EQUINE 0.1.8 set it to 0.
@@ -602,15 +637,21 @@
   `KeyboardInterrupt` stops it. In 0.1.8 an error partway left an
   `EquineProtonet` with the new support and the old outlier-score KDEs, and an
   error in the embedding model left an `EquineGP` with the new support and the
-  old support embeddings and prototypes.
+  old support embeddings and prototypes. `save()` refuses an `EquineProtonet`
+  whose embedding model raises on the first example of its support (an EQUINE
+  0.1.8 model unpickled after its `update_support` or `train_model` raised in
+  the embedding model), writing nothing; the loaders refuse a file whose support
+  its embedding model raises on.
 - A Protonet class with a single support example got a NaN variance that
   prediction treated as zero distance, so every query was assigned to that
   class. A diagonal or full covariance now needs at least 2 examples per class,
   and loading a file whose support has a class with fewer than 2 examples
-  raises `ValueError`. EQUINE 0.1.8 wrote such a file only when training with
-  `support_size=1` and `num_episodes=0`, or under `python -O`; that model
-  predicted uniform probabilities. `train_model` now refuses a `support_size`
-  below 2 (#193).
+  raises `ValueError`, as `save()` does for a model whose support has such a
+  class (an EQUINE 0.1.8 model trained with `support_size=1` and unpickled),
+  writing nothing.
+  EQUINE 0.1.8 wrote such a file only when training with `support_size=1` and
+  `num_episodes=0`, or under `python -O`; that model predicted uniform
+  probabilities. `train_model` now refuses a `support_size` below 2 (#193).
 - Fitting a Protonet's outlier scores raises `ValueError` naming the class when
   its calibration OOD distances are equal up to rounding: when they span at
   most 64 times the machine epsilon of their dtype times the largest magnitude

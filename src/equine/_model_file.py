@@ -28,7 +28,7 @@ from secrets import token_hex
 from typing import Any
 
 import torch
-from safetensors import safe_open
+from safetensors import SafetensorError, safe_open
 from safetensors.torch import save
 
 from .registry import _MAX_PLAIN_DEPTH, _truncate
@@ -262,7 +262,7 @@ def encode(
     return tensors, {_VERSION_KEY: str(EQUINE_FORMAT_VERSION), _JSON_KEY: text}
 
 
-def write(path: str, checkpoint: dict[str, Any]) -> None:
+def write(path: str | os.PathLike[str], checkpoint: dict[str, Any]) -> None:
     """
     Write ``checkpoint`` to ``path`` as a model file.
 
@@ -438,7 +438,7 @@ def _decode_tag(
     return tensors[body]
 
 
-def read(path: str) -> dict[str, Any]:
+def read(path: str | os.PathLike[str]) -> dict[str, Any]:
     """
     The checkpoint stored in the model file ``path``, its tensors on the CPU.
 
@@ -456,6 +456,8 @@ def read(path: str) -> dict[str, Any]:
         If the file is not a safetensors file.
     ValueError
         If the file declares a newer format version, or its header is malformed.
+    OSError
+        If the file cannot be opened or read.
     """
     with open(path, "rb") as start:
         header = int.from_bytes(start.read(8), "little")
@@ -466,7 +468,7 @@ def read(path: str) -> dict[str, Any]:
         )
     try:
         handle = safe_open(path, framework="pt", device="cpu")
-    except Exception as err:
+    except SafetensorError as err:
         raise NotSafetensorsError(
             f"'{path}' is not an EQUINE model file ({_truncate(str(err), 200)}); "
             "load a file written by save()."

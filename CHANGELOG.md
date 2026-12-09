@@ -201,8 +201,9 @@
   temperature is not a finite number above 0 (0.1.x calibration could drive it
   below zero, which reverses the class ranking), naming how to set it in the
   file, and one whose precision matrix does not invert to a positive-definite
-  covariance. A file written by a development build before format 4 is not
-  converted; save the model again, or retrain it.
+  covariance. A refused file is left unchanged, and the refusal names a repair.
+  A file written by a development build before format 4 is not converted; save
+  the model again, or retrain it.
 - Upgrading a file saved by EQUINE 0.1.x needs torch 2.15 or earlier, because
   torch 2.16 removed TorchScript. With torch 2.16, `upgrade_model_file` and
   `python -m equine.upgrade` refuse the file with a message saying that this

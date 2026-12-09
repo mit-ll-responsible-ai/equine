@@ -795,6 +795,17 @@
   in a later epoch, the temperature partly calibrated. It now leaves the
   temperature as it was, without gradients enabled, as `EquineGP.calibrate_model`
   does.
+- A forward pass of a trained `EquineGP` in training mode (`model.train();
+  model(x)`, or `calibrate_model` after `model.train()`) added the batch to the
+  Laplace precision matrix and `seen_data`, then raised `AssertionError: Did not
+  reset precision matrix at start of epoch`; under `python -O` it returned the
+  logits, and `calibrate_model` ran to the end with every calibration batch
+  added to the matrix. A file saved afterwards held the changed matrix, and the
+  model loaded from it predicted other probabilities and OOD scores. The batch
+  is now refused before the embedding model runs on it, with a `RuntimeError`
+  that says to call `model.eval()` to predict or calibrate and to train with
+  `EquineGP.train_model`; the model, its BatchNorm statistics included, stays
+  as it was.
 - `EquineProtonet.train_model` raised `RuntimeError: Trying to backward through
   the graph a second time` from its second episode when the inputs of `dataset`
   required grad. It now trains on them without their autograd history, and the

@@ -241,8 +241,8 @@ def test_laplace_refuses_more_rows_than_num_data_in_one_epoch() -> None:
         (torch.float32, torch.float64, torch.float64),
         (torch.float32, torch.float16, torch.float32),
         (torch.bfloat16, torch.float16, torch.float32),
-        (torch.float16, torch.float16, torch.float16),
-        (torch.bfloat16, torch.bfloat16, torch.bfloat16),
+        (torch.float16, torch.float16, torch.float32),
+        (torch.bfloat16, torch.bfloat16, torch.float32),
     ],
 )
 def test_train_model_accumulates_the_precision_in_the_promoted_dtype(

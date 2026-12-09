@@ -517,6 +517,30 @@ def _require_finite_embeddings(embeddings: torch.Tensor) -> None:
         )
 
 
+def _require_finite_parameters(module: torch.nn.Module, what: str) -> None:
+    """
+    Refuse a module whose parameters that require grad hold a NaN or infinite
+    value, with one read back to the host.
+
+    Raises
+    ------
+    ValueError
+        Naming ``what`` and the first such parameter.
+    """
+    named = [(name, p) for name, p in module.named_parameters() if p.requires_grad]
+    if not named:
+        return
+    finite = torch.stack([torch.isfinite(p).all() for _, p in named]).tolist()
+    if not all(finite):
+        raise ValueError(
+            f"{what} made the parameter {named[finite.index(False)][0]} NaN or "
+            "infinite. Train a new model on inputs without NaN or infinite values, "
+            "scaled to a smaller range, or with a lower learning rate; for a float16 "
+            "model, use an optimizer epsilon that float16 holds, for example "
+            "Adam(eps=1e-4)."
+        )
+
+
 def _require_whole_number_labels(
     y: torch.Tensor, labels: list[Any] | None, name: str
 ) -> None:

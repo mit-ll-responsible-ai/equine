@@ -43,6 +43,7 @@ from .utils import (
     _require_entries,
     _require_examples,
     _require_finite_embeddings,
+    _require_finite_parameters,
     _require_matching_weights,
     _require_names,
     _require_support,
@@ -331,9 +332,11 @@ class _Laplace(torch.nn.Module):
     def reset_precision_matrix(self) -> None:
         """
         Reset the precision matrix to the identity matrix times the ridge penalty,
-        in the dtype that the ``beta`` weights' dtype and the default dtype promote to.
+        in the dtype that the ``beta`` weights' dtype, the default dtype and float32
+        promote to.
         """
         dtype = torch.promote_types(self.beta.weight.dtype, torch.get_default_dtype())
+        dtype = torch.promote_types(dtype, torch.float32)
         identity = torch.eye(
             self.precision.shape[0], dtype=dtype, device=self.precision.device
         )
@@ -831,7 +834,8 @@ class EquineGP(Equine):
             number of classes; the labels of ``dataset`` are not 1-D, not whole
             numbers or not class indices (0 to ``num_classes - 1``); or
             ``batch_size`` is larger than the number of examples in ``dataset``.
-            The model is then unchanged.
+            The model is then unchanged. Also if an epoch's training pass made a
+            parameter NaN or infinite; the model is then untrained (see Notes).
 
         Notes
         -----
@@ -932,6 +936,7 @@ class EquineGP(Equine):
                     epoch_loss = epoch_loss.to(value.device) + value
                     num_batches += 1
                 train_loss.append(epoch_loss.item() / num_batches)
+                _require_finite_parameters(self, "EquineGP.train_model")
                 if scheduler is not None:
                     scheduler.step()
                 self.eval()
@@ -1317,11 +1322,13 @@ class EquineGP(Equine):
         ------
         ValueError
             If ``X`` is empty or the model has not been trained; the Laplace
-            buffers are then unchanged.
+            buffers are then unchanged. Also if the embeddings of ``X`` hold a NaN
+            or infinite value.
         """
         _require_examples(X, "forward")
         self._require_trained_for("forward")
-        logits, _ = self._forward_with_embeddings(X)
+        logits, embeddings = self._forward_with_embeddings(X)
+        _require_finite_embeddings(embeddings)
         return logits
 
     def _forward_with_embeddings(
@@ -1338,7 +1345,7 @@ class EquineGP(Equine):
         return logits / self.temperature, embeddings
 
     @icontract.ensure(
-        lambda result: all((0 <= result.ood_scores) & (result.ood_scores <= 1.0))
+        lambda result: torch.all((0 <= result.ood_scores) & (result.ood_scores <= 1.0))
     )
     def predict(self, X: torch.Tensor) -> EquineOutput:
         """

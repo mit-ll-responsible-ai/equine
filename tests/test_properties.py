@@ -85,7 +85,9 @@ def _built(kind, **options):
 
 def trained(kind, **options):
     """A copy of the model ``BUILD[kind](**options)`` trains, and its data; the
-    utilities ("utils") use the Protonet's."""
+    utilities ("utils") use the Protonet's, "gp-no-support" a GP's without a support."""
+    if kind == "gp-no-support":
+        kind, options = "gp", {**options, "vis_support": False}
     model, x, y = _built(kind if kind in BUILD else "protonet", **options)
     return copy.deepcopy(model), x, y
 
@@ -153,7 +155,8 @@ def assert_refusal(error):
 def poisoned(tensor, value):
     """A float copy of ``tensor`` whose first entry is ``value``."""
     result = tensor.detach().clone().float()
-    result.view(-1)[0] = value
+    if result.numel():
+        result.view(-1)[0] = value
     return result
 
 
@@ -169,6 +172,7 @@ TENSORS = {
     "zeros": torch.zeros_like,
     "0-d": lambda t: t.flatten()[0],
     "bool": lambda t: t > 0,
+    "width": lambda t: t[..., :-1] if t.dim() > 1 else t,
 }
 PARTS = [key for key in TENSORS if key not in ("None", "empty", "short", "0-d")]
 DESCRIPTOR, FOLDER = "<a descriptor of the saved file>", "<the folder>"
@@ -245,7 +249,7 @@ def entries(kind, model, x, y, folder):
     init = dict(emb_out_dim=CLASSES, init_temperature=1.0, device="cpu", **embedding)
     init |= dict(feature_names=list("abcdef"), label_names=list("xyz"))
     steps = dict(calibration_lr=0.01)
-    if kind == "gp":
+    if kind.startswith("gp"):
         train = functools.wraps(model.train_model)(
             lambda **kw: model.train_model(**kw)["val_metrics"]
         )
@@ -588,6 +592,9 @@ def refuse_or_work(kind, entry, name, label):
 
 
 ENTRIES = [(kind, entry) for kind in BUILD for entry in METHODS]
+NO_SUPPORT = dict(predict="X", forward="X", update_support="support_x")
+NO_SUPPORT |= dict(train_model="dataset validation_dataset", calibrate="dataset")
+ENTRIES += [("gp-no-support", entry) for entry in NO_SUPPORT]
 ENTRIES += [("utils", name) for name in UTILITIES]
 
 
@@ -597,10 +604,12 @@ def test_refuse_or_work(kind, entry):
     wrong length, rank or dtype, a 0-d or bool tensor, inputs of one number per
     example, an int for a list, an int or a string for a bool, a string for a
     callable or an optimizer) in each parameter of a public entry point is refused
-    or works (``refuse_or_work``); the failures are listed together."""
+    or works (``refuse_or_work``), and in each input of a GP without a support; the
+    failures are listed together."""
     valid = entries(kind, *trained(kind), "")[entry][1]
+    names = NO_SUPPORT[entry].split() if kind == "gp-no-support" else valid
     failures = []
-    for name, label in [(n, label) for n in valid for label in junk(n, valid[n])]:
+    for name, label in [(n, label) for n in names for label in junk(n, valid[n])]:
         try:
             refuse_or_work(kind, entry, name, label)
         except (Exception, pytest.fail.Exception) as failure:

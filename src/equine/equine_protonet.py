@@ -866,10 +866,11 @@ class Protonet(torch.nn.Module):
         ValueError
             If the model's support holds fewer than 2 classes; ``X`` is not a tensor,
             is complex while the embedding model's parameters are real, or makes the
-            embedding model raise while its examples are shaped unlike the support
-            examples or of another dtype; the embedding model does not embed ``X`` to
-            one row per example; or the embeddings of ``X`` or their distances to the
-            prototypes hold a NaN or infinite value.
+            embedding model raise (not ``torch.OutOfMemoryError``) while its
+            examples are shaped unlike the support examples or of another dtype; the
+            embedding model does not embed ``X`` to one row per example; or the
+            embeddings of ``X`` or their distances to the prototypes hold a NaN or
+            infinite value.
         """
         classes, distances, _ = self._forward_with_embeddings(X, _name)
         return classes, distances
@@ -893,10 +894,11 @@ class Protonet(torch.nn.Module):
         ValueError
             If the model's support holds fewer than 2 classes; ``X`` is not a tensor,
             is complex while the embedding model's parameters are real, or makes the
-            embedding model raise while its examples are shaped unlike the support
-            examples or of another dtype; the embedding model does not embed ``X`` to
-            one row per example; or the embeddings of ``X`` or their distances to the
-            prototypes hold a NaN or infinite value.
+            embedding model raise (not ``torch.OutOfMemoryError``) while its
+            examples are shaped unlike the support examples or of another dtype; the
+            embedding model does not embed ``X`` to one row per example; or the
+            embeddings of ``X`` or their distances to the prototypes hold a NaN or
+            infinite value.
         """
         if len(self.support) == 0 or len(self.support_embeddings) == 0:
             raise ValueError(

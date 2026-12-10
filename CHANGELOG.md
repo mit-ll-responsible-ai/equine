@@ -169,8 +169,13 @@
 - **Model files are safetensors files** (#168, #287). `save()` writes the
   tensors as a safetensors file, and the settings, the embedding recipe and the
   train summary as JSON in its header (`equine_format_version` 4; EQUINE 0.1.8
-  wrote none). Values JSON does not hold (tuples, dict keys that are not
-  strings, NaN and infinities, `OrderedDict` and its module versions,
+  wrote none). An `EquineGP` file also stores `input_example`: zero rows of
+  the shape of the examples the model trained on, in the dtype the model
+  casts its input to, if a model file stores that dtype. Loading refuses an
+  `input_example` that is not a tensor of zero rows (shape `(0, ...)`) of a
+  dtype a model file stores, or one that is complex while the model's
+  parameters are real. Values JSON does not hold (tuples, dict keys that are
+  not strings, NaN and infinities, `OrderedDict` and its module versions,
   `torch.Size`) are tagged, so they load back as they were saved. Loading reads
   no pickle and runs no code from the file. Files written by earlier releases
   are refused with `equine.LegacyFormatError`, a `ValueError`. Rewrite each one
@@ -532,9 +537,12 @@
   - a 1-D `y_hat`;
   - an `x` of `mahalanobis_distance_nosq` that does not match `cov`;
   - a file descriptor as a path;
-  - an input the embedding model cannot read whose examples are shaped unlike
-    the support's or of another dtype, when the model has a support (a bool `X`
-    raised `RuntimeError: mat1 and mat2 must have the same dtype`);
+  - an input the embedding model cannot read whose examples differ in shape or
+    dtype from those an `EquineGP` trained on (two floating dtypes count as
+    the same), or else from the support's (a bool `X` raised `RuntimeError:
+    mat1 and mat2 must have the same dtype`); a first fit, and an `EquineGP`
+    without a support loaded from a file upgraded from 0.1.x or without
+    `input_example`, still pass on the embedding model's error;
   - an `X`, `support_x`, `calib_x` or `dataset` whose examples an
     `EquineProtonet`'s embedding model maps to more than one row each, or to
     rows with an extra dimension; for examples shaped like the support's, the

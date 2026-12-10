@@ -145,14 +145,19 @@ class Equine(torch.nn.Module, ABC):
 
     Notes
     -----
-    Input a model cannot use, which its methods refuse with ``ValueError``: examples
-    that are not a tensor, are complex while the model's parameters are real, or make
-    the embedding model raise while shaped unlike the support examples or of another
-    dtype. An ``EquineProtonet`` also refuses examples that its embedding model does
-    not embed to one row per example, and ``EquineGP.train_model`` and
-    ``calibrate_model`` refuse a dataset whose examples are single numbers.
-    For a model without a support (an ``EquineGP`` trained without
-    ``vis_support``), the embedding model's error propagates as it is.
+    The methods refuse input a model cannot use with ``ValueError``. They refuse
+    examples that are not a tensor, and complex examples while the model's
+    parameters are real. They refuse examples whose shape or dtype differs from
+    that of the examples an ``EquineGP`` trained on, or else from that of the
+    support examples, when the embedding model raises any error on them but
+    ``torch.OutOfMemoryError``. Against the examples an ``EquineGP`` trained on,
+    any two floating dtypes count as the same. An ``EquineProtonet`` also refuses
+    examples that its embedding model does not embed to one row per example.
+    ``EquineGP.train_model`` and ``calibrate_model`` refuse a dataset whose examples
+    are single numbers. A model that has taken in no data (in its first
+    ``train_model`` or ``update_support``), and an ``EquineGP`` loaded from a file
+    without ``input_example`` and without a support, pass on the embedding model's
+    error as it is.
     """
 
     temperature: torch.Tensor

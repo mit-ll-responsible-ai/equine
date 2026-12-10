@@ -580,6 +580,7 @@ def _embed(
     X: torch.Tensor,
     support: Mapping[Any, torch.Tensor],
     name: str = "X",
+    example: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """
     ``embedding(X)``. ``X`` holds one example when it has fewer dimensions than the
@@ -587,23 +588,31 @@ def _embed(
     ``Exception`` and the examples of ``X`` have another shape or dtype than those of
     ``support``, a ValueError naming ``X`` as ``name`` and the shape and dtype of
     both is raised from it; otherwise, also when ``support`` is empty, the error
-    propagates as it is.
+    propagates as it is. A given ``example`` (zero rows) takes the place of
+    ``support``, and floating dtypes count as one against it.
+    ``torch.OutOfMemoryError`` propagates as it is.
     """
     try:
         return embedding(X)
+    except torch.OutOfMemoryError:
+        raise
     except Exception as err:
-        example = next(iter(support.values()), None)
+        floats = example is not None and example.is_floating_point()
+        floats = floats and X.is_floating_point()
+        if example is None:
+            example = next(iter(support.values()), None)
         if example is None:
             raise
         shape = X.shape[1:] if X.dim() >= example.dim() else X.shape
-        if (shape, X.dtype) == (example.shape[1:], example.dtype):
+        if shape == example.shape[1:] and (floats or X.dtype == example.dtype):
             raise
         raise ValueError(
             f"The embedding model could not read {name}, whose examples have shape "
-            f"{tuple(shape)} and dtype {X.dtype} "
-            f"({_truncate(_describe_error(err), 200)}); the examples this model "
-            f"holds have shape {tuple(example.shape[1:])} and dtype {example.dtype}; "
-            f"pass {name} with examples of that shape and dtype."
+            f"{_truncate(str(tuple(shape)), 80)} and dtype {X.dtype} "
+            f"({_truncate(_describe_error(err), 200)}); this model's examples have "
+            f"shape {_truncate(str(tuple(example.shape[1:])), 80)} and dtype "
+            f"{example.dtype}; pass {name} with examples of that shape and dtype, or "
+            "make the embedding model read these."
         ) from err
 
 

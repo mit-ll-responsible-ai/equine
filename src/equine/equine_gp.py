@@ -260,6 +260,9 @@ class _Laplace(torch.nn.Module):
     covariance: torch.Tensor
     # The tensor _set_covariance last copied into the covariance buffer.
     _unrounded: torch.Tensor | None = None
+    # Zero rows of the shape and dtype of the batches train_model last trained on,
+    # or the input_example of the model file it was loaded from.
+    _input_example: torch.Tensor | None = None
 
     def __init__(
         self,
@@ -469,7 +472,8 @@ class _Laplace(torch.nn.Module):
             The input tensor of shape (batch_size, num_features).
         support : Mapping[Any, torch.Tensor] | None
             The support of the model, whose examples name the expected shape when
-            the feature extractor raises (see ``utils._embed``).
+            the feature extractor raises and ``_input_example`` is None (see
+            ``utils._embed``).
         name : str
             What ``x`` is, named when the feature extractor cannot read it.
 
@@ -513,7 +517,7 @@ class _Laplace(torch.nn.Module):
                 "model.eval() to predict or calibrate, and train with "
                 "EquineGP.train_model."
             )
-        f = _embed(self.feature_extractor, x, support or {}, name)
+        f = _embed(self.feature_extractor, x, support or {}, name, self._input_example)
         f_reduc = self.normalize(self.jl(f))
         if f_reduc.dim() == 1:
             # A single unbatched example: give it a batch dimension of one.
@@ -731,6 +735,24 @@ def _require_trained_laplace(
         f"{owner}laplace_model_save['seen_data'] ({seen}) is not above its num_data "
         f"({num_data}) minus its train_batch_size ({batch_size}); {repair}"
     )
+
+
+def _require_input_example(example: object, model: torch.nn.Module) -> None:
+    """Refuse a model file's ``input_example`` unless it is a tensor of shape
+    ``(0, ...)`` and of a dtype a model file stores, real unless the first parameter
+    of ``model`` is complex."""
+    if not (
+        isinstance(example, torch.Tensor)
+        and example.dim() > 0
+        and example.shape[0] == 0
+        and example.dtype in _model_file._DTYPES
+        and (not example.is_complex() or next(model.parameters()).is_complex())
+    ):
+        raise ValueError(
+            "Model file's input_example is not a tensor of shape (0, ...) and of a "
+            "dtype a model file stores, real unless the model's parameters are "
+            "complex; " + _FILE_REPAIR
+        )
 
 
 # -------------------------------------------------------------------------------
@@ -1071,6 +1093,9 @@ class EquineGP(Equine):
                     xs = self._input_to_model(xs)
                     labels = labels.to(self.device)
                     yhats = self.model(xs, self.support, "dataset")
+                    if epoch == num_batches == 0:
+                        shape = (0, *xs.shape[1:])
+                        self.model._input_example = torch.empty(shape, dtype=xs.dtype)
                     loss = loss_fn(yhats, labels.to(torch.long))
                     loss.backward()
                     opt.step()
@@ -1269,7 +1294,8 @@ class EquineGP(Equine):
         """``compute_embeddings(x)``, an error of the feature extractor naming ``x``
         as ``name`` (see ``utils._embed``)."""
         x = self._input_to_model(x)
-        f = _embed(self.model.feature_extractor, x, self.support, name)
+        example = self.model._input_example
+        f = _embed(self.model.feature_extractor, x, self.support, name, example)
         return self.model.rff(self.model.normalize(self.model.jl(f)))
 
     def compute_prototypes(self) -> torch.Tensor:
@@ -1667,6 +1693,9 @@ class EquineGP(Equine):
             "train_batch_size": self.model.train_batch_size,
             "train_summary": _plain_train_summary(self.train_summary),
         }
+        example = self.model._input_example
+        if example is not None and example.dtype in _model_file._DTYPES:
+            save_data["input_example"] = self._input_to_model(example)
         return save_data
 
     @classmethod
@@ -1725,7 +1754,9 @@ class EquineGP(Equine):
             ``seen_data`` is not above
             ``num_data`` minus ``train_batch_size``. If ``cls`` is a subclass whose
             ``__init__`` does not take a setting of the file that
-            ``EquineGP.__init__`` takes.
+            ``EquineGP.__init__`` takes. If the file's ``input_example`` is not a
+            tensor of shape ``(0, ...)`` and of a dtype a model file stores, real
+            unless the model's parameters are complex.
         """
         model_save = _load_checkpoint_for_device(path, device)
         return cls._from_checkpoint(model_save, device, embedding_model=embedding_model)
@@ -1828,6 +1859,9 @@ class EquineGP(Equine):
 
         eq_model.model.set_training_params(num_data, batch_size)
         eq_model.eval()
+        if "input_example" in model_save:
+            _require_input_example(model_save["input_example"], eq_model.model)
+            eq_model.model._input_example = model_save["input_example"]
 
         # load_checkpoint returns CPU tensors; the support goes to the model's device.
         try:

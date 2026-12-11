@@ -370,7 +370,7 @@ def test_upgrade_refuses_a_gp_whose_precision_cannot_be_inverted(
     path = tmp_path / "legacy.eq"
     _write_legacy_gp_file(model, str(path))
     before = path.read_bytes()
-    refusal = "positive-definite covariance .* left unchanged. Train the model again"
+    refusal = "positive-definite covariance .* it was left unchanged. To convert it"
     if via == "api":
         with pytest.raises(ValueError, match=refusal):
             _upgrade(str(path))
@@ -744,8 +744,8 @@ def test_upgrade_refuses_names_the_loader_would_refuse(tmp_path) -> None:
 
     with pytest.raises(
         ValueError,
-        match=r"rewritten file does not load: Model file's label_names must be None "
-        r"or a list of strings; got 'ab'\. '",
+        match=r"holds a value the upgrade does not convert \(Model file's label_names "
+        r"must be None or a list of strings; got 'ab'\.\); it was left unchanged",
     ):
         _upgrade(path)
     assert Path(path).read_bytes() == before
@@ -1323,6 +1323,336 @@ def test_the_repair_a_refused_upgrade_names_lets_the_file_convert(
     _assert_same_predictions(model, eq.load_equine_model(path), X)
 
 
+def _nested(levels: int):
+    """1 inside ``levels`` nested lists."""
+    value = 1
+    for _ in range(levels):
+        value = [value]
+    return value
+
+
+def _list_holding_itself():
+    loop = []
+    loop.append(loop)
+    return loop
+
+
+_PROTONET = (_trained_protonet, _write_legacy_protonet_file)
+_GP = (_trained_gp, _write_legacy_gp_file)
+# Most levels of _nested that a model file holds as a value in its train_summary.
+_DEEPEST = equine._model_file._MAX_DEPTH - 2
+
+# The route a refusal of a value of a 0.1.x file names.
+_ROUTE = (
+    "it was left unchanged. To convert it, read it with `torch.load(path, "
+    "map_location='cpu', weights_only=False)`, which runs code from the file, so only "
+    "if you trust it, change that value, write it back with torch.save, and upgrade "
+    "it again."
+)
+_ARCHITECTURE = (
+    "pass the registered architecture the file's embedding was built from "
+    "(embedding_model=, or --recipe on the command line)"
+)
+
+
+@pytest.mark.parametrize(
+    "train, write_legacy, keys, change, reason",
+    [
+        pytest.param(
+            *_PROTONET,
+            ["train_summary"],
+            lambda c: c["train_summary"].pop("modelType"),
+            "Model file has a malformed train_summary",
+            id="train-summary-without-model-type",
+        ),
+        pytest.param(
+            *_PROTONET,
+            ["outlier_kde"],
+            lambda c: c["outlier_kde"].update({9: c["outlier_kde"][0]}),
+            "Model file's outlier_kde has labels [0, 1, 2, 9]",
+            id="kde-label-not-in-support",
+        ),
+        pytest.param(
+            *_PROTONET,
+            ["outlier_kde"],
+            lambda c: c["outlier_kde"].pop(0),
+            "Model file's outlier_kde has labels [1, 2]",
+            id="support-label-without-kde",
+        ),
+        pytest.param(
+            *_GP,
+            ["num_data"],
+            lambda c: c.update(num_data=4 * c["num_data"]),
+            "Model file's laplace_model_save['seen_data']",
+            id="num-data-above-seen-data",
+        ),
+        pytest.param(
+            *_GP,
+            ["laplace_model_save"],
+            lambda c: c["laplace_model_save"]["beta.weight"].fill_(float("nan")),
+            "Model file's laplace_model_save['beta.weight'] holds NaN",
+            id="nan-laplace-weight",
+        ),
+        pytest.param(
+            *_PROTONET,
+            ["support", "outlier_kde"],
+            lambda c: [
+                c[k].pop(label) for k in ("support", "outlier_kde") for label in (1, 2)
+            ],
+            "Model file's support holds one class",
+            id="one-class",
+        ),
+        pytest.param(
+            *_PROTONET,
+            ["support"],
+            lambda c: c["support"].update({0: c["support"][0][:1]}),
+            "Model file's support holds 1 example(s) of class 0",
+            id="one-row",
+        ),
+        pytest.param(
+            *_PROTONET,
+            ["support"],
+            lambda c: c["support"].update({0: torch.zeros(4, 7)}),
+            "Model file's support is malformed",
+            id="support-the-archive-cannot-read",
+        ),
+        pytest.param(
+            *_PROTONET,
+            ["settings"],
+            lambda c: c["settings"].update(extra=1),
+            "Model file's settings contain 1 key(s)",
+            id="unknown-setting",
+        ),
+        pytest.param(
+            *_GP,
+            ["train_summary"],
+            lambda c: c["train_summary"].update(extra=_nested(_DEEPEST + 1)),
+            "train_summary nests values more than",
+            id="train-summary-nested-too-deep",
+        ),
+        pytest.param(
+            *_GP,
+            ["train_summary"],
+            lambda c: c["train_summary"].update(extra=_list_holding_itself()),
+            "train_summary nests values more than",
+            id="train-summary-holding-itself",
+        ),
+        pytest.param(
+            *_PROTONET,
+            ["embed_jit_save"],
+            lambda c: c.update(embed_jit_save=42),
+            "embed_jit_save is not the io.BytesIO of a TorchScript archive",
+            id="archive-not-a-bytesio",
+        ),
+        pytest.param(
+            *_GP,
+            ["laplace_model_save"],
+            lambda c: c["laplace_model_save"]["precision"].fill_(float("nan")),
+            "laplace_model_save['precision'] does not invert",
+            id="precision",
+        ),
+    ],
+)
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+def test_a_refused_0_1_x_file_converts_once_the_named_value_is_changed(
+    tmp_path, monkeypatch, train, write_legacy, keys, change, reason
+) -> None:
+    """A 0.1.x file holding a value that the upgrade or the loader refuses is refused,
+    naming that value and the route someone holding only the file can follow. The
+    file's storages are tagged for a device this machine lacks; the route, followed as
+    written with the right values for ``keys``, converts the file."""
+    model, X = train()
+    path = str(tmp_path / "m.eq")
+    write_legacy(model, path)
+    original = torch.load(path, map_location="cpu", weights_only=False)
+    changed = torch.load(path, map_location="cpu", weights_only=False)
+    change(changed)
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.serialization, "location_tag", lambda storage: "meta")
+        torch.save(changed, path)
+    before = Path(path).read_bytes()
+
+    with pytest.raises(ValueError) as err:
+        _upgrade(path)
+
+    start = f"'{path}' holds a value the upgrade does not convert ("
+    end = "); " + _ROUTE
+    message = str(err.value)
+    assert message.startswith(start + reason) and message.endswith(end), message
+    loader_repair = r"save\(\)|Save |[Tt]rain |load the file"
+    assert not re.search(loader_repair, message[len(start) : -len(end)]), message
+    assert Path(path).read_bytes() == before
+    repaired = torch.load(path, map_location="cpu", weights_only=False)
+    repaired.update({key: original[key] for key in keys})
+    torch.save(repaired, path)
+    assert _upgrade(path) == path
+    _assert_same_predictions(model, eq.load_equine_model(path), X)
+
+
+@pytest.mark.parametrize(
+    "case, repair",
+    [
+        (
+            "archive-does-not-load",
+            "Save the model again with the EQUINE 0.1.x code that built it, and "
+            "upgrade that file.",
+        ),
+        ("loader-type-error", _ROUTE),
+        ("other-weights", _ARCHITECTURE + "."),
+        (
+            "unreadable-check-inputs",
+            _ARCHITECTURE + ", and check inputs that embedding reads.",
+        ),
+        ("other-output-shape", _ARCHITECTURE + "."),
+        ("other-outputs", _ARCHITECTURE + "."),
+    ],
+)
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+def test_upgrade_refusals_name_a_repair_the_file_allows(
+    tmp_path, monkeypatch, case, repair
+) -> None:
+    """Each refusal of the upgrade names a repair someone holding only the 0.1.x file
+    can follow, and leaves the file unchanged. The archive and architecture repairs
+    are followed here; the route of the file's values is followed in
+    test_a_refused_0_1_x_file_converts_once_the_named_value_is_changed, and the
+    loader's TypeError is simulated, with no value of the file to change."""
+    model, X, path = _gp_file_without_support(tmp_path)
+    rows = X[:16]
+
+    @eq.embedding_architecture("equine.tests.another_forward")
+    class AnotherForward(BasicEmbeddingModel):
+        def forward(self, x):
+            out = super().forward(x)
+            return out[:, :2] if case == "other-output-shape" else torch.tanh(out)
+
+    def type_error(*args, **kwargs):
+        raise TypeError("a loader defect")
+
+    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    if case == "archive-does-not-load":
+        checkpoint["embed_jit_save"] = io.BytesIO(b"not an archive")
+    torch.save(checkpoint, path)
+    before = Path(path).read_bytes()
+    embedding = {
+        "other-weights": BasicEmbeddingModel(6, 4),
+        "other-output-shape": AnotherForward(6, 3),
+        "other-outputs": AnotherForward(6, 3),
+    }.get(case, BasicEmbeddingModel(6, 3))
+    inputs = rows[:, :5] if case == "unreadable-check-inputs" else rows
+
+    with monkeypatch.context() as patch:
+        if case == "loader-type-error":
+            patch.setattr(eq.EquineGP, "load", type_error)
+        with pytest.raises(ValueError) as err:
+            upgrade_model_file(path, embedding, check_inputs=inputs)
+
+    assert str(err.value).endswith(repair), str(err.value)
+    assert Path(path).read_bytes() == before
+    if repair == _ROUTE:
+        return
+    if case == "archive-does-not-load":
+        _write_legacy_gp_file(model, path)
+    assert _upgrade(path, check_inputs=rows) == path
+    _assert_same_predictions(model, eq.load_equine_model(path), X)
+
+
+def test_upgrade_converts_a_shared_value_once_and_refuses_one_nested_too_deep() -> None:
+    """A list reached along two paths of a train_summary is converted once. A list
+    nested as deep as a model file refuses is refused by name, at any depth; one level
+    less converts."""
+    from equine.upgrade import _current_layout
+
+    shared = [np.float64(1.5)]
+    layout = _current_layout({"train_summary": {"a": shared, "b": shared}})
+    summary = layout["train_summary"]
+    assert summary == {"a": [1.5], "b": [1.5]} and summary["a"] is summary["b"]
+    deepest = {"train_summary": {"x": _nested(_DEEPEST)}}
+    equine._model_file.encode(_current_layout(deepest))
+    for levels in (_DEEPEST + 1, 5000):
+        checkpoint = {"train_summary": {"x": _nested(levels)}}
+        with pytest.raises(ValueError, match="nests values more than"):
+            equine._model_file.encode(checkpoint)
+        with pytest.raises(ValueError, match="^train_summary nests values more than"):
+            _current_layout(checkpoint)
+
+
+def test_upgrade_refuses_a_shared_value_reached_again_too_deep() -> None:
+    """A list reached first near the top of a train_summary, then again so deep that
+    its contents are nested as deep as a model file refuses, is refused by name."""
+    shared = _nested(_DEEPEST - 4)
+    deep = shared
+    for _ in range(5):
+        deep = [deep]
+    checkpoint = {"train_summary": {"a": shared, "b": deep}}
+    with pytest.raises(ValueError, match="^train_summary nests values more than"):
+        equine.upgrade._current_layout(checkpoint)
+
+
+@pytest.mark.parametrize("value", [True, False])
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+def test_upgrade_refuses_a_file_holding_contains_executable_before_converting_it(
+    tmp_path, monkeypatch, value
+) -> None:
+    """A file without a format version that holds contains_executable, which no file
+    from EQUINE 0.1.x holds, is refused before it is converted. The refusal's repair,
+    saving the model again, gives a file that loads."""
+    model, X = _trained_protonet()
+    path = str(tmp_path / "m.eq")
+    _write_legacy_protonet_file(model, path)
+    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    checkpoint["contains_executable"] = value
+    torch.save(checkpoint, path)
+    before = Path(path).read_bytes()
+
+    def converted(*args):
+        raise AssertionError("the file was converted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(equine._model_file, "to_bytes", converted)
+        with pytest.raises(ValueError) as err:
+            _upgrade(path)
+    assert str(err.value) == (
+        f"'{path}' holds contains_executable, which no file from EQUINE 0.1.x holds, "
+        "so this file was not saved by an EQUINE version the upgrade converts. Save "
+        "the model again with this EQUINE, or retrain it."
+    )
+    assert Path(path).read_bytes() == before
+    model.save(path)
+    assert _upgrade(path) is None
+    _assert_same_predictions(model, eq.load_equine_model(path), X)
+
+
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+def test_upgrade_of_a_torchscript_embedding_with_complex_weights(tmp_path) -> None:
+    """Complex weights and a complex128 buffer of a 0.1.x file's TorchScript embedding
+    are converted bit for bit, and the model predicts the same."""
+
+    @eq.embedding_architecture("equine.tests.complex_weights")
+    class ComplexWeights(torch.nn.Module):
+        def __init__(self, tensor_dim: int, num_classes: int) -> None:
+            super().__init__()
+            self.lin = torch.nn.Linear(tensor_dim, num_classes, dtype=torch.complex64)
+            angles = torch.arange(float(num_classes**2)).reshape(num_classes, -1)
+            phase = torch.polar(torch.ones_like(angles), angles)
+            self.register_buffer("phase", phase.to(torch.complex128))
+
+        def forward(self, x):
+            hidden = self.lin(x.to(torch.complex64))
+            return (hidden @ self.phase.to(torch.complex64)).abs()
+
+    model, X = _trained_gp(ComplexWeights(6, 3))
+    path = str(tmp_path / "m.eq")
+    _write_legacy_gp_file(model, path)
+
+    assert upgrade_model_file(path, ComplexWeights(6, 3)) == path
+
+    reloaded = eq.load_equine_model(path)
+    for name, tensor in model.embedding_model.state_dict().items():
+        stored = reloaded.embedding_model.state_dict()[name]
+        assert stored.dtype == tensor.dtype and torch.equal(stored, tensor), name
+    _assert_same_predictions(model, reloaded, X)
+
+
 @pytest.mark.filterwarnings("ignore::FutureWarning")
 def test_upgrade_follows_a_symlink_and_keeps_the_mode(tmp_path) -> None:
     model, X = _trained_protonet()
@@ -1545,10 +1875,12 @@ def test_upgrade_command_line(tmp_path, capsys) -> None:
     )
     garbage.write_bytes(b"\x80\x02cnonexistent_module_for_this_test\nthing\nq\x00.")
     assert main([str(garbage), "--recipe", _RECIPE]) == 1
+    err = capsys.readouterr().err
     assert (
         f"error: '{garbage}' could not be read as a PyTorch file (ModuleNotFoundError"
-        in capsys.readouterr().err
+        in err
     )
+    assert err.endswith("). Upgrade a file that EQUINE saved.\n")
 
     assert main([str(tmp_path)]) == 1  # a directory
     assert "error:" in capsys.readouterr().err
@@ -2309,6 +2641,37 @@ def test_upgrade_command_line_recipe_and_import(tmp_path, capsys, monkeypatch) -
     _assert_same_predictions(model, eq.load_equine_model(path), X)
 
 
+def test_upgrade_command_line_shows_warnings_but_torchs_torchscript_notice(
+    tmp_path, monkeypatch
+) -> None:
+    """The warnings raised during an upgrade from the command line, here by a module
+    given with --import and by loading the archive, are shown; torch's notice that
+    torch.jit.load is deprecated is not."""
+    model, X = _trained_protonet()
+    path = str(tmp_path / "legacy.eq")
+    _write_legacy_protonet_file(model, path)
+    (tmp_path / "warning_arch.py").write_text(
+        "import warnings\nwarnings.warn('warning_arch: a slow path', UserWarning)\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    jit_load = torch.jit.load
+
+    def load(*args, **kwargs):
+        warnings.warn("an archive notice", FutureWarning)
+        return jit_load(*args, **kwargs)
+
+    monkeypatch.setattr(torch.jit, "load", load)
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter("always")
+        assert main([path, "--recipe", _RECIPE, "--import", "warning_arch"]) == 0
+
+    messages = [str(w.message) for w in shown]
+    expected = ["warning_arch: a slow path", "an archive notice"]
+    assert [m for m in messages if m in expected] == expected, messages
+    assert not [m for m in messages if m.startswith("`torch.jit.load` is ")]
+    _assert_same_predictions(model, eq.load_equine_model(path), X)
+
+
 def _legacy_file_with_payload(tmp_path):
     """A legacy file whose unpickling creates a directory: its path and the
     directory's."""
@@ -2474,24 +2837,22 @@ def test_upgrade_names_shape_and_layer_mismatches(tmp_path, capsys) -> None:
 
 
 @pytest.mark.filterwarnings("ignore::FutureWarning")
-def test_upgrade_reports_a_comparison_that_cannot_run(tmp_path) -> None:
+def test_upgrade_raises_an_os_error_reading_its_file_back_as_itself(
+    tmp_path, monkeypatch
+) -> None:
+    """An OSError while the rewritten file is read back is raised as it is, and the
+    file is left unchanged, with no other file next to it."""
     _, X, path = _gp_file_without_support(tmp_path)
     before = Path(path).read_bytes()
-    with pytest.raises(ValueError, match="could not compare"):
-        _upgrade(path, check_inputs=X[:16, :5])  # wrong width for the embedding
+
+    def unreadable(*args, **kwargs):
+        raise OSError("the disk failed")
+
+    monkeypatch.setattr(eq.EquineGP, "load", unreadable)
+    with pytest.raises(OSError, match="^the disk failed$"):
+        upgrade_model_file(path, BasicEmbeddingModel(6, 3), check_inputs=X[:16])
     assert Path(path).read_bytes() == before
-
-
-@pytest.mark.filterwarnings("ignore::FutureWarning")
-def test_upgrade_reports_an_output_of_another_shape(tmp_path) -> None:
-    @eq.embedding_architecture("equine.tests.narrow")
-    class Narrow(BasicEmbeddingModel):
-        def forward(self, x):
-            return super().forward(x)[:, :2]
-
-    _, X, path = _gp_file_without_support(tmp_path)
-    with pytest.raises(ValueError, match="output shape"):
-        upgrade_model_file(path, Narrow(6, 3), check_inputs=X[:16])
+    assert os.listdir(tmp_path) == ["legacy.eq"]
 
 
 @pytest.mark.parametrize(
@@ -2584,28 +2945,6 @@ def test_upgrade_refuses_a_file_without_an_archive(tmp_path) -> None:
     _assert_same_predictions(model, eq.load_equine_model(path), X)
 
 
-@pytest.mark.parametrize(
-    "archive, message",
-    [
-        (io.BytesIO(b"not a TorchScript archive"), "archive could not be loaded"),
-        (42, "is not a TorchScript archive"),
-    ],
-    ids=["unreadable", "not-an-archive"],
-)
-@pytest.mark.filterwarnings("ignore::FutureWarning")
-def test_upgrade_reports_an_archive_it_cannot_load(tmp_path, archive, message) -> None:
-    model, _ = _trained_protonet()
-    path = str(tmp_path / "legacy.eq")
-    _write_legacy_protonet_file(model, path)
-    checkpoint = torch.load(path, weights_only=False)
-    checkpoint["embed_jit_save"] = archive
-    torch.save(checkpoint, path)
-    before = Path(path).read_bytes()
-    with pytest.raises(ValueError, match=message):
-        _upgrade(path)
-    assert Path(path).read_bytes() == before
-
-
 class _DropoutEmbedding(torch.nn.Module):
     """A legacy embedding whose output depends on the mode (scriptable)."""
 
@@ -2673,8 +3012,8 @@ def test_upgrade_refuses_support_rows_without_a_row_dimension(tmp_path) -> None:
 
 @pytest.mark.filterwarnings("ignore::FutureWarning")
 def test_upgrade_reports_an_architecture_the_model_cannot_use(tmp_path) -> None:
-    """An embedding whose output the model cannot use fails the reload as a
-    ValueError, not as a traceback."""
+    """An embedding whose output the model cannot use fails the reload; the refusal
+    names the supplied architecture, not a value of the file."""
 
     @eq.embedding_architecture("equine.tests.integer_output")
     class IntegerOutput(BasicEmbeddingModel):
@@ -2687,11 +3026,9 @@ def test_upgrade_reports_an_architecture_the_model_cannot_use(tmp_path) -> None:
     before = Path(path).read_bytes()
     with pytest.raises(
         ValueError,
-        match=r"rewritten file does not load: .*could not be rebuilt from the model "
-        r"file's support \([A-Za-z]+Error: .*\)\. '",
-    ) as err:
+        match=r"^The supplied architecture does not reproduce the file's embedding",
+    ):
         upgrade_model_file(path, IntegerOutput(6, 3))
-    assert "tampered" not in str(err.value)
     assert Path(path).read_bytes() == before
 
 
@@ -2755,12 +3092,6 @@ def test_upgrade_of_a_file_saved_from_a_subclass(tmp_path, train, write_legacy) 
         (ValueError("Bad file. Rewrite it once with `python -m ...`"), "Bad file."),
         (
             ValueError(
-                "Bad support (x); the file is inconsistent or was tampered with."
-            ),
-            "Bad support (x).",
-        ),
-        (
-            ValueError(
                 "Model file's header is malformed (x); the file was not written by "
                 "save() or was changed after. Save the model again, or upgrade the "
                 "original file again with `python -m equine.upgrade`."
@@ -2773,7 +3104,6 @@ def test_upgrade_of_a_file_saved_from_a_subclass(tmp_path, train, write_legacy) 
         "other-type",
         "temp-path",
         "upgrade-hint",
-        "tampering",
         "malformed",
     ],
 )
@@ -2997,6 +3327,6 @@ def test_upgrade_names_what_a_file_without_a_train_summary_lacks(tmp_path) -> No
     with pytest.raises(
         ValueError,
         match="is not an EQUINE model file: every EQUINE model file is a dictionary "
-        "with a train_summary",
+        r"with a train_summary\. Upgrade a file that EQUINE saved\.$",
     ):
         _upgrade(path)

@@ -208,8 +208,9 @@
   temperature is not a finite number above 0 (0.1.x calibration could drive it
   below zero, which reverses the class ranking), naming how to set it in the
   file, and one whose precision matrix does not invert to a positive-definite
-  covariance. A file written by a development build before format 4 is not
-  converted; save the model again, or retrain it.
+  covariance. A refused file is left unchanged, and the refusal names a repair.
+  A file written by a development build before format 4 is not converted; save
+  the model again, or retrain it.
 - `load_equine_model` accepts `embedding_model` (keyword-only), like
   `EquineProtonet.load` and `EquineGP.load`.
 - Requires `torch >= 2.14.1`, which has MPS kernels for the Cholesky

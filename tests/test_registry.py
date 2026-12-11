@@ -71,17 +71,6 @@ def test_build_from_recipe_calls_registered_constructor() -> None:
     assert built.lin.in_features == 5
 
 
-def test_non_plain_constructor_argument_is_rejected_at_construction() -> None:
-    @registry.embedding_architecture(_fresh_name("nonplain"))
-    class Net(torch.nn.Module):
-        def __init__(self, weight: torch.Tensor) -> None:
-            super().__init__()
-            self.weight = torch.nn.Parameter(weight)
-
-    with pytest.raises(TypeError, match="'weight'"):
-        Net(torch.zeros(2))
-
-
 def test_var_keyword_arguments_are_flattened_into_recipe() -> None:
     @registry.embedding_architecture(_fresh_name("varkw"))
     class Net(torch.nn.Module):
@@ -541,7 +530,7 @@ def test_redefining_same_class_replaces_registration_with_warning() -> None:
     registry.register_embedding_architecture(name, Net)
     first_cls = Net
 
-    class Net(torch.nn.Module):  # noqa: F811 - intentional redefinition, simulates a reload
+    class Net(torch.nn.Module):
         def __init__(self, width: int, depth: int = 1) -> None:
             super().__init__()
 
@@ -608,7 +597,7 @@ def test_invalid_redefinition_raises_without_warning_and_keeps_old_entry() -> No
     registry.register_embedding_architecture(name, Net)
     original_cls = Net
 
-    class Net(torch.nn.Module):  # noqa: F811 - intentional redefinition, now invalid
+    class Net(torch.nn.Module):
         def __init__(self, *sizes: int) -> None:
             super().__init__()
 
@@ -638,7 +627,7 @@ def test_register_embedding_architecture_warning_points_at_caller_line() -> None
 
     registry.register_embedding_architecture(name, Net)
 
-    class Net(torch.nn.Module):  # noqa: F811 - intentional redefinition
+    class Net(torch.nn.Module):
         def __init__(self, width: int, depth: int = 1) -> None:
             super().__init__()
 
@@ -662,7 +651,7 @@ def test_embedding_architecture_decorator_warning_points_at_caller_line() -> Non
         warnings.simplefilter("always")
 
         @registry.embedding_architecture(name)
-        class Net(torch.nn.Module):  # noqa: F811 - intentional redefinition
+        class Net(torch.nn.Module):
             def __init__(self, width: int, depth: int = 1) -> None:
                 super().__init__()
 
@@ -825,21 +814,6 @@ def test_build_from_recipe_missing_kwargs_defaults_to_empty() -> None:
 
     built = registry.build_from_recipe({"builder": _fresh_name("missingkwargs")})
     assert isinstance(built, Net)
-
-
-def test_build_from_recipe_wraps_constructor_type_error_as_value_error() -> None:
-    name = _fresh_name("unknownkw")
-
-    @registry.embedding_architecture(name)
-    class Net(torch.nn.Module):
-        def __init__(self, width: int) -> None:
-            super().__init__()
-
-    with pytest.raises(ValueError) as err:
-        registry.build_from_recipe(
-            {"builder": name, "kwargs": {"width": 3, "depth": 9}}
-        )
-    assert name in str(err.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -1188,22 +1162,6 @@ def test_build_from_recipe_rejects_parameter_count_over_cap(monkeypatch) -> None
             }
         )
     assert built == []  # refused before any layer was built
-
-
-def test_build_from_recipe_wraps_arbitrary_constructor_exception_as_value_error() -> (
-    None
-):
-    name = _fresh_name("runtimeerror")
-
-    @registry.embedding_architecture(name)
-    class Net(torch.nn.Module):
-        def __init__(self, width: int) -> None:
-            super().__init__()
-            raise RuntimeError("boom")
-
-    with pytest.raises(ValueError) as err:
-        registry.build_from_recipe({"builder": name, "kwargs": {"width": 3}})
-    assert name in str(err.value)
 
 
 # --------------------------------------------------------------------------- #

@@ -46,7 +46,7 @@ tests = [
     "pytest >= 7.3.2",
     "pytest-cov >= 4.0.0",
     "pytest-xdist >= 3.0.2",
-    "hypothesis >= 6.105.0, < 6.166.0",
+    "hypothesis >= 6.105.0",
 ]
 
 dev = [

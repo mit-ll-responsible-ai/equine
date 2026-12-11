@@ -47,10 +47,9 @@ def _heads(trained, x, y, option):
     return heads
 
 
-@pytest.mark.parametrize(
-    "pred,ood", [(CovType.UNIT, CovType.UNIT), (CovType.DIAGONAL, CovType.UNIT)]
-)
-def test_covariance_types_run_and_round_trip(tmp_path, pred, ood) -> None:
+@pytest.mark.parametrize("pred", [CovType.UNIT, CovType.DIAGONAL, CovType.FULL])
+def test_covariance_types_run_and_round_trip(tmp_path, pred) -> None:
+    ood = CovType.UNIT
     model, x, _ = quick_protonet(
         pred_cov_type=pred, ood_cov_type=ood, use_temperature=True
     )
@@ -62,8 +61,8 @@ def test_covariance_types_run_and_round_trip(tmp_path, pred, ood) -> None:
     model.save(path)
     loaded = eq.load_equine_model(path)
     assert loaded.pred_cov_type == pred and loaded.ood_cov_type == ood
-    assert torch.allclose(loaded.predict(x[:10]).classes, out.classes, atol=1e-6)
-    assert torch.allclose(loaded.predict(x[:10]).ood_scores, out.ood_scores, atol=1e-6)
+    assert torch.equal(loaded.predict(x[:10]).classes, out.classes)
+    assert torch.equal(loaded.predict(x[:10]).ood_scores, out.ood_scores)
 
 
 def test_a_default_model_saves_neither_covariance_type(tmp_path) -> None:
@@ -198,8 +197,8 @@ def test_load_refuses_a_cov_reg_type_and_says_how_to_repair(
     loaded = eq.load_equine_model(str(path))
     assert loaded.model.cov_reg_type == "shared"
     out, reloaded = model.predict(x), loaded.predict(x)
-    assert torch.allclose(reloaded.classes, out.classes, atol=1e-6)
-    assert torch.allclose(reloaded.ood_scores, out.ood_scores, atol=1e-6)
+    assert torch.equal(reloaded.classes, out.classes)
+    assert torch.equal(reloaded.ood_scores, out.ood_scores)
 
 
 def _calibration_rows():
@@ -321,8 +320,8 @@ def test_min_kde_samples_round_trips(tmp_path) -> None:
     model.save(path)
     loaded = eq.load_equine_model(path)
     assert loaded.min_kde_samples == 1000
-    assert torch.allclose(
-        loaded.predict(x[:10]).ood_scores, model.predict(x[:10]).ood_scores, atol=1e-6
+    assert torch.equal(
+        loaded.predict(x[:10]).ood_scores, model.predict(x[:10]).ood_scores
     )
 
 
@@ -376,9 +375,7 @@ def test_unit_covariance_accepts_single_example_classes(tmp_path) -> None:
     path = str(tmp_path / "single.eq")
     model.save(path)
     loaded = eq.load_equine_model(path)
-    assert torch.allclose(
-        loaded.predict(x[:10]).classes, model.predict(x[:10]).classes, atol=1e-6
-    )
+    assert torch.equal(loaded.predict(x[:10]).classes, model.predict(x[:10]).classes)
 
 
 @pytest.mark.parametrize(

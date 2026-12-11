@@ -29,6 +29,7 @@ from conftest import (
     archive_buffer,
     archive_tensor,
     assert_on_device,
+    assert_predictions_close,
 )
 from safetensors.torch import save_file
 
@@ -99,8 +100,8 @@ def _trained_gp(embedding=None, vis_support=True):
 
 def _assert_same_predictions(a, b, X):
     out_a, out_b = a.predict(X[1:10]), b.predict(X[1:10])
-    assert torch.allclose(out_a.classes, out_b.classes, atol=1e-6)
-    assert torch.allclose(out_a.ood_scores, out_b.ood_scores, atol=1e-6)
+    assert torch.equal(out_a.classes, out_b.classes)
+    assert torch.equal(out_a.ood_scores, out_b.ood_scores)
 
 
 _RECIPE = (
@@ -2034,8 +2035,8 @@ def test_upgrade_of_a_gp_file_without_support_with_allow_unchecked(
 
     reloaded = eq.load_equine_model(path)
     assert len(reloaded.support) == 0
-    assert torch.allclose(
-        reloaded.predict(X[1:10]).classes, model.predict(X[1:10]).classes, atol=1e-6
+    assert torch.equal(
+        reloaded.predict(X[1:10]).classes, model.predict(X[1:10]).classes
     )
 
 
@@ -2527,13 +2528,7 @@ def test_upgraded_legacy_file_loads_onto_mps_and_predicts(
         loaded = loader(path, device="mps")
         assert loaded.device == "mps"
         assert_on_device(loaded, "mps")
-        actual = loaded.predict(X[1:10])
-        torch.testing.assert_close(
-            actual.classes.cpu(), expected.classes, atol=1e-4, rtol=0
-        )
-        torch.testing.assert_close(
-            actual.ood_scores.cpu(), expected.ood_scores, atol=1e-4, rtol=0
-        )
+        assert_predictions_close(expected, loaded.predict(X[1:10]))
 
 
 @pytest.mark.filterwarnings("ignore::FutureWarning")

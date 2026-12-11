@@ -439,6 +439,56 @@
   which with the default UNIT `cov_type` meant every training episode. The
   UNIT covariance is used as is, as before.
 
+- `EquineGP.train_model` refuses a `num_epochs` below 1 with `ValueError`.
+  EQUINE 0.1.8 ran no epoch; a model trained before on fewer rows then failed
+  `predict` with `Not seen sufficient data for precision matrix` (under
+  `python -O` it predicted from its old precision matrix).
+- `EquineGP.train_model` refuses `val_metrics` without a `validation_dataset`,
+  which EQUINE 0.1.8 dropped.
+- `EquineGP.train_model` refuses validation labels that are not 1-D class
+  indices, on which EQUINE 0.1.8 computed the metrics (labels such as 0.5). The
+  labels are read once before training, without drawing from the global random
+  number generator.
+- `EquineGP` and `EquineProtonet` refuse an `init_temperature` below 1e-3, NaN,
+  or too large for the default dtype, where EQUINE 0.1.8 built models that
+  predicted NaN or, below 0, reversed the class ranking. Loading still accepts a
+  file's `init_temperature` below 1e-3; `save()` and loading refuse one that is
+  not finite and above 0.
+- `brier_score`, `brier_skill_score`, `expected_calibration_error`,
+  `generate_model_metrics` and `generate_model_summary` refuse labels that are
+  not 1-D class indices of the probabilities' columns, and probabilities that
+  hold NaN or infinity. The Brier scores also refuse probabilities outside
+  [0, 1]; `expected_calibration_error` scores such finite values as logits,
+  passing each row through a softmax, as EQUINE 0.1.8 did. EQUINE 0.1.8
+  returned a value for a `(n, 1)` `y_test` (`brier_score` 6.67 for 30 rows of
+  probabilities 1/3, above the largest Brier score, 2), for a label of 0.5, for
+  infinite or 1e30 probabilities, for NaN ones (the Brier scores only under
+  `python -O`: with contracts on their postcondition failed) and, in
+  `expected_calibration_error`, for a label of -1. The three metrics refuse an
+  empty `y_hat` and `y_test`, which EQUINE 0.1.8 scored NaN under `python -O`;
+  `brier_skill_score` refuses one class (EQUINE 0.1.8: `ZeroDivisionError`).
+- `stratified_train_test_split` refuses a NaN label, whose row EQUINE 0.1.8 left
+  out of both splits under `python -O`.
+- `mahalanobis_distance_nosq` refuses a `cov` holding NaN or infinity and an
+  `x` that gives NaN or infinite distances, which EQUINE 0.1.8 returned, also
+  under `torch.func.vmap`; a `cov` that is not positive definite raises
+  `torch.linalg.LinAlgError` with a message of its own.
+- `mahalanobis_distance_nosq` computes a float16 or bfloat16 `x` and `cov` in
+  float32 and returns float32 distances; EQUINE 0.1.8 raised
+  `NotImplementedError` (`"linalg_svd_cpu" not implemented for 'Half'`).
+- `generate_episode` refuses a class with no more examples than `support_size`
+  whichever classes the draw selects, and before drawing; EQUINE 0.1.8 refused
+  it only when the draw selected it.
+- Under `python -O`, these values that the type hints exclude raise
+  `ValueError`, as beartype refuses them with contracts on: an `embedding_model`
+  that is not a `torch.nn.Module`, an `EquineProtonet` `relative_mahal` or
+  `use_temperature` that is not True or False, a `loss_fn` or `opt_class` that
+  is not callable, an `opt`, `scheduler`, `val_metrics`, `label_order` or
+  `selected_labels` of another type, a `model` or `eq_preds` of another type in
+  the summary and metric helpers, and these, with which EQUINE 0.1.8 ran: a
+  `Subset` in `EquineProtonet.train_model`, a `torch.device` as `device`, an int
+  `init_temperature`, `relative_mahal` or `use_temperature`, `val_metrics` that
+  are not torchmetrics `Metric`s and a non-`str` `date_trained`.
 - `save()` refuses an `EquineProtonet` whose `relative_mahal` or
   `use_temperature` is not True or False (an EQUINE 0.1.8 model built so under
   `python -O` and unpickled), writing nothing.
@@ -470,6 +520,44 @@
   (a type alias), which no EQUINE function used.
 
 ### Fixed
+- Input the models and utilities cannot use raised errors from torch, Python or
+  the embedding model that named no argument; it now raises `ValueError` naming
+  the argument and the repair. In EQUINE 0.1.8:
+  - complex labels or inputs;
+  - a `batch_size` or `calibration_batch_size` of 0, or an empty `dataset`;
+  - a `device` of `"bogus"`;
+  - an `EquineGP` `emb_out_dim` other than the embedding's width;
+  - `calib_x` and `calib_y` of different lengths;
+  - a 1-D `y_hat`;
+  - an `x` of `mahalanobis_distance_nosq` that does not match `cov`;
+  - a file descriptor as a path;
+  - an input the embedding model cannot read whose examples are shaped unlike
+    the support's or of another dtype, when the model has a support (a bool `X`
+    raised `RuntimeError: mat1 and mat2 must have the same dtype`);
+  - an `X`, `support_x`, `calib_x` or `dataset` whose examples an
+    `EquineProtonet`'s embedding model maps to more than one row each, or to
+    rows with an extra dimension; for examples shaped like the support's, the
+    refusal says to make the embedding model output one row per example (when
+    such output starts after the fit, as with a forward hook added then, EQUINE
+    0.1.8's `forward` and `calibrate_temperature` ran without an error, giving
+    other probabilities and another temperature than without the hook);
+  - inputs of one number per example in `EquineGP.train_model` (`IndexError`)
+    and `calibrate_model` (`RuntimeError`), and a 0-d `support_y` in
+    `EquineGP.update_support` (`TypeError`; under `python -O` it was taken);
+  - a `calibration_lr` too large for the temperature's dtype (Adam's first step
+    size, `calibration_lr / (1 - 0.9)`, above the dtype's largest value), such
+    as 1e38 for float32, in `EquineGP.calibrate_model`,
+    `EquineProtonet.calibrate_temperature` and `EquineProtonet.train_model` with
+    `use_temperature` (`RuntimeError: value cannot be converted to type float
+    without overflow`, in `train_model` after training); it is refused before
+    anything changes, by `train_model` also without `use_temperature`, which
+    EQUINE 0.1.8 ran.
+
+  `EquineProtonet(emb_out_dim=-1)` built a model.
+- `EquineGP.calibrate_model` on inputs with NaN or infinite logits made the
+  temperature NaN; it raises `ValueError` after that epoch, naming those
+  inputs or a too large `calibration_lr` as the cause, and keeps the
+  temperature.
 - `EquineGP` can be built under a float16 or bfloat16 default dtype: its random
   projection is drawn and orthonormalized in float32 and cast to the default
   dtype. EQUINE 0.1.8 raised `NotImplementedError` (`"geqrf_cpu" not
@@ -792,10 +880,10 @@
   A `calibrate_model` call that raises now leaves the temperature as it was,
   without gradients enabled. `train_model` reads `dataset[:]` before training
   instead of after it, so a dataset that draws random numbers when indexed
-  trains differently from the same seed. Labels of `validation_dataset` still
-  go to `val_metrics` as given. Calls that could run before and now raise
-  include those merges, NaN labels on some platforms and, under `python -O`,
-  `train_model` on 2-D labels with a `loss_fn` that accepts them (#290).
+  trains differently from the same seed. Calls that could run before and now
+  raise include those merges, NaN labels on some platforms and, under
+  `python -O`, `train_model` on 2-D labels with a `loss_fn` that accepts them
+  (#290).
 - `EquineGP.train_model` and `calibrate_model` accepted labels outside
   `[0, num_classes)`. With the default loss, rows labelled -100 were left out
   of it without an error (the default `ignore_index` of `CrossEntropyLoss`
@@ -847,11 +935,10 @@
   weight. It changes the probabilities and OOD scores that `predict` returns,
   not the predicted classes. The last epoch's validation metrics are computed
   after the pass; those of earlier epochs use the precision matrix of their
-  own training pass. A `num_epochs` of 0 or less runs no pass. If the pass
-  raises, the model counts as untrained: `forward`, `predict`,
-  `calibrate_model` and `save` refuse it until a `train_model` that runs at
-  least one epoch returns. A loaded model keeps the precision matrix stored in
-  its file (#307).
+  own training pass. If the pass raises, the model counts as untrained:
+  `forward`, `predict`, `calibrate_model` and `save` refuse it until
+  `train_model` returns. A loaded model keeps the precision matrix stored in its
+  file (#307).
 - When an error or a `KeyboardInterrupt` stopped `EquineGP.train_model` in an
   epoch (in the embedding model, the loss, or the optimizer or scheduler
   step), the model stayed marked as trained, with every module in training
@@ -863,9 +950,9 @@
   device, the model counts as untrained: its training parameters are cleared,
   its precision matrix is reset and every module is in eval mode, so
   `forward`, `predict`, `calibrate_model` and `save` refuse it with a message
-  that says to call `train_model`, and a `train_model` that runs at least one
-  epoch and returns repairs it. The weights keep the optimizer steps taken
-  before the error. `vis_support=True` takes the support from `dataset[:]`
+  that says to call `train_model`, and a `train_model` that returns repairs
+  it. The weights keep the optimizer steps taken before the error.
+  `vis_support=True` takes the support from `dataset[:]`
   instead of `dataset.tensors`, so a dataset without `tensors` (a `Subset`, for
   example) trains with it instead of raising `AttributeError` after the last
   epoch. A `dataset` whose `dataset[:]` raises or does not return the labels as
@@ -884,18 +971,18 @@
   now computed in float32 or wider, clamped to [0, 1] and returned in the
   probabilities' dtype, and the jitter is float32, or the precision's dtype if
   wider, so `predict` gives the same results under every default (#296).
-- Under `python -O`, an `EquineProtonet` whose `cov_type` is not a `CovType`
-  member, such as the string `"full"`, raised `ValueError` without a message
-  from `train_model`. The message now names the `CovType` members and the
-  value received, and that `CovType(value)` converts `'unit'`, `'diag'` or
-  `'full'`.
+- Under `python -O`, `EquineProtonet` accepted a `cov_type`, `pred_cov_type` or
+  `ood_cov_type` that is not a `CovType` member, such as the string `"full"`,
+  and `train_model` then raised `ValueError` without a message. The
+  constructor, the `cov_type` setter and the inner `Protonet`'s
+  `compute_covariance_by_type` and `regularize_covariance` now raise
+  `ValueError` naming the argument, the `CovType` members and the value
+  received, and that `CovType(value)` converts `'unit'`, `'diag'` or `'full'`.
 - Under `python -O`, the exported utilities accepted input that only their
   icontract preconditions refused, and returned a wrong result or failed with
   an error that did not name the input. They now raise `ValueError` naming
-  the argument and what to pass, in both modes, before any random draw,
-  except the per-class count in `generate_episode`, which applies to the
-  classes the draw selected (with contracts on, `icontract.ViolationError`
-  before). Under `python -O` before:
+  the argument and what to pass, in both modes, before any random draw (with
+  contracts on, `icontract.ViolationError` before). Under `python -O` before:
   - `brier_score`, `brier_skill_score` and `expected_calibration_error`, with
     a `y_test` of another length than `y_hat`'s rows, broadcast a single row
     or label and returned a value, or raised a torch `RuntimeError`;
@@ -919,7 +1006,11 @@
   - `stratified_train_test_split` with an `X` longer than `Y` (the extra rows
     dropped) or shorter (`IndexError`), or a `test_size` of 0.0 or at least
     1.0 (one side empty) or below 0 (the split inverted: for -0.25, a quarter
-    of each class for training).
+    of each class for training);
+  - `get_num_examples_per_label` with a 2-D `Y` counted its elements, and
+    `generate_model_metrics` and `generate_model_summary` with labels of another
+    length than the predictions raised a torchmetrics `ValueError` that named
+    neither argument.
 
   In both modes, a `train_x` shorter than `train_y` made `generate_support`
   and `generate_episode` raise `IndexError`, or return a support or episode

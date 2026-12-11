@@ -7,7 +7,7 @@ import os
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence, Sized
 from datetime import datetime
-from typing import Any, NoReturn, Self, cast
+from typing import Any, NoReturn, Self
 
 import icontract
 import torch
@@ -28,10 +28,12 @@ from .equine import MIN_TEMPERATURE, Equine, EquineOutput, _eval_mode
 from .registry import _describe_error, _positive_int, _truncate
 from .utils import (
     _FILE_REPAIR,
+    _LOSS_EXAMPLE,
     EQUINE_FORMAT_VERSION,
     _adopt_stored_dtypes,
     _checked_settings,
     _checked_temperature,
+    _embed,
     _embedding_checkpoint,
     _get_shuffle_idxs_by_class,
     _input_to_model,
@@ -42,13 +44,18 @@ from .utils import (
     _require_calibration_settings,
     _require_class_indices,
     _require_device,
+    _require_emb_out_dim,
     _require_entries,
     _require_examples,
     _require_finite_embeddings,
     _require_finite_parameters,
     _require_finite_weights,
+    _require_init_arguments,
+    _require_instance,
     _require_matching_weights,
     _require_names,
+    _require_path,
+    _require_same_length,
     _require_support,
     _require_whole_number_labels,
     _support_from_file,
@@ -329,7 +336,14 @@ class _Laplace(torch.nn.Module):
         -------
         torch.Tensor
             The projected features.
+
+        Raises
+        ------
+        ValueError
+            If ``x`` is 0-d or its last dimension is not the ``emb_out_dim`` the
+            model was built with.
         """
+        _require_emb_out_dim(x, self.random_matrix.shape[1])
         return torch.nn.functional.linear(
             x.to(self.random_matrix.dtype), self.random_matrix
         )
@@ -438,7 +452,12 @@ class _Laplace(torch.nn.Module):
         logits_scale = torch.sqrt(1.0 + pred_var * mean_field_factor)
         return logits / logits_scale.unsqueeze(-1)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        support: Mapping[Any, torch.Tensor] | None = None,
+        name: str = "X",
+    ) -> torch.Tensor:
         """
         Compute the forward pass of the Laplace approximation to the Gaussian Process.
 
@@ -448,6 +467,11 @@ class _Laplace(torch.nn.Module):
         ----------
         x : torch.Tensor
             The input tensor of shape (batch_size, num_features).
+        support : Mapping[Any, torch.Tensor] | None
+            The support of the model, whose examples name the expected shape when
+            the feature extractor raises (see ``utils._embed``).
+        name : str
+            What ``x`` is, named when the feature extractor cannot read it.
 
         Returns
         -------
@@ -456,10 +480,13 @@ class _Laplace(torch.nn.Module):
             they are the raw GP mean; in evaluation mode they are mean-field
             adjusted with the predictive variance.
         """
-        return self._forward_with_features(x)[0]
+        return self._forward_with_features(x, support, name)[0]
 
     def _forward_with_features(
-        self, x: torch.Tensor
+        self,
+        x: torch.Tensor,
+        support: Mapping[Any, torch.Tensor] | None = None,
+        name: str = "X",
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         ``forward`` that also returns the random Fourier features it computed.
@@ -475,7 +502,7 @@ class _Laplace(torch.nn.Module):
         tuple[torch.Tensor, torch.Tensor]
             The logits ``forward(x)`` returns and the post-``rff`` features.
         """
-        f = self.feature_extractor(x)
+        f = _embed(self.feature_extractor, x, support or {}, name)
         f_reduc = self.normalize(self.jl(f))
         if f_reduc.dim() == 1:
             # A single unbatched example: give it a batch dimension of one.
@@ -583,6 +610,28 @@ def _batch_loader(
 
 
 _DEFAULT_NUM_RANDOM_FEATURES = 1024
+_SINGLE_NUMBERS = (
+    "dataset's examples are single numbers; pass inputs of shape (examples, "
+    "features), such as TensorDataset(inputs.unsqueeze(1), labels)."
+)
+
+
+def _require_examples_in(dataset: object) -> int:
+    """
+    The number of examples in ``dataset``.
+
+    Raises
+    ------
+    ValueError
+        If ``dataset`` has no ``len()`` or holds no example.
+    """
+    if not isinstance(dataset, Sized) or len(dataset) == 0:
+        raise ValueError(
+            "dataset must be a dataset with a len() and at least one example, such "
+            f"as a TensorDataset; got {type(dataset).__name__}"
+            f"{' of length 0' if isinstance(dataset, Sized) else ''}."
+        )
+    return len(dataset)
 
 
 def _expected_laplace_state(settings: dict[str, Any]) -> dict[str, torch.Tensor]:
@@ -734,9 +783,18 @@ class EquineGP(Equine):
         Raises
         ------
         ValueError
-            If ``emb_out_dim``, ``num_classes`` or ``num_random_features`` is
-            not a positive integer, or ``num_classes`` is 1.
+            If ``embedding_model`` is not a ``torch.nn.Module`` (beartype refuses it
+            first unless Python runs with ``-O``). If ``emb_out_dim``,
+            ``num_classes`` or ``num_random_features`` is not a positive integer, or
+            ``num_classes`` is 1. If ``init_temperature``
+            is not a float of at least ``MIN_TEMPERATURE`` (1e-3) that the default
+            dtype holds as a finite value, ``device`` is not a device this machine
+            has, or ``feature_names`` or ``label_names`` is not None or a list of
+            strings.
         """
+        _require_init_arguments(
+            embedding_model, init_temperature, device, feature_names, label_names
+        )
         _positive_int(emb_out_dim, "emb_out_dim")
         _positive_int(num_classes, "num_classes")
         if num_classes < 2:
@@ -822,7 +880,7 @@ class EquineGP(Equine):
         opt : torch.optim.Optimizer
             A pytorch optimizer, e.g., torch.optim.Adam().
         num_epochs : int
-            The desired number of epochs to use for training.
+            The number of epochs to train for, a positive integer.
         scheduler : torch.optim.lr_scheduler.LRScheduler, optional
             A pytorch scheduler, stepped once after each epoch's training pass.
         validation_dataset: Dataset
@@ -832,8 +890,8 @@ class EquineGP(Equine):
             epoch. Each one is moved to this model's device in place and reset
             before each epoch's validation pass.
         batch_size : int, optional
-            The number of samples to use per batch, at most the number of
-            examples in ``dataset``.
+            The number of samples to use per batch, a positive integer of at most
+            the number of examples in ``dataset``.
         vis_support : bool, optional
             If True, calls ``update_support`` after the last epoch with the inputs
             and labels of ``dataset[:]``, read once before training.
@@ -858,21 +916,30 @@ class EquineGP(Equine):
         Raises
         ------
         ValueError
-            If ``vis_support`` is True and ``support_size`` is not a positive
-            integer; ``inputs, labels = dataset[:]`` raises, or gives labels that
-            are not a tensor or, when ``vis_support`` is True, inputs that are not
-            a tensor; the feature or label names do not match the data or the
-            number of classes; the labels of ``dataset`` are not 1-D, not whole
-            numbers or not class indices (0 to ``num_classes - 1``); or
-            ``batch_size`` is larger than the number of examples in ``dataset``.
-            The model is then unchanged. Also if an epoch's training pass made a
-            parameter NaN or infinite; the model is then untrained (see Notes).
+            If ``num_epochs`` or ``batch_size`` is not a positive integer, or
+            ``vis_support`` is True and ``support_size`` is not; ``loss_fn`` is not
+            callable, ``opt`` is not a ``torch.optim.Optimizer``, ``scheduler`` is not
+            an ``LRScheduler`` or None, or ``val_metrics`` is not an iterable or None
+            (beartype refuses these first unless Python runs with ``-O``);
+            ``val_metrics`` is given without a ``validation_dataset``, or holds an
+            object that is not a torchmetrics ``Metric``;
+            ``inputs, labels = dataset[:]`` raises, or gives labels that are not a
+            tensor or, when ``vis_support`` is True, inputs that are not a tensor;
+            ``dataset`` holds no example, or its examples are single numbers; the
+            feature or label names do not match the data or the number of classes;
+            the labels of ``dataset``, or of ``validation_dataset`` when
+            ``val_metrics`` is given, are not 1-D, not whole numbers or not class
+            indices (0 to ``num_classes - 1``); or
+            ``batch_size`` is larger than the number of examples in ``dataset``. The
+            model is then unchanged. Also if an epoch's training pass made a parameter
+            NaN or infinite, or a batch of inputs of ``dataset`` or
+            ``validation_dataset`` is input the model cannot use (see ``Equine``);
+            the model is then untrained (see Notes).
 
         Notes
         -----
         Training and eval mode are toggled on this wrapper, which propagates to the
-        inner module. After one or more epochs the model is left in eval mode, ready
-        to predict.
+        inner module. The model is left in eval mode, ready to predict.
 
         After the last epoch's training pass and before its validation pass, the
         precision matrix is rebuilt with the final weights; the validation passes of
@@ -881,9 +948,8 @@ class EquineGP(Equine):
         through the model once, in dataset order and in batches of ``batch_size``,
         under ``torch.no_grad()``. The embedding model runs in eval mode and only the
         Laplace head adds the features to the precision matrix. The rebuild's batch
-        loader draws no number from the global random number generator. A
-        ``num_epochs`` of 0 or less runs no epoch and no rebuild, and leaves the
-        precision matrix and the training mode as they were.
+        loader draws no number from the global random number generator, nor does
+        the pass over the labels of ``validation_dataset`` before training.
 
         The training parameters are set after the argument checks and after
         ``val_metrics`` are moved to the device; an error before that leaves the
@@ -892,13 +958,33 @@ class EquineGP(Equine):
         ``KeyboardInterrupt`` included, the error propagates and the model counts as
         untrained: its training parameters are cleared, its precision matrix is
         reset and every module is in eval mode. ``forward``, ``predict``,
-        ``calibrate_model`` and ``save`` then refuse it until a ``train_model``
-        that runs at least one epoch returns. The weights keep the optimizer steps
-        taken before the error.
+        ``calibrate_model`` and ``save`` then refuse it until ``train_model``
+        returns. The weights keep the optimizer steps taken before the error.
         """
+        _positive_int(num_epochs, "num_epochs")
+        _positive_int(batch_size, "batch_size")
+        optim = torch.optim
+        _require_instance(loss_fn, Callable, "loss_fn", _LOSS_EXAMPLE)
+        _require_instance(opt, optim.Optimizer, "opt", "a torch.optim.Optimizer")
+        _require_instance(
+            scheduler,
+            (optim.lr_scheduler.LRScheduler, type(None)),
+            "scheduler",
+            "a torch.optim.lr_scheduler.LRScheduler or None",
+        )
+        _require_instance(
+            val_metrics,
+            (Iterable, type(None)),
+            "val_metrics",
+            "an iterable of torchmetrics Metric objects, or None",
+        )
         if vis_support:
             _positive_int(support_size, "support_size")
-        self.validate_feature_label_names(dataset[0][0].shape[-1], self.num_outputs)
+        if val_metrics is not None and validation_dataset is None:
+            raise ValueError(
+                "val_metrics are computed on validation_dataset, and none was given; "
+                "pass validation_dataset=..., or leave val_metrics out."
+            )
         needs = (
             "dataset[:] must return the (inputs, labels) tensors, as it does for a "
             "TensorDataset or a Subset of one, but for this {}, {}; pass "
@@ -922,9 +1008,13 @@ class EquineGP(Equine):
             raise ValueError(needs.format(type(dataset).__name__, problem))
         if not vis_support:
             support_x = None
+        num_data = _require_examples_in(dataset)
+        example = dataset[0][0]
+        if getattr(example, "ndim", 1) == 0:
+            raise ValueError(_SINGLE_NUMBERS)
+        self.validate_feature_label_names(example.shape[-1], self.num_outputs)
         _require_whole_number_labels(train_y, None, "dataset labels")
         _require_class_indices(train_y, self.num_outputs, "dataset labels")
-        num_data = len(cast(Sized, dataset))
         if batch_size > num_data:
             raise ValueError(
                 f"batch_size ({batch_size}) is larger than the dataset ({num_data} "
@@ -941,6 +1031,21 @@ class EquineGP(Equine):
 
         if validation_dataset is not None and val_metrics is not None:
             val_metrics = list(val_metrics)
+            if not all(isinstance(metric, Metric) for metric in val_metrics):
+                raise ValueError(
+                    "val_metrics must hold torchmetrics Metric objects, such as "
+                    "MulticlassAccuracy(num_classes); got "
+                    f"{[type(metric).__name__ for metric in val_metrics][:5]}."
+                )
+            for _, labels_val in _batch_loader(
+                validation_dataset, batch_size, False, torch.Generator()
+            ):
+                _require_whole_number_labels(
+                    labels_val, None, "validation_dataset labels"
+                )
+                _require_class_indices(
+                    labels_val, self.num_outputs, "validation_dataset labels"
+                )
             for metric in val_metrics:
                 metric.to(self.device)
             val_metrics_outputs = [[] for _ in val_metrics]
@@ -957,7 +1062,7 @@ class EquineGP(Equine):
                     opt.zero_grad()
                     xs = self._input_to_model(xs)
                     labels = labels.to(self.device)
-                    yhats = self.model(xs)
+                    yhats = self.model(xs, self.support, "dataset")
                     loss = loss_fn(yhats, labels.to(torch.long))
                     loss.backward()
                     opt.step()
@@ -985,7 +1090,9 @@ class EquineGP(Equine):
                     for xs_val, labels_val in val_loader:
                         xs_val = self._input_to_model(xs_val)
                         labels_val = labels_val.to(self.device)
-                        yhats_val = self.model(xs_val)
+                        yhats_val = self.model(
+                            xs_val, self.support, "validation_dataset"
+                        )
                         for metric in val_metrics:
                             metric.update(yhats_val, labels_val)
                     for i, metric in enumerate(val_metrics):
@@ -1013,8 +1120,7 @@ class EquineGP(Equine):
         """
         Clear the training parameters, put every module in eval mode and reset the
         precision matrix. ``forward``, ``predict``, ``calibrate_model`` and ``save``
-        then refuse the model until a ``train_model`` that runs at least one epoch
-        returns.
+        then refuse the model until ``train_model`` returns.
         """
         self.model.clear_training_params()
         self.eval()
@@ -1042,7 +1148,7 @@ class EquineGP(Equine):
             )
             with torch.no_grad():
                 for xs, _ in loader:
-                    self.model(self._input_to_model(xs))
+                    self.model(self._input_to_model(xs), self.support, "dataset")
         finally:
             self.model.training = False
 
@@ -1082,10 +1188,13 @@ class EquineGP(Equine):
         TypeError
             If ``support_size`` is missing or an option is passed by position.
         ValueError
-            If ``support_size`` is not a positive integer; ``support_x`` and
-            ``support_y`` hold different numbers of examples, or none; or
+            If ``support_size`` is not a positive integer; ``support_x`` is not a
+            tensor, or ``support_y`` not a real-valued one; either has no row
+            dimension; ``support_x`` and ``support_y`` hold different numbers of
+            examples, or none;
             ``support_y`` is not 1-D or holds a label that is not a whole number
-            or not a class index (0 to ``num_classes - 1``). The model is then
+            or not a class index (0 to ``num_classes - 1``); or ``support_x`` is
+            input the model cannot use (see ``Equine``). The model is then
             unchanged, as it is when an embedding pass raises.
         """
         if args:
@@ -1100,11 +1209,7 @@ class EquineGP(Equine):
                 "'support_size'"
             )
         _positive_int(support_size, "support_size")
-        if support_x.shape[0] != support_y.shape[0]:
-            raise ValueError(
-                f"support_x has {support_x.shape[0]} examples but support_y has "
-                f"{support_y.shape[0]} labels; they must match."
-            )
+        _require_same_length(support_x, support_y, "support_x", "support_y")
         if support_y.shape[0] == 0:
             raise ValueError(
                 "support_x and support_y hold no examples; give at least one example "
@@ -1130,7 +1235,8 @@ class EquineGP(Equine):
             # Embedded without autograd: the result carries no graph.
             with torch.no_grad():
                 embeddings = OrderedDict(
-                    (label, self.compute_embeddings(x)) for label, x in support.items()
+                    (label, self._embeddings(x, "support_x"))
+                    for label, x in support.items()
                 )
             self.support, self.support_embeddings = support, embeddings
             self.prototypes = self._prototypes_from_embeddings()
@@ -1149,8 +1255,13 @@ class EquineGP(Equine):
         torch.Tensor
             Output embeddings .
         """
+        return self._embeddings(x)
+
+    def _embeddings(self, x: torch.Tensor, name: str = "X") -> torch.Tensor:
+        """``compute_embeddings(x)``, an error of the feature extractor naming ``x``
+        as ``name`` (see ``utils._embed``)."""
         x = self._input_to_model(x)
-        f = self.model.feature_extractor(x)
+        f = _embed(self.model.feature_extractor, x, self.support, name)
         return self.model.rff(self.model.normalize(self.model.jl(f)))
 
     def compute_prototypes(self) -> torch.Tensor:
@@ -1270,23 +1381,31 @@ class EquineGP(Equine):
         calibration_lr : float, optional
             Learning rate for temperature optimization, a finite float above 0.
         calibration_batch_size : int, optional
-            Batch size of the calibration data loader.
+            Batch size of the calibration data loader, a positive integer.
 
         Raises
         ------
         ValueError
             If ``num_calibration_epochs`` is not an int of at least 0 (a bool is
-            refused), ``calibration_lr`` is not a finite float above 0, or the
-            model has not been trained, before anything changes; or if the labels
-            of a batch are not 1-D or hold a label that is not a whole number or
-            not a class index (0 to ``num_classes - 1``), and the temperature is
+            refused), ``calibration_lr`` is not a finite float above 0 or is too large
+            for the temperature's dtype (see ``utils._require_calibration_settings``),
+            ``calibration_batch_size`` is not a positive integer, ``dataset`` holds no
+            example, or the model has not been trained, before anything changes; or if
+            the labels of a batch are not 1-D or hold a label that is not a whole number
+            or not a class index (0 to ``num_classes - 1``), a batch of inputs is
+            input the model cannot use (see ``Equine``) or of one number per example,
+            or an epoch made the temperature NaN or infinite, and the temperature is
             then restored. An ``int`` or bool ``calibration_lr`` raises it under
             ``python -O`` only.
         beartype.roar.BeartypeCallHintParamViolation
             If ``num_calibration_epochs`` is not an int, or ``calibration_lr`` is
             not a float (an ``int`` or bool included), while contracts are on.
         """
-        _require_calibration_settings(num_calibration_epochs, calibration_lr)
+        _require_calibration_settings(
+            num_calibration_epochs, calibration_lr, self.temperature.dtype
+        )
+        _positive_int(calibration_batch_size, "calibration_batch_size")
+        _require_examples_in(dataset)
         self._require_trained_for("calibrate_model")
 
         calibration_loader = _batch_loader(
@@ -1306,15 +1425,25 @@ class EquineGP(Equine):
                     _require_class_indices(labels, self.num_outputs, "dataset labels")
                     optimizer.zero_grad()
                     xs = self._input_to_model(xs)
+                    if xs.dim() < 2:
+                        raise ValueError(_SINGLE_NUMBERS)
                     labels = labels.to(self.device)
                     with torch.no_grad():
-                        logits = self.model(xs)
+                        logits = self.model(xs, self.support, "dataset")
                     logits = logits / temperature
                     loss = loss_fn(logits, labels.to(torch.long))
                     loss.backward()
                     optimizer.step()
                     with torch.no_grad():
                         temperature.clamp_(min=MIN_TEMPERATURE)
+                if not bool(torch.isfinite(temperature).all()):
+                    raise ValueError(
+                        "The temperature became NaN or infinite: the logits of a "
+                        "batch of dataset hold NaN or infinite values, or "
+                        f"calibration_lr ({calibration_lr}) is too large. Pass "
+                        "inputs without NaN or infinite values, scaled to a "
+                        "smaller range, or a smaller calibration_lr, such as 0.01."
+                    )
         except BaseException:
             with torch.no_grad():
                 temperature.copy_(initial_temperature)
@@ -1354,7 +1483,8 @@ class EquineGP(Equine):
         ValueError
             If ``X`` is empty or the model has not been trained; the Laplace
             buffers are then unchanged. Also if the embeddings of ``X`` hold a NaN
-            or infinite value.
+            or infinite value, or ``X`` is input the model cannot use (see
+            ``Equine``).
         """
         _require_examples(X, "forward")
         self._require_trained_for("forward")
@@ -1372,7 +1502,7 @@ class EquineGP(Equine):
         example given a batch dimension of one.
         """
         X = self._input_to_model(X)
-        logits, embeddings = self.model._forward_with_features(X)
+        logits, embeddings = self.model._forward_with_features(X, self.support)
         return logits / self.temperature, embeddings
 
     @icontract.ensure(
@@ -1403,8 +1533,9 @@ class EquineGP(Equine):
         Raises
         ------
         ValueError
-            If ``X`` is empty, the model has not been trained, or the embeddings
-            of ``X`` hold a NaN or infinite value.
+            If ``X`` is empty, the model has not been trained, or the embeddings of
+            ``X`` hold a NaN or infinite value; or if ``X`` is input the model cannot
+            use (see ``Equine``).
         """
         _require_examples(X, "predict")
         self._require_trained_for("predict")
@@ -1468,6 +1599,7 @@ class EquineGP(Equine):
             precision matrix cannot be inverted (it holds NaN or infinite values, or
             is not positive definite). Nothing is written.
         """
+        _require_path(path, "path")
         if self.model.num_data == 0:
             raise RuntimeError(
                 "The model has not been trained; call train_model before save."
@@ -1636,7 +1768,7 @@ class EquineGP(Equine):
                 + _FILE_REPAIR
             )
         for key in ("feature_names", "label_names"):
-            _require_names(model_save.get(key), key)
+            _require_names(model_save.get(key), f"Model file's {key}")
         temperature = _checked_temperature(model_save)
         train_summary = _train_summary_from_file(model_save)
         settings = _checked_settings(cls, model_save["settings"], EquineGP)
@@ -1652,6 +1784,8 @@ class EquineGP(Equine):
             model_save.get("laplace_model_save"),
             "laplace_model_save",
         )
+        # The file's init_temperature is assigned after the build, unchecked.
+        init_temperature = settings.pop("init_temperature", None)
         try:
             eq_model = cls(embedding, **settings)
         except Exception as err:
@@ -1659,6 +1793,8 @@ class EquineGP(Equine):
                 f"Could not build {cls.__name__} from the model file's settings "
                 f"({_truncate(_describe_error(err), 200)})."
             ) from err
+        if init_temperature is not None:
+            eq_model.init_temperature = init_temperature
 
         eq_model.feature_names = model_save.get("feature_names")
         eq_model.label_names = model_save.get("label_names")

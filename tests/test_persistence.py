@@ -510,8 +510,9 @@ def test_a_file_temperature_that_save_does_not_write_is_refused(
     tmp_path, train, cls
 ) -> None:
     """A temperature that is missing, not a floating-point tensor of shape (1,), not
-    finite, or not above 0 is refused, naming the repair; a model built with an
-    init_temperature of 5e-4 saves and loads."""
+    finite, or not above 0, and an init_temperature that is not a finite number above
+    0, are refused, naming the repair; a file whose init_temperature and temperature
+    are 5e-4, below the constructor's floor, loads, saves and loads again."""
     model, _ = train(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
@@ -536,28 +537,89 @@ def test_a_file_temperature_that_save_does_not_write_is_refused(
                 "model again",
             ):
                 loader(path)
-    model, _ = train(BasicEmbeddingModel(6, 3), init_temperature=5e-4)
     model.save(path)
-    assert torch.equal(eq.load_equine_model(path).temperature, model.temperature)
+    stored = _model_file.read(path)["settings"]
+    for value, refusal in [
+        (
+            float("nan"),
+            "init_temperature must be a finite number above 0, but it is nan",
+        ),
+        (-1.0, "init_temperature must be a finite number above 0, but it is -1.0"),
+        (0.0, "init_temperature must be a finite number above 0, but it is 0.0"),
+        (True, r"settings\['init_temperature'\] must be a number; got a bool"),
+        ("1.0", r"settings\['init_temperature'\] must be a number; got '1.0'"),
+    ]:
+        _rewrite(path, settings={**stored, "init_temperature": value})
+        for loader in (cls.load, eq.load_equine_model):
+            with pytest.raises(ValueError, match=f"^Model file's {refusal}"):
+                loader(path)
+    model.save(path)
+    settings = {**_model_file.read(path)["settings"], "init_temperature": 5e-4}
+    _rewrite(path, settings=settings, temperature=torch.full((1,), 5e-4))
+    for _ in range(2):
+        loaded = eq.load_equine_model(path)
+        assert loaded.init_temperature == 5e-4
+        assert torch.equal(loaded.temperature, torch.full((1,), 5e-4))
+        loaded.save(path)
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_file_descriptor_given_as_the_path_is_refused_unread(
+    tmp_path, train, cls
+) -> None:
+    """save, the class's load, load_equine_model and load_checkpoint refuse a file
+    descriptor given as the path, naming the argument (beartype refuses it first for
+    save and load while contracts are on), and leave the descriptor open, unread and
+    the file unchanged; the path as a str loads."""
+    model, X = train(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    content = open(path, "rb").read()
+    typed = BeartypeCallHintParamViolation if __debug__ else ValueError
+    fd = os.open(path, os.O_RDWR)
+    try:
+        for call, name, error in [
+            (lambda: model.save(fd), "path", typed),
+            (lambda: cls.load(fd), "path", typed),
+            (lambda: eq.load_equine_model(fd), "model_path", ValueError),
+            (lambda: eq.utils.load_checkpoint(fd), "path", ValueError),
+        ]:
+            repair = f"^{name} must be the path of the model file, a str or os.PathLike"
+            with pytest.raises(error, match=repair if error is ValueError else name):
+                call()
+            assert os.lseek(fd, 0, os.SEEK_CUR) == 0
+        assert open(path, "rb").read() == content
+    finally:
+        os.close(fd)
+    assert_same(model, eq.load_equine_model(path), X)
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
 def test_save_refuses_a_temperature_load_refuses(tmp_path, train, cls) -> None:
-    """A model built with an init_temperature of 0 or -1, or whose temperature is NaN,
-    is refused by save, naming the repair, and nothing is written."""
+    """A model whose temperature is 0, -1 or NaN, or whose init_temperature is set
+    to -1, is refused by save, naming the repair, and nothing is written."""
     path = tmp_path / "m.eq"
-    for init_temperature, temperature in [(0.0, None), (-1.0, None), (1.0, "nan")]:
-        model, _ = train(BasicEmbeddingModel(6, 3), init_temperature=init_temperature)
-        if temperature is not None:
-            model.temperature.fill_(float(temperature))
+    for temperature in (0.0, -1.0, float("nan")):
+        model, _ = train(BasicEmbeddingModel(6, 3))
+        model.temperature.fill_(temperature)
         with pytest.raises(
             ValueError,
             match=r"Cannot save: the model's temperature must be .* holding "
             rf"{model.temperature.item()}; build the model with an init_temperature "
-            "above 0, or calibrate it again",
+            "of at least 0.001, or calibrate it again",
         ):
             model.save(str(path))
         assert list(tmp_path.iterdir()) == []
+    model, _ = train(BasicEmbeddingModel(6, 3))
+    model.init_temperature = -1.0
+    with pytest.raises(
+        ValueError,
+        match=r"^Cannot save: the model's init_temperature must be a finite number "
+        r"above 0, but it is -1.0; build the model with an init_temperature of at "
+        r"least 0.001, then save\.$",
+    ):
+        model.save(str(path))
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])

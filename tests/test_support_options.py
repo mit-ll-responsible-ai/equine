@@ -212,7 +212,10 @@ def test_calib_x_without_calib_y_raises() -> None:
             lambda cx, cy: (cx, torch.where(cy == 2, 7.0, cy)),
             "calib_y holds label 7(\\.0)?, which support_y does not",
         ),
-        (lambda cx, cy: (cx[:-1], cy), "calib_x has 29 rows and calib_y 30 labels"),
+        (
+            lambda cx, cy: (cx[:-1], cy),
+            r"calib_x has 29 row\(s\) and calib_y 30 label\(s\)",
+        ),
         (
             lambda cx, cy: (cx[:, :-1], cy),
             r"calib_x's rows have shape \(5,\) and support_x's \(6,\)",

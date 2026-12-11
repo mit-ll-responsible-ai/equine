@@ -245,7 +245,8 @@ def test_loaders_read_the_file_onto_the_cpu(build, device, tmp_path, monkeypatch
 
 @pytest.mark.parametrize("device", devices())
 def test_metric_helpers_compute_where_the_predictions_are(device):
-    """The public metric helpers take predictions on any device, with labels on the CPU or on that device."""
+    """The public metric helpers take predictions on any device, with labels on the
+    CPU (float64 ones included) or on that device."""
     model, x, y = _gp(device)
     out = model.predict(x)
     on_cpu = eq.EquineOutput(
@@ -254,7 +255,7 @@ def test_metric_helpers_compute_where_the_predictions_are(device):
         embeddings=out.embeddings.cpu(),
     )
     expected = eq.generate_model_metrics(on_cpu, y)
-    for labels in (y, y.to(device)):
+    for labels in (y, y.to(device), y.double()):
         metrics = eq.generate_model_metrics(out, labels)
         assert metrics["confusionMatrix"] == expected["confusionMatrix"]
         for key in ("accuracy", "microF1Score"):

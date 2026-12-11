@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Callable
 from itertools import chain
-from typing import Any, Self, TypeVar
+from typing import Any, Self
 
 import icontract
 import torch
@@ -42,10 +42,6 @@ def _eval_mode(module: torch.nn.Module):
                 m.train(training)
         for m, training in modes.items():
             m.training = training
-
-
-# A type variable for Equine objects
-AnyEquine = TypeVar("AnyEquine", bound="Equine")
 
 
 def _named_device(name: str) -> torch.device | None:
@@ -118,7 +114,7 @@ class Equine(torch.nn.Module, ABC):
     embedding_model : torch.nn.Module
         The embedding model to use.
     head_layers : int, optional
-        The number of layers to use in the model head, by default 1.
+        Stored as ``head_layers``, by default 1. No model reads it.
     device : str, optional
         The device to train the equine model on (defaults to cpu).
     feature_names : list[str], optional
@@ -135,7 +131,7 @@ class Equine(torch.nn.Module, ABC):
     feature_names : list[str], optional
         List of strings of the names of the tabular features (ex ["duration", "fiat_mean", ...])
     head_layers : int
-        The number of linear layers to append to the embedding model (default 1, not always used).
+        The ``head_layers`` argument. No model reads it.
     label_names : list[str], optional
         List of strings of the names of the labels (ex ["streaming", "voip", ...])
     train_summary : dict[str, Any]
@@ -143,8 +139,8 @@ class Equine(torch.nn.Module, ABC):
 
     Raises
     ------
-    NotImplementedError
-        If any of the abstract methods are not implemented.
+    TypeError
+        If a subclass that does not implement every abstract method is instantiated.
     """
 
     def __init__(

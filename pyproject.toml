@@ -73,7 +73,6 @@ docs = [
 
 [tool.setuptools_scm]
 version_file = "src/equine/_version.py"
-#version_scheme = "no-guess-dev"
 
 [tool.setuptools.package-data]
 equine = ["py.typed"]
@@ -88,24 +87,10 @@ extend-exclude = ["src/equine/_version.py"]
 # cleanup that autoflake handled is covered by F401/F841. UP (pyupgrade)
 # keeps the syntax at the Python version `requires-python` allows.
 select = ["E", "F", "W", "I", "UP"]
-# Mirror the rule exemptions from the previous .flake8 config. E501 (line
-# length) and E203 (whitespace before punctuation) are also handled by, or
-# conflict with, the formatter.
-ignore = ["E203", "E501", "E701", "E721", "F403", "F405", "F811"]
+ignore = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["equine", "tests"]
-known-third-party = [
-    "torch",
-    "torchmetrics",
-    "numpy",
-    "tqdm",
-    "beartype",
-    "icontract",
-    "scikit-learn",
-    "scipy",
-    "safetensors",
-]
 combine-as-imports = true
 
 [tool.pytest.ini_options]
@@ -119,13 +104,7 @@ branch = true
 omit = ["src/equine/_version.py"]
 exclude_lines = [
        'pragma: no cover',
-       'def __repr__',
        '@(abc\.)?abstractmethod',
-       '@(typing\.)?overload',
-       'except ImportError:',
-       'except ModuleNotFoundError:',
-       'if (typing\.)?TYPE_CHECKING:',
-       'if sys\.version_info',
 ]
 
 [tool.pyright]
@@ -177,7 +156,6 @@ commands = pytest tests/ {posargs: -n auto --maxprocesses=4}
 [testenv:coverage]
 description = Runs test suite and measures test-coverage. Fails if coverage is 
               below 97 percent. Run `tox -e coverage -- -n 0` to disable parallelization.
-setenv = NUMBA_DISABLE_JIT=1
 usedevelop = true
 basepython = python3.11
 extras = tests

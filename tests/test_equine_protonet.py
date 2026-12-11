@@ -1413,19 +1413,17 @@ def test_outlier_scores_refuse_distances_equal_up_to_rounding(dtype, case) -> No
     ids=["rmd_sq", "rmd_sqrt", "plain"],
 )
 def test_ood_magnitudes_are_the_distances_each_ood_distance_subtracts(setting) -> None:
-    """``_ood_dist_and_magnitude`` returns ``_compute_ood_dist``'s distances and,
-    per example, the larger magnitude of the class distance and the distance to
-    the support mean (squared for "rmd_sq"); without relative_mahal, the class
-    distance."""
+    """``_ood_dist_and_magnitude`` returns, per example, the larger magnitude of the
+    class distance and the distance to the support mean (squared for "rmd_sq");
+    without relative_mahal, the class distance."""
     model, x, _ = quick_protonet(**setting)
     with torch.no_grad():
         preds, dists, embeddings = model.model._forward_with_embeddings(x)
-        ood_dists, magnitudes = model._ood_dist_and_magnitude(embeddings, preds, dists)
+        _, magnitudes = model._ood_dist_and_magnitude(embeddings, preds, dists)
         class_distance = dists.gather(1, preds.argmax(dim=1, keepdim=True)).flatten()
         null_distance = model.model.compute_distance(
             embeddings, model.model.global_mean, model.model.global_covariance
         ).flatten()
-    assert torch.equal(ood_dists, model._compute_ood_dist(embeddings, preds, dists))
     if "relative_mahal" in setting:
         expected = class_distance
     elif "ood_distance" in setting:
@@ -1516,7 +1514,7 @@ def _ood_scores_from_kde(model, rows, label):
     """The OOD scores of ``rows`` computed with the KDE fitted for ``label``."""
     with torch.no_grad():
         preds, dists, embeddings = model.model._forward_with_embeddings(rows)
-        ood_dists = model._compute_ood_dist(embeddings, preds, dists)
+        ood_dists = model._ood_dist_and_magnitude(embeddings, preds, dists)[0]
     kde = model.outlier_score_kde[label]
     tails = [kde.integrate_box_1d(d, float("inf")) for d in ood_dists.tolist()]
     scores = [1.0 - min(max(float(p), 0.0), 1.0) for p in tails]
@@ -1638,11 +1636,11 @@ def test_calibrate_temperature_needs_a_support() -> None:
 
 
 def _hand_ood_distances(**kwargs) -> list[float]:
-    """``_compute_ood_dist`` in float64 with unit diagonal covariances: class
-    prototypes [0, 0] and [10, 10], global mean [0, 4]; the query [3, 4] is
-    predicted as class 0 and [10, 0] as class 1. Their squared Mahalanobis
-    distances are 25 and 100 to the predicted class and 9 and 116 to the
-    global mean."""
+    """``_ood_dist_and_magnitude``'s OOD distances in float64 with unit diagonal
+    covariances: class prototypes [0, 0] and [10, 10], global mean [0, 4]; the
+    query [3, 4] is predicted as class 0 and [10, 0] as class 1. Their squared
+    Mahalanobis distances are 25 and 100 to the predicted class and 9 and 116 to
+    the global mean."""
     with golden_dtype():
         model = eq.EquineProtonet(BasicEmbeddingModel(2, 2), 2, **kwargs)
         model.model.global_mean = torch.tensor([0.0, 4.0])
@@ -1652,7 +1650,9 @@ def _hand_ood_distances(**kwargs) -> list[float]:
             queries, torch.tensor([[0.0, 0.0], [10.0, 10.0]]), torch.ones(2, 2)
         )
         predictions = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
-        return model._compute_ood_dist(queries, predictions, distances).tolist()
+        return model._ood_dist_and_magnitude(queries, predictions, distances)[
+            0
+        ].tolist()
 
 
 def _distance(squared: float) -> float:
@@ -1714,7 +1714,7 @@ def test_temperature_reaches_the_ood_scores_except_with_rmd_sq(
         probs = torch.softmax(torch.negative(dists / 0.5), dim=1)
         read = dists / 0.5 if scaled_ood else dists
         expected = model._compute_outlier_scores(
-            model._compute_ood_dist(embeddings, probs, read), probs
+            model._ood_dist_and_magnitude(embeddings, probs, read)[0], probs
         )
     torch.testing.assert_close(halved.ood_scores, expected)
     model.temperature.fill_(1.0)

@@ -593,8 +593,7 @@
   documented (#192).
 - The `EquineGP.train_model` docstring said it takes a `TensorDataset`.
   It needs a `dataset` whose `dataset[:]` returns the inputs and labels
-  (a `TensorDataset`, a `Subset` of one or a `random_split` part), and
-  `vis_support=True` needs a `TensorDataset` (#171).
+  (a `TensorDataset`, a `Subset` of one or a `random_split` part) (#171).
 - `generate_episode` gave 0-d labels to an episode with a single query
   example, which its postcondition refused with `IndexError` while contracts
   are on; the labels now have shape `(n,)`. When `num_episodes` is positive,
@@ -687,8 +686,29 @@
   after the pass; those of earlier epochs use the precision matrix of their
   own training pass. A `num_epochs` of 0 or less runs no pass. If the pass
   raises, the model counts as untrained: `forward`, `predict`,
-  `calibrate_model` and `save` refuse it until `train_model` returns. A loaded
-  model keeps the precision matrix stored in its file (#307).
+  `calibrate_model` and `save` refuse it until a `train_model` that runs at
+  least one epoch returns. A loaded model keeps the precision matrix stored in
+  its file (#307).
+- When an error or a `KeyboardInterrupt` stopped `EquineGP.train_model` in an
+  epoch (in the embedding model, the loss, or the optimizer or scheduler
+  step), the model stayed marked as trained, with every module in training
+  mode and a precision matrix summed over only the batches seen before the
+  error. `predict` returned OOD scores computed from that matrix, or raised an
+  error that named no repair, and `calibrate_model` raised `AssertionError:
+  Did not reset precision matrix at start of epoch`. Now, if anything raises
+  after `train_model` has checked its arguments and moved `val_metrics` to the
+  device, the model counts as untrained: its training parameters are cleared,
+  its precision matrix is reset and every module is in eval mode, so
+  `forward`, `predict`, `calibrate_model` and `save` refuse it with a message
+  that says to call `train_model`, and a `train_model` that runs at least one
+  epoch and returns repairs it. The weights keep the optimizer steps taken
+  before the error. `vis_support=True` takes the support from `dataset[:]`
+  instead of `dataset.tensors`, so a dataset without `tensors` (a `Subset`, for
+  example) trains with it instead of raising `AttributeError` after the last
+  epoch. A `dataset` whose `dataset[:]` raises or does not return the labels as
+  a tensor (with `vis_support=True`, the inputs too) failed after the last
+  epoch with an error that named no repair; `train_model` now raises
+  `ValueError` before training, and the model is unchanged (#343).
 - `EquineGP.predict` computed each OOD score in the probabilities' dtype and
   divided it by the entropy of a uniform distribution built in the default
   dtype, and built the jitter added before the precision matrix is inverted in

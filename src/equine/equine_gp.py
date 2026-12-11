@@ -1451,11 +1451,16 @@ class EquineGP(Equine):
 
         Raises
         ------
+        LegacyFormatError
+            If the file is a PyTorch archive or a pickle, as files saved by
+            EQUINE 0.1.x are (see ``equine.utils.load_checkpoint``); a
+            ``ValueError``. Rewrite a file from EQUINE 0.1.x once with
+            ``python -m equine.upgrade``.
         ValueError
-            If the file is not in the current EQUINE format (rewrite it once
-            with ``python -m equine.upgrade``), holds a TorchScript embedding
-            (see ``equine.utils.load_checkpoint``), or names an unregistered
-            architecture. If ``device`` is unavailable here, names an index at
+            If the file is not in the current EQUINE format, holds a
+            TorchScript embedding (see ``equine.utils.load_checkpoint``), or
+            names an unregistered architecture.
+            If ``device`` is unavailable here, names an index at
             or above its device count, or lacks a dtype the file holds (float64
             on MPS: load such a file with ``device="cpu"``). If the file's
             ``num_classes`` is 1. If the file's ``temperature`` is missing, or is

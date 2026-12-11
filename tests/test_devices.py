@@ -427,6 +427,19 @@ _FLOAT64_ON_MPS = {
 
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")
+def test_a_gp_fitted_in_float64_and_cast_to_float32_loads_on_mps(tmp_path) -> None:
+    """A GP fitted in float64 on the CPU, then cast to float32, saves its input
+    example in float32, and loads and predicts on MPS."""
+    model, x, _ = quick_gp(dtype=torch.float64)
+    path = str(tmp_path / "m.eq")
+    model.float().save(path)
+    assert _model_file.read(path)["input_example"].dtype == torch.float32
+    out = eq.EquineGP.load(path, device="mps").predict(x.float().to("mps"))
+    assert_valid_prediction(out, len(x), CLASSES)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")
 @pytest.mark.parametrize("entry", list(_FLOAT64_ON_MPS))
 def test_float64_input_on_mps_without_parameters_is_refused_naming_it(entry):
     """On MPS, an EquineProtonet whose embedding has no parameters refuses a float64

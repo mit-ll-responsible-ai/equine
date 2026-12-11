@@ -306,8 +306,9 @@ def model_state(model: eq.Equine) -> dict[str, object]:
 
     Every tensor in ``stored_tensors(model)`` (cloned), each submodule's training
     flag, the temperature's ``requires_grad``, the Laplace head's training
-    parameters and ``_seen_count`` (EquineGP), the feature and label names, the
-    training summary, and the outlier-score KDE objects (EquineProtonet).
+    parameters, ``_seen_count`` and its input example's shape and dtype, floating
+    dtypes as one (EquineGP), the feature and label names, the training summary,
+    and the outlier-score KDE objects (EquineProtonet).
     """
     state: dict[str, object] = {
         name: t.detach().clone() for name, t in stored_tensors(model).items()
@@ -320,6 +321,9 @@ def model_state(model: eq.Equine) -> dict[str, object]:
             state[f"model.{attr}"] = getattr(model.model, attr)
     if hasattr(model.model, "_seen_count"):
         state["model._seen_count"] = model.model._seen_count
+    if (example := getattr(model.model, "_input_example", None)) is not None:
+        kind = example.is_floating_point() or example.dtype
+        state["model._input_example"] = (example.shape, kind)
     state["feature_names"] = model.feature_names
     state["label_names"] = model.label_names
     state["train_summary"] = copy.deepcopy(getattr(model, "train_summary", None))

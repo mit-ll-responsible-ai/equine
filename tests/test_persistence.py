@@ -2404,6 +2404,7 @@ def _first_nan(tensor: torch.Tensor) -> None:
 _RESAVE = (
     r"; the file was not written by save\(\) or was changed after\. Save the model"
 )
+_EXAMPLE = r"input_example is not a tensor of shape \(0, \.\.\.\) .*" + _RESAVE
 
 
 @pytest.mark.parametrize(
@@ -2463,10 +2464,25 @@ _RESAVE = (
             r"laplace_model_save does not match .*'seen_data' is floating.*" + _RESAVE,
             id="stored-dtype",
         ),
+        *(
+            pytest.param(
+                *_G,
+                lambda c, v=v: c.update(input_example=v),
+                _EXAMPLE,
+                id=k,
+                marks=[NEEDS_UINT16_SAVE] if v.dtype == torch.uint16 else [],
+            )
+            for k, v in {
+                "input_example-rows": torch.zeros(1, 6),
+                "input_example-0-d": torch.tensor(0.0),
+                "input_example-complex": torch.zeros(0, 6, dtype=torch.complex64),
+                "input_example-uint16": torch.zeros(0, 6, dtype=torch.uint16),
+            }.items()
+        ),
     ],
 )
 def test_a_changed_file_is_refused_naming_a_repair_that_loads(
-    tmp_path, train, cls, change, message
+    tmp_path, monkeypatch, train, cls, change, message
 ) -> None:
     """A file changed after save() is refused by both loaders, naming the entry and
     the repair; the model trained again and saved to that path loads and predicts
@@ -2476,7 +2492,9 @@ def test_a_changed_file_is_refused_naming_a_repair_that_loads(
     model.save(path)
     ckpt = _model_file.read(path)
     change(ckpt)
-    _model_file.write(path, ckpt)
+    with monkeypatch.context() as patch:
+        patch.setattr(_model_file, "_DTYPES", _model_file._DTYPES | {torch.uint16})
+        _model_file.write(path, ckpt)
     for loader in (cls.load, eq.load_equine_model):
         with pytest.raises(ValueError, match=message):
             loader(path)

@@ -21,16 +21,21 @@ def _embedding(make_embedding) -> torch.nn.Module:
     return make_embedding()
 
 
-def quick_protonet(make_embedding=None, *, labels=None, dtype=None, seed=0, **kwargs):
+def quick_protonet(
+    make_embedding=None, *, labels=None, dtype=None, data=None, seed=0, **kwargs
+):
     """``(model, x, y)``: an ``EquineProtonet`` over ``make_embedding()`` (by default
     a ``BasicEmbeddingModel``) built with ``kwargs`` and trained for 5 episodes on
-    ``separable_dataset()``, with class ``k`` labelled ``labels[k]`` when given.
-    Torch is seeded with ``seed`` first; the model and ``x`` are cast to ``dtype``
-    when given. ``y`` holds the float labels it trained on."""
+    ``data`` (``x`` and int64 class indices; by default ``separable_dataset()``),
+    with class ``k`` labelled ``labels[k]`` when given. Torch is seeded with ``seed``
+    first; the model and ``x`` are cast to ``dtype`` when given. ``y`` holds the
+    float labels it trained on."""
     torch.manual_seed(seed)
-    _, x, y = separable_dataset()
+    x, y = separable_dataset()[1:] if data is None else data
     y = (y if labels is None else torch.tensor(labels)[y]).float()
-    model = eq.EquineProtonet(_embedding(make_embedding), CLASSES, **kwargs)
+    model = eq.EquineProtonet(
+        _embedding(make_embedding), **{"emb_out_dim": CLASSES, **kwargs}
+    )
     if dtype is not None:
         model, x = model.to(dtype), x.to(dtype)
     model.train_model(
@@ -51,19 +56,21 @@ def quick_gp(
     vis_support=False,
     support_size=25,
     dtype=None,
+    data=None,
     seed=0,
     **kwargs,
 ):
     """``(model, x, y)``: an ``EquineGP`` with 16 random features over
     ``make_embedding()`` (by default a ``BasicEmbeddingModel``) built with ``kwargs``
-    and trained with SGD (lr 0.05) in batches of 32 for ``num_epochs`` on
-    ``separable_dataset()``. Torch is seeded with ``seed`` first; the model and ``x``
-    are cast to ``dtype`` when given. ``y`` holds the int64 class indices."""
+    and trained with SGD (lr 0.05) in batches of 32 for ``num_epochs`` on ``data``
+    (``x`` and int64 class indices; by default ``separable_dataset()``). Torch is
+    seeded with ``seed`` first; the model and ``x`` are cast to ``dtype`` when given.
+    ``y`` holds the int64 class indices."""
     torch.manual_seed(seed)
-    _, x, y = separable_dataset()
-    model = eq.EquineGP(
-        _embedding(make_embedding), CLASSES, CLASSES, num_random_features=16, **kwargs
-    )
+    x, y = separable_dataset()[1:] if data is None else data
+    settings = {"emb_out_dim": CLASSES, "num_classes": CLASSES}
+    settings |= {"num_random_features": 16, **kwargs}
+    model = eq.EquineGP(_embedding(make_embedding), **settings)
     if dtype is not None:
         model, x = model.to(dtype), x.to(dtype)
     model.train_model(

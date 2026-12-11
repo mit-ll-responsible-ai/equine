@@ -256,7 +256,8 @@ def assert_valid_prediction(
     assert torch.isfinite(out.ood_scores).all()
     assert torch.all(out.classes >= 0) and torch.all(out.classes <= 1)
     row_sums = out.classes.sum(dim=1)
-    assert torch.allclose(row_sums, torch.ones_like(row_sums), atol=1e-5)
+    atol = max(1e-5, 4 * torch.finfo(row_sums.dtype).eps)
+    assert torch.allclose(row_sums, torch.ones_like(row_sums), atol=atol)
     assert torch.all(out.ood_scores >= 0) and torch.all(out.ood_scores <= 1)
 
 

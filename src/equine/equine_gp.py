@@ -116,10 +116,13 @@ def _random_ortho(n: int, m: int) -> torch.Tensor:
      Returns
      -------
      torch.Tensor
-         The random orthonormal matrix.
+         The random orthonormal matrix, in the default dtype; it is drawn and
+         factored in the dtype that the default dtype and float32 promote to.
     """
-    q, _ = torch.linalg.qr(torch.randn(n, m))
-    return q
+    default = torch.get_default_dtype()
+    wide = torch.promote_types(default, torch.float32)
+    q, _ = torch.linalg.qr(torch.randn(n, m, dtype=wide))
+    return q.to(default)
 
 
 @beartype
@@ -314,14 +317,16 @@ class _Laplace(torch.nn.Module):
         Parameters
         ----------
         x : torch.Tensor
-            The feature-extractor output.
+            The feature-extractor output, cast to ``random_matrix``'s dtype.
 
         Returns
         -------
         torch.Tensor
             The projected features.
         """
-        return torch.nn.functional.linear(x, self.random_matrix)
+        return torch.nn.functional.linear(
+            x.to(self.random_matrix.dtype), self.random_matrix
+        )
 
     def reset_precision_matrix(self) -> None:
         """
@@ -657,8 +662,6 @@ class EquineGP(Equine):
     bound, and the GP's variance is not guaranteed to track how far an input is from
     the training data.
     """
-
-    temperature: torch.Tensor
 
     def __init__(
         self,

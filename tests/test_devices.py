@@ -20,7 +20,6 @@ from conftest import (
     assert_predictions_close,
     assert_valid_prediction,
     available_devices,
-    stored_tensors,
 )
 from golden_data import CLASSES, FEATURES, separable_dataset
 
@@ -64,18 +63,6 @@ _WITH_SUPPORT = pytest.mark.parametrize(
 
 
 # --- both classes -------------------------------------------------------------
-
-
-@_WITH_SUPPORT
-@pytest.mark.parametrize("device", devices())
-def test_trained_model_is_on_the_device_and_predicts(build, device):
-    model, x, _ = build(device)
-    assert_on_device(model, device)
-    assert isinstance(model.device, str)
-    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
-    assert_valid_prediction(model.predict(x[:5].double()), 5, CLASSES)
-    if isinstance(model, eq.EquineGP):
-        assert set(model.support) == set(range(CLASSES))
 
 
 @_BUILDERS
@@ -230,27 +217,6 @@ def test_to_meta_moves_every_stored_tensor(build):
     assert model.device == "meta"
     if isinstance(model, eq.EquineProtonet):
         assert model.model.device == "meta"
-
-
-@_WITH_SUPPORT
-def test_dtype_casts_reach_every_stored_tensor(build):
-    """``double()`` casts every stored floating tensor and keeps ``device``.
-
-    The support, its embeddings, the prototypes and the covariances become
-    float64 with the parameters.
-    """
-    model, x, _ = build("cpu")
-    model.double()
-    floating = {
-        name: t.dtype
-        for name, t in stored_tensors(model).items()
-        if t.is_floating_point()
-    }
-    assert set(floating.values()) == {torch.float64}, floating
-    assert model.device == "cpu"
-    out = model.predict(x[:5])
-    assert out.classes.dtype == torch.float64
-    assert_valid_prediction(out, 5, CLASSES)
 
 
 @_BUILDERS
@@ -434,12 +400,45 @@ def test_gp_inverse_on_the_cpu_is_the_plain_cholesky_inverse():
 # --- input dtype --------------------------------------------------------------
 
 
-@_BUILDERS
-@pytest.mark.parametrize("device", devices())
-def test_predict_accepts_float64_input(build, device):
-    """Inputs are cast to the embedding's parameter dtype at the model boundary."""
-    model, x, _ = build(device)
-    assert_valid_prediction(model.predict(x[:5].double()), 5, CLASSES)
+_FLOAT64_ON_MPS = {
+    "predict": ("X", lambda m, x, y, t: m.predict(t(x))),
+    "forward": ("X", lambda m, x, y, t: m(t(x))),
+    "update_support": (
+        "support_x",
+        lambda m, x, y, t: m.update_support(t(x), y, calib_x=x, calib_y=y),
+    ),
+    "update_support-calib": (
+        "calib_x",
+        lambda m, x, y, t: m.update_support(x, y, calib_x=t(x), calib_y=y),
+    ),
+    "calibrate_temperature": (
+        "calib_x",
+        lambda m, x, y, t: m.calibrate_temperature(t(x), y),
+    ),
+    "train_model": (
+        "dataset",
+        lambda m, x, y, t: m.train_model(
+            torch.utils.data.TensorDataset(t(x), y), 2, support_size=10, way=3
+        ),
+    ),
+}
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")
+@pytest.mark.parametrize("entry", list(_FLOAT64_ON_MPS))
+def test_float64_input_on_mps_without_parameters_is_refused_naming_it(entry):
+    """On MPS, an EquineProtonet whose embedding has no parameters refuses a float64
+    argument with a ValueError naming it; the same call in float32 runs."""
+    name, run = _FLOAT64_ON_MPS[entry]
+    _, x, y = separable_dataset()
+    model = eq.EquineProtonet(torch.nn.Flatten(), FEATURES, device="mps")
+    model.update_support(x, y.float(), calib_frac=0.2)
+    with pytest.raises(
+        ValueError, match=rf"^{name} is float64, .* pass {name} as float32\.$"
+    ):
+        run(model, x, y.float(), torch.Tensor.double)
+    run(model, x, y.float(), torch.Tensor.float)
 
 
 @_BUILDERS

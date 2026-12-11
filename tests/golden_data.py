@@ -28,10 +28,11 @@ QUERY_SEED = SEED + 1
 
 
 @contextlib.contextmanager
-def golden_dtype():
-    """Run the golden path in float64 (see the module docstring). Re-entrant."""
+def golden_dtype(dtype: torch.dtype = torch.float64):
+    """Run the golden path in float64 (see the module docstring), or a block under
+    another default ``dtype``. Re-entrant."""
     previous = torch.get_default_dtype()
-    torch.set_default_dtype(torch.float64)
+    torch.set_default_dtype(dtype)
     try:
         yield
     finally:

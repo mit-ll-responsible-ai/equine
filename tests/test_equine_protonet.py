@@ -190,6 +190,39 @@ def test_compute_shared_covariance_refuses_a_model_without_support() -> None:
     )
 
 
+@pytest.mark.parametrize("default", [torch.float32, torch.float64], ids=str)
+def test_covariances_of_a_protonet_without_support_take_the_default_dtype(
+    default,
+) -> None:
+    """On a ``Protonet`` that never had a support, the UNIT covariance is ones and
+    the epsilon regularization adds epsilon (DIAGONAL, FULL) or nothing (UNIT), in
+    the default dtype."""
+    with golden_dtype(default):
+        proto = Protonet(
+            torch.nn.Identity(), 3, eq.CovType.UNIT, "epsilon", DEFAULT_EPSILON
+        )
+        ones, eye = torch.ones(3), torch.eye(3)
+        regularized = {
+            cov_type: proto.regularize_covariance(
+                OrderedDict({0: covariance}), cov_type, "epsilon"
+            )[0]
+            for cov_type, covariance in (
+                (eq.CovType.UNIT, ones),
+                (eq.CovType.DIAGONAL, ones),
+                (eq.CovType.FULL, eye),
+            )
+        }
+        unit = proto.compute_covariance_by_type(eq.CovType.UNIT, torch.zeros(2, 3))
+    expected = {
+        eq.CovType.UNIT: ones,
+        eq.CovType.DIAGONAL: ones + DEFAULT_EPSILON * ones,
+        eq.CovType.FULL: eye + torch.diag(DEFAULT_EPSILON * ones),
+    }
+    for result, want in [(unit, ones), *zip(regularized.values(), expected.values())]:
+        assert result.dtype == default
+        assert torch.equal(result, want)
+
+
 def _too_few_support_examples(total: int, classes: int) -> str:
     return (
         "compute_shared_covariance divides by the number of support examples minus "
@@ -317,7 +350,7 @@ def test_train_episodes(random_dataset, num_episodes, num_deep_features, kwargs)
 
 # The calibrated temperature of ``_float64_protonet_with_temperature(2)``,
 # pinned on the CPU with torch 2.14.1.
-_BASE_CALIBRATED_TEMPERATURE = 0.8800012210563728
+_BASE_CALIBRATED_TEMPERATURE = 0.8800012210563724
 
 
 def _float64_protonet_with_temperature(

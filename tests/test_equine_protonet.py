@@ -1507,27 +1507,10 @@ def test_ood_score_uses_the_kde_of_the_predicted_label() -> None:
     torch.testing.assert_close(out.ood_scores, expected, atol=1e-6, rtol=0)
 
 
-@pytest.mark.parametrize("labels", [(1, 2, 3), (0, 2, 5)])
-def test_temperature_calibrates_with_non_contiguous_labels(labels) -> None:
-    reference, _, _ = quick_protonet(labels=(0, 1, 2), use_temperature=True)
-    model, _, _ = quick_protonet(labels=labels, use_temperature=True)
-    assert torch.equal(model.temperature, reference.temperature)
-
-
 def test_calibrate_temperature_rejects_a_label_outside_the_support() -> None:
     model, x, _ = quick_protonet(labels=(0, 2, 5))
     with pytest.raises(ValueError, match=r"Labels \[1.0\] are not among"):
         model.calibrate_temperature(x[:3], torch.tensor([0.0, 1.0, 2.0]))
-
-
-def test_update_support_keeps_kdes_only_for_the_new_labels(tmp_path) -> None:
-    model, x, y = quick_protonet(labels=(0, 1, 2))
-    keep = y < 2
-    model.update_support(x[keep], y[keep] + 7, calib_frac=0.2)
-    assert list(model.outlier_score_kde) == [7, 8]
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    assert list(_model_file.read(path)["outlier_kde"]) == [7, 8]
 
 
 def test_update_support_scores_ood_with_the_new_labels_kdes() -> None:

@@ -864,3 +864,8 @@
   with a `calib_frac` of at least 1.0 raised a `ValueError` about the way
   being above the number of labels, and with 0.0 scipy's `ValueError` after
   training. 0.1.8 had no `calib_x` or `min_kde_samples`.
+- `brier_skill_score` built its random-guess baseline in the default dtype, so
+  for float64 probabilities its result differed from the definition by up to
+  about 4e-7 (the largest difference over 2000 random inputs). The baseline
+  now has `y_hat`'s dtype; with float32 probabilities under the float32 default
+  dtype the result is unchanged.

@@ -14,9 +14,17 @@ from string import ascii_lowercase, digits
 
 import pytest
 import torch
-from hypothesis import strategies as st
+from hypothesis import settings, strategies as st
 
 import equine as eq
+
+# Every run draws the same examples; EQUINE_HYPOTHESIS_PROFILE=thorough draws random
+# ones, 1000 for each test that does not set its own max_examples (100 by default).
+settings.register_profile(
+    "thorough", max_examples=1000, deadline=None, derandomize=False
+)
+settings.register_profile("default", max_examples=100, deadline=None, derandomize=True)
+settings.load_profile(os.environ.get("EQUINE_HYPOTHESIS_PROFILE", "default"))
 
 
 def pytest_configure(config: pytest.Config) -> None:

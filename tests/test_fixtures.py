@@ -176,13 +176,30 @@ class _ProtonetWithoutOodDistance(eq.EquineProtonet):
 def test_subclass_without_ood_distance_refuses_a_file_with_the_setting(
     tmp_path,
 ) -> None:
-    """A file that holds ``ood_distance`` needs a class whose ``__init__`` takes
-    it, as for every saved setting."""
+    """A file that holds ``ood_distance`` is refused by a subclass whose
+    ``__init__`` does not take it, naming the parameter and the repair; a subclass
+    that takes it and passes it on loads the file and predicts as the model. A
+    file that also holds ``embedding_model`` gets the refusal of keys the class
+    does not accept."""
     model = _ProtonetWithoutOodDistance.load(_fixture("protonet_v4.eq"))
     path = str(tmp_path / "saved.eq")
     model.save(path)
     assert _model_file.read(path)["settings"]["ood_distance"] == "rmd_sqrt"
-    with pytest.raises(ValueError, match="does not accept, e.g. 'ood_distance'"):
+    with pytest.raises(
+        ValueError,
+        match=r"^_ProtonetWithoutOodDistance.__init__ does not take 'ood_distance', "
+        r".*; add each to _ProtonetWithoutOodDistance.__init__ and pass it on to "
+        r"EquineProtonet.__init__\.$",
+    ):
+        _ProtonetWithoutOodDistance.load(path)
+    expected = model.predict(fixture_query_batch())
+    output = _ProtonetRequiringOodDistance.load(path).predict(fixture_query_batch())
+    assert torch.equal(output.classes, expected.classes)
+    assert torch.equal(output.ood_scores, expected.ood_scores)
+    checkpoint = _model_file.read(path)
+    checkpoint["settings"]["embedding_model"] = 1
+    _model_file.write(path, checkpoint)
+    with pytest.raises(ValueError, match="does not accept, e.g. 'embedding_model'"):
         _ProtonetWithoutOodDistance.load(path)
 
 

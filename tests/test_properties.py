@@ -1,9 +1,10 @@
 # Copyright 2024, MASSACHUSETTS INSTITUTE OF TECHNOLOGY
 # Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
 # SPDX-License-Identifier: MIT
-"""One property per invariant of the models and the utilities. Each property runs
-on generated inputs; a ``_defects`` test runs it on fixed inputs named by defect id.
-Trained models are built once per set of options and copied for each use."""
+"""One property per invariant of the models, their files and the utilities. Each
+property runs on generated inputs; a ``_defects`` test runs it on fixed inputs named
+by defect id. Trained models are built once per set of options and copied for each
+use."""
 
 import contextlib
 import copy
@@ -47,6 +48,7 @@ BUILD = {
 both_kinds = pytest.mark.parametrize("kind", list(BUILD))
 F32, F64, BF16 = torch.float32, torch.float64, torch.bfloat16
 UNIT, FULL = eq.CovType.UNIT, eq.CovType.FULL
+NAN, INF = float("nan"), float("inf")
 COUNTER = itertools.count()
 # Beartype's refusal of an argument, raised only while contracts are on.
 CONTRACT = BeartypeCallHintParamViolation if __debug__ else ()
@@ -143,6 +145,13 @@ def assert_refusal(error):
     assert raised or isinstance(error, OSError), f"raised {error!r}"
 
 
+def poisoned(tensor, value):
+    """A float copy of ``tensor`` whose first entry is ``value``."""
+    result = tensor.detach().clone().float()
+    result.view(-1)[0] = value
+    return result
+
+
 def entries(kind, model, x, y, folder):
     """The public entry points ``train_model``, ``update_support``, ``calibrate``
     and ``save`` of the model ``kind`` as ``{name: (function, valid keyword
@@ -215,6 +224,50 @@ OPTIONS = {
 # Settings of the inner Protonet that a caller assigns after construction.
 ASSIGNED = [("pred_cov_type", UNIT), ("ood_cov_type", FULL), ("cov_reg_type", "shared")]
 ASSIGNED = st.none() | st.sampled_from([*ASSIGNED, ("epsilon", 0.5)])
+# A NaN or infinity and the index of the floating-point tensor it goes into (of
+# the GP's Laplace module, precision and the feature extractor's weights excluded,
+# or of the Protonet's head), or a state: the GP's precision matrix reset, or the
+# Protonet's support cut to one class ("state"), its first class cut to one example
+# fewer than pred_cov_type needs ("rows"), its examples cut to one feature fewer
+# ("width"), or its relative_mahal (even index) or use_temperature set to 1 ("flag").
+FAULTS = st.sampled_from([NAN, -INF, "state", "rows", "width", "flag"])
+FAULTS = st.tuples(FAULTS, st.integers())
+
+
+def factors(matrix):
+    """Whether ``matrix`` is finite, symmetric and has a Cholesky factor."""
+    finite = bool(torch.isfinite(matrix).all()) and torch.equal(matrix, matrix.mT)
+    return finite and not int(torch.linalg.cholesky_ex(matrix).info)
+
+
+def spoil(model, fault, index):
+    """Put ``fault`` (see ``FAULTS``) into ``model``'s entries in memory."""
+    inner, gp = model.model, isinstance(model, eq.EquineGP)
+    if isinstance(fault, str) and gp:
+        return inner.reset_precision_matrix()
+    if fault == "flag":
+        return setattr(model, ("relative_mahal", "use_temperature")[index % 2], 1)
+    if fault == "state":
+        label = next(iter(inner.support))
+        inner.support = {label: inner.support[label]}
+        model.outlier_score_kde = {label: model.outlier_score_kde[label]}
+        return
+    if fault == "rows":
+        label, examples = next(iter(inner.support.items()))
+        cut = examples[: int(inner.pred_cov_type != UNIT)]
+        inner.support = {**inner.support, label: cut}
+        return
+    if fault == "width":
+        inner.support = {k: examples[:, :-1] for k, examples in inner.support.items()}
+        return
+    weights = (inner if gp else inner.model_head).state_dict(keep_vars=True)
+    weights = [
+        w
+        for k, w in weights.items()
+        if w.is_floating_point() and "feature_ex" not in k and k != "precision"
+    ]
+    with torch.no_grad():
+        weights[index % len(weights)].view(-1)[0] = fault
 
 
 @both_kinds
@@ -223,13 +276,16 @@ ASSIGNED = st.none() | st.sampled_from([*ASSIGNED, ("epsilon", 0.5)])
     assigned=ASSIGNED,
     refit=st.booleans(),
     untrained=st.integers(0, 3).map(lambda draw: draw == 0),
+    fault=st.none(),
 )
-def test_round_trip(kind, options, assigned, refit, untrained):
+def test_round_trip(kind, options, assigned, refit, untrained, fault):
     """A calibrated model built with generated options, or an untrained one (a
     Protonet given its support), loads from its file, through either loader and
     again after a second save, with the same settings, stored tensors and
     predictions. With a setting (refitted or not) or an embedding buffer assigned
-    after training it does the same. A model that refuses to save writes no file."""
+    after training it does the same. A model that refuses to save writes no file,
+    with ValueError, or with a RuntimeError that save documents (untrained; or
+    LinAlgError for a precision or covariance that does not invert)."""
     only = PROTONET_OPTIONS if kind == "gp" else ["vis_support"]
     options = {key: value for key, value in options.items() if key not in only}
     make = None
@@ -261,11 +317,23 @@ def test_round_trip(kind, options, assigned, refit, untrained):
                 setattr(model.model, *assigned)
                 if refit:
                     model.update_support(x, y, calib_frac=0.2)
+        if fault is not None:
+            spoil(model, *fault)
         try:
             model.save(path)
-        except (ValueError, RuntimeError):
+        except (ValueError, RuntimeError) as err:
             assert os.listdir(folder) == []
+            gp = kind == "gp"
+            if isinstance(err, torch.linalg.LinAlgError):
+                matrices = (model.model.precision, model.model.covariance) if gp else ()
+                assert not all(map(factors, matrices)), (
+                    "LinAlgError for a Laplace that inverts"
+                )
+            elif isinstance(err, RuntimeError):
+                trained = model.model.num_data if gp else model.model.support
+                assert not trained, "save raised RuntimeError for a trained model"
             return
+        assert fault is None, "saved a model with a fault"
         for load in (type(model).load, eq.load_equine_model):
             loaded = load(path)
             assert_same_model(model, loaded, x)
@@ -274,18 +342,49 @@ def test_round_trip(kind, options, assigned, refit, untrained):
         assert_same_model(model, type(model).load(path), x)
 
 
+@both_kinds
+@given(
+    options=st.fixed_dictionaries({}, optional=OPTIONS),
+    assigned=ASSIGNED,
+    refit=st.booleans(),
+    untrained=st.integers(0, 3).map(lambda draw: draw == 0),
+    fault=FAULTS,
+)
+def test_save_refuses_a_fault(kind, options, assigned, refit, untrained, fault):
+    """``test_round_trip`` on a model given a fault (``FAULTS``): save refuses."""
+    run = test_round_trip.hypothesis.inner_test
+    run(kind, options, assigned, refit, untrained, fault)
+
+
 ROUND_TRIP = {
-    "int8-buffer-at-128": ("protonet", {"steps": [128, 128]}, None, False, False),
-    "unit-pred-cov-type": ("protonet", {}, ("pred_cov_type", UNIT), False, False),
-    "full-ood-cov-type": ("protonet", {}, ("ood_cov_type", FULL), False, False),
+    "int8-buffer-at-128": ("protonet", {"steps": [128, 128]}, None, False, False, None),
+    "unit-pred-cov-type": ("protonet", {}, ("pred_cov_type", UNIT), False, False, None),
+    "full-ood-cov-type": ("protonet", {}, ("ood_cov_type", FULL), False, False, None),
     "unit-pred-cov-type-pooled-kde": (
         "protonet",
         {"min_kde_samples": 5},
         ("pred_cov_type", UNIT),
         False,
         False,
+        None,
     ),
-    "shared-cov-refit": ("protonet", {}, ("cov_reg_type", "shared"), True, False),
+    "shared-cov-refit": ("protonet", {}, ("cov_reg_type", "shared"), True, False, None),
+    "nan-laplace-weight": ("gp", {}, None, False, False, (NAN, 0)),
+    "infinite-head-weight": ("protonet", {}, None, False, False, (-INF, 0)),
+    "reset-precision-matrix": ("gp", {}, None, False, False, ("state", 0)),
+    "one-class-support": ("protonet", {}, None, False, False, ("state", 0)),
+    "one-support-row": ("protonet", {}, None, False, False, ("rows", 0)),
+    "no-support-rows-unit-cov": (
+        "protonet",
+        {"pred_cov_type": UNIT},
+        None,
+        False,
+        False,
+        ("rows", 0),
+    ),
+    "int-relative-mahal": ("protonet", {}, None, False, False, ("flag", 0)),
+    "int-use-temperature": ("protonet", {}, None, False, False, ("flag", 1)),
+    "narrow-support-rows": ("protonet", {}, None, False, False, ("width", 0)),
 }
 test_round_trip_defects = defects(test_round_trip, ROUND_TRIP)
 
@@ -530,6 +629,81 @@ def test_support_equivalence(kind, labels, start, step):
     assert torch.equal(model.get_prototypes(), fresh.get_prototypes())
     kept = getattr(model, "outlier_score_kde", model.get_support())
     assert list(kept) == list(model.get_support()) == sorted(set(sy.long().tolist()))
+
+
+@both_kinds
+@given(
+    where=st.integers(0, 999),
+    value=st.sampled_from(["drop", "nan", None, 0, -1, 1.5, True, "x", [], {}]),
+    fault=st.booleans(),
+)
+def test_file_robustness(kind, where, value, fault):
+    """A saved file with one entry (the one at the path ``where``, or number
+    ``where`` of all its entries) dropped, made NaN or replaced by ``value`` is
+    refused (a ValueError or LinAlgError that ``assert_refusal`` accepts) or loads
+    into a model with a training summary, outlier KDEs of its support's labels only
+    and valid predictions, by each loader; the class's loader loads what
+    load_equine_model loads; an I/O error while opening (``fault``) is raised as
+    itself; only that file is in the folder."""
+
+    def places(node):
+        for key, entry in node.items():
+            yield node, key
+            if isinstance(entry, dict):
+                yield from places(entry)
+
+    model, x, _ = trained(kind)
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "model.eq")
+        model.save(path)
+        checkpoint = _model_file.read(path)
+        spots = list(places(checkpoint))
+        node, key = spots[where % len(spots)] if isinstance(where, int) else ({}, 0)
+        if isinstance(where, str):
+            *keys, key = [int(k) if k.isdigit() else k for k in where.split("/")]
+            node = functools.reduce(lambda inner, k: inner.get(k, {}), keys, checkpoint)
+        nan = value == "nan"
+        if not fault and (key not in node or nan and not torch.is_tensor(node[key])):
+            reject()
+        if not fault and value == "drop":
+            del node[key]
+        elif not fault:
+            node[key] = poisoned(node[key], NAN) if nan else value
+        try:
+            _model_file.write(path, checkpoint)
+        except ValueError:
+            reject()
+        error = OSError(errno.EIO, "Input/output error")
+        failing = mock.patch.object(_model_file, "safe_open", side_effect=error)
+        content, loaded = open(path, "rb").read(), {}
+        for load in (eq.EquineGP.load, eq.EquineProtonet.load, eq.load_equine_model):
+            try:
+                with failing if fault else contextlib.nullcontext():
+                    other = load(path)
+                    out = other.predict(x)
+            except Exception as error:
+                wanted = OSError if fault else (ValueError, torch.linalg.LinAlgError)
+                assert isinstance(error, wanted), f"raised {error!r}"
+                if not fault:
+                    assert_refusal(error)
+                loaded[load] = False
+                continue
+            assert not fault
+            assert isinstance(other.train_summary["modelType"], str)
+            assert_valid(out, len(x), out.classes.shape[1])
+            kdes = getattr(other, "outlier_score_kde", None)
+            assert kdes is None or set(kdes) <= set(other.get_support())
+            loaded[load] = True
+        assert loaded[type(model).load] or not loaded[eq.load_equine_model]
+        assert os.listdir(folder) == ["model.eq"]
+        assert open(path, "rb").read() == content
+
+
+FILE_ROBUSTNESS = {
+    "io-error-while-opening": ("gp", 0, None, True),
+    "gp-num-data-none": ("gp", "num_data", None, False),
+}
+test_file_robustness_defects = defects(test_file_robustness, FILE_ROBUSTNESS)
 
 
 @both_kinds

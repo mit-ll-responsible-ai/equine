@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 import contextlib
+import os
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Callable
@@ -295,25 +296,25 @@ class Equine(torch.nn.Module, ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def save(self, path: str) -> None:
+    def save(self, path: str | os.PathLike[str]) -> None:
         """
         Upon implementation, save the model to the given file path.
 
         Parameters
         ----------
-        path : str
+        path : str | os.PathLike[str]
             File path to save the model to.
         """
         raise NotImplementedError
 
     @classmethod
-    def load(cls, path: str) -> Self:
+    def load(cls, path: str | os.PathLike[str]) -> Self:
         """
         Upon implementation, load the model from the given file path.
 
         Parameters
         ----------
-        path : str
+        path : str | os.PathLike[str]
             File path to load the model from.
 
         Returns

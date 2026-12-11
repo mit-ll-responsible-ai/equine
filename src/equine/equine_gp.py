@@ -495,13 +495,24 @@ class _Laplace(torch.nn.Module):
         rff), the same tensor ``EquineGP.compute_embeddings`` returns, except that a
         single unbatched example gets a batch dimension of one here. Requires
         ``set_training_params`` to have been called; ``EquineGP.forward``,
-        ``predict`` and ``calibrate_model`` check that before they call it.
+        ``predict`` and ``calibrate_model`` check that before they call it. In
+        training mode the rows of ``x`` (one for a 0-d or 1-D ``x``) are checked
+        against ``num_data`` before the feature extractor runs.
 
         Returns
         -------
         tuple[torch.Tensor, torch.Tensor]
             The logits ``forward(x)`` returns and the post-``rff`` features.
         """
+        rows = x.shape[0] if x.dim() > 1 else 1
+        if self.training and self._seen_count + rows > self.num_data:
+            raise RuntimeError(
+                "Did not reset precision matrix at start of epoch: it holds "
+                f"{self._seen_count} of the training set's {self.num_data} rows "
+                f"and this training-mode batch has {rows} more. Call "
+                "model.eval() to predict or calibrate, and train with "
+                "EquineGP.train_model."
+            )
         f = _embed(self.feature_extractor, x, support or {}, name)
         f_reduc = self.normalize(self.jl(f))
         if f_reduc.dim() == 1:
@@ -522,11 +533,8 @@ class _Laplace(torch.nn.Module):
                 self.precision.addmm_(k_detached.t(), k_detached)
             # Marks any covariance cached since the last reset as stale.
             self.recompute_covariance = True
-            self.seen_data += k.shape[0]
-            self._seen_count += k.shape[0]
-
-            if self._seen_count > self.num_data:
-                raise RuntimeError("Did not reset precision matrix at start of epoch")
+            self.seen_data += rows
+            self._seen_count += rows
         else:
             if self._seen_count <= self.num_data - self.train_batch_size:
                 raise RuntimeError("Not seen sufficient data for precision matrix")
@@ -1485,6 +1493,11 @@ class EquineGP(Equine):
             buffers are then unchanged. Also if the embeddings of ``X`` hold a NaN
             or infinite value, or ``X`` is input the model cannot use (see
             ``Equine``).
+        RuntimeError
+            In training mode, if the batch would take the rows in the Laplace
+            precision matrix above the training set's size (every batch does after
+            ``train_model``), before the embedding model runs; the model is then
+            unchanged.
         """
         _require_examples(X, "forward")
         self._require_trained_for("forward")

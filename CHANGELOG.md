@@ -189,11 +189,8 @@
   temperature is not a finite number above 0 (0.1.x calibration could drive it
   below zero, which reverses the class ranking), naming how to set it in the
   file, and one whose precision matrix does not invert to a positive-definite
-  covariance. The upgrade also rewrites a format 2 or 3 file, which development
-  builds wrote, with no `--recipe`: `python -m equine.upgrade FILE`, adding
-  `--import MODULE` when its recipe names an architecture that EQUINE does not
-  ship. Reading the old layout is deprecated: `equine.upgrade` is removed in a
-  later release.
+  covariance. A file written by a development build before format 4 is not
+  converted; save the model again, or retrain it.
 - `load_equine_model` accepts `embedding_model` (keyword-only), like
   `EquineProtonet.load` and `EquineGP.load`.
 - Requires `torch >= 2.14.1`, which has MPS kernels for the Cholesky
@@ -366,6 +363,9 @@
   and `support_size=` by keyword. A positional call emits a
   `DeprecationWarning` and then runs as the keyword call; it stops working in
   the next release (#215).
+- `equine.upgrade`: it converts files saved by EQUINE 0.1.x in this release and
+  is removed in the next release. Running it emits a `FutureWarning` (the
+  command line prints it).
 
 ### Removed
 - TorchScript in model files: `save(..., allow_executable=True)`,

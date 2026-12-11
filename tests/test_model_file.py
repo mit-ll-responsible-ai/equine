@@ -3,8 +3,10 @@
 # SPDX-License-Identifier: MIT
 """The model file format: what ``_model_file.encode`` writes and ``read`` accepts."""
 
+import errno
 import json
 import math
+import os
 import pickle
 import time
 from collections import OrderedDict
@@ -425,6 +427,64 @@ def test_write_follows_a_link_and_keeps_the_mode(tmp_path) -> None:
     assert link.is_symlink()
     assert (target.stat().st_mode & 0o777) == 0o640
     assert torch.equal(_model_file.read(str(target))["x"], torch.ones(2))
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX permission bits, which root bypasses",
+)
+def test_write_refuses_a_read_only_file_and_leaves_it_as_it_was(tmp_path) -> None:
+    checkpoint = {"equine_format_version": VERSION, "x": torch.ones(2)}
+    target = tmp_path / "target.eq"
+    _model_file.write(str(target), checkpoint)
+    target.chmod(0o440)
+    with pytest.raises(PermissionError):
+        _model_file.write(str(target), {**checkpoint, "x": torch.zeros(2)})
+    assert torch.equal(_model_file.read(str(target))["x"], torch.ones(2))
+    assert [path.name for path in tmp_path.iterdir()] == ["target.eq"]
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX permission bits, which root bypasses",
+)
+@pytest.mark.parametrize(
+    "parent, error, code",
+    [
+        ("read-only", PermissionError, errno.EACCES),
+        ("file", NotADirectoryError, errno.ENOTDIR),
+        ("missing", FileNotFoundError, errno.ENOENT),
+    ],
+)
+def test_write_names_the_path_its_directory_and_the_repair_when_it_cannot_create(
+    tmp_path, parent, error, code
+) -> None:
+    """A write that cannot create its new file, in a read-only directory, under a
+    path that is a file or in a directory that does not exist, raises the OSError of
+    that type and errno naming the path, its directory and the repair, and leaves the
+    directory as it was."""
+    folder = tmp_path / "folder"
+    if parent == "read-only":
+        folder.mkdir(mode=0o555)
+    elif parent == "file":
+        folder.write_bytes(b"")
+    path = str(folder / "m.eq")
+    with pytest.raises(OSError) as err:
+        _model_file.write(path, {"equine_format_version": VERSION})
+    assert type(err.value) is error and err.value.errno == code
+    assert f"Cannot save to '{path}': no file can be created in '{folder}'" in str(
+        err.value
+    )
+    assert str(err.value).endswith("; save to a path in a directory you can write.")
+    assert [p.name for p in tmp_path.iterdir()] == ["folder"] * (parent != "missing")
+    assert parent != "read-only" or not any(folder.iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="os.pathconf is POSIX only")
+def test_write_takes_the_longest_file_name_its_directory_takes(tmp_path) -> None:
+    name = "m" * (os.pathconf(tmp_path, "PC_NAME_MAX") - 3) + ".eq"
+    _model_file.write(str(tmp_path / name), {"equine_format_version": VERSION})
+    assert [p.name for p in tmp_path.iterdir()] == [name]
 
 
 def test_a_save_refused_while_encoding_leaves_the_file_as_it_was(tmp_path) -> None:

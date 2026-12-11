@@ -203,7 +203,8 @@ def _current_layout(checkpoint: dict[str, Any]) -> dict[str, Any]:
         If the precision cannot be inverted, or its inverse is not a finite,
         symmetric, positive-definite matrix.
     ValueError
-        If an entry of the checkpoint holds a meta tensor.
+        If an entry of the checkpoint holds a meta tensor, or an outlier KDE has
+        unequal weights.
     """
     out = dict(checkpoint)
     out.pop("embed_jit_save", None)
@@ -241,7 +242,9 @@ def _current_layout(checkpoint: dict[str, Any]) -> dict[str, Any]:
         out["support"] = {int(label): x for label, x in out["support"].items()}
     if isinstance(out.get("outlier_kde"), dict):
         out["outlier_kde"] = {
-            int(label): _kde_to_state(kde) if isinstance(kde, gaussian_kde) else kde
+            int(label): _kde_to_state(kde, f"outlier_kde[{label}]")
+            if isinstance(kde, gaussian_kde)
+            else kde
             for label, kde in out["outlier_kde"].items()
         }
     for key in ("feature_names", "label_names"):

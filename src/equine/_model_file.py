@@ -16,11 +16,15 @@ that is not a string (or whose only key is a tag name), ``{"__odict__": {"items"
 ``{"__size__": [...]}`` for a ``torch.Size``.
 """
 
+import contextlib
 import json
 import math
+import os
 import re
+import shutil
 from collections import Counter, OrderedDict
 from collections.abc import Mapping
+from secrets import token_hex
 from typing import Any
 
 import torch
@@ -259,11 +263,45 @@ def encode(
 
 
 def write(path: str, checkpoint: dict[str, Any]) -> None:
-    """Write ``checkpoint`` to ``path`` as a model file, opening ``path`` for writing
-    only once the file's bytes are built."""
+    """
+    Write ``checkpoint`` to ``path`` as a model file.
+
+    Once the file's bytes are built, they are written to a new file with a random
+    hidden name in the directory of the file ``path`` resolves to (following links),
+    flushed to disk, given the mode of the file they replace, and renamed over it. A
+    failed write leaves the file at ``path`` as it was and removes the new file.
+    Writing needs permission to write the directory, and the file at ``path`` when it
+    exists; an OSError creating the new file is raised as the same type and errno,
+    naming ``path``, the directory and the repair.
+    """
     data = to_bytes(checkpoint)
-    with open(path, "wb") as file:
-        file.write(data)
+    target = os.path.realpath(path)
+    replaces = os.path.exists(target)
+    if replaces:
+        # Raises PermissionError for a file the caller may not write.
+        os.close(os.open(target, os.O_WRONLY))
+    directory = os.path.dirname(target)
+    partial = os.path.join(directory, f".{token_hex(8)}.saving")
+    try:
+        file = open(partial, "xb")
+    except OSError as err:
+        raise type(err)(
+            err.errno,
+            f"Cannot save to '{path}': no file can be created in '{directory}' "
+            f"({err.strerror}); save to a path in a directory you can write.",
+        ) from err
+    try:
+        with file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        if replaces:
+            shutil.copymode(target, partial)
+        os.replace(partial, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(partial)
+        raise
 
 
 def to_bytes(checkpoint: dict[str, Any]) -> bytes:

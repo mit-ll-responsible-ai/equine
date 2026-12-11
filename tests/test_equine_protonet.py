@@ -913,6 +913,28 @@ def test_update_support_leaves_the_model_as_it_was_when_a_later_step_fails(
     assert model.get_label_names() is None
 
 
+def test_a_failed_train_model_leaves_an_untrained_model_in_eval_mode() -> None:
+    model, x, y = quick_protonet(cov_type=eq.CovType.DIAGONAL)
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        model.train_model(
+            torch.utils.data.TensorDataset(x, y),
+            num_episodes=2,
+            calib_frac=0.2,
+            support_size=10,
+            loss_fn=interrupt,
+        )
+    assert not any(module.training for module in model.modules())
+    assert len(model.support) == 0 and len(model.outlier_score_kde) == 0
+    assert model.prototypes.numel() == 0
+    copy.deepcopy(model)
+    model.update_support(x, y, calib_frac=0.2)
+    assert_valid_prediction(model.predict(x), len(x), CLASSES)
+
+
 def test_outlier_scores_keep_the_kdes_when_a_kde_fit_fails(monkeypatch) -> None:
     model, _, _ = quick_protonet()
     kdes = dict(model.outlier_score_kde)
@@ -1585,6 +1607,24 @@ def test_calibrate_temperature_needs_a_support() -> None:
         model.calibrate_temperature(x[:10], y[:10].float())
 
 
+def test_calibrate_temperature_restores_the_temperature_when_a_later_epoch_raises():
+    model, x, y = quick_protonet()
+    calls = []
+
+    def interrupt_the_second_epoch(*_):
+        calls.append(None)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+
+    model.model.register_forward_hook(interrupt_the_second_epoch)
+    with torch.no_grad():
+        model.temperature.fill_(0.5)
+    with pytest.raises(KeyboardInterrupt):
+        model.calibrate_temperature(x, y, num_calibration_epochs=2, calibration_lr=0.1)
+    assert model.temperature.item() == 0.5
+    assert not model.temperature.requires_grad
+
+
 def _hand_ood_distances(**kwargs) -> list[float]:
     """``_ood_dist_and_magnitude``'s OOD distances in float64 with unit diagonal
     covariances: class prototypes [0, 0] and [10, 10], global mean [0, 4]; the
@@ -1767,6 +1807,30 @@ def test_outlier_scores_follow_kde_weights() -> None:
 
     expected = _outlier_scores_per_sample(model, ood_dists, predictions)
     torch.testing.assert_close(ood_scores, expected, atol=1e-12, rtol=0)
+
+
+def test_save_refuses_a_kde_with_unequal_weights(tmp_path) -> None:
+    """save refuses a KDE with unequal weights and writes nothing; after
+    update_support, as the message says, the saved file predicts as the model
+    does."""
+    model, x, y = quick_protonet()
+    points = model.outlier_score_kde[0].dataset
+    weights = np.arange(1.0, points.shape[1] + 1)
+    model.outlier_score_kde[0] = gaussian_kde(points, weights=weights)
+    path = tmp_path / "model.eq"
+    with pytest.raises(
+        ValueError,
+        match=r"^Cannot save: outlier_score_kde\[0\] has unequal weights, which a "
+        "model file does not store; refit the outlier scores with update_support",
+    ):
+        model.save(str(path))
+    assert not path.exists()
+    model.update_support(x, y, calib_frac=0.2)
+    model.save(str(path))
+    loaded = eq.load_equine_model(str(path))
+    torch.testing.assert_close(
+        loaded.predict(x).ood_scores, model.predict(x).ood_scores
+    )
 
 
 def test_outlier_scores_refuse_a_kde_with_more_than_one_dimension() -> None:

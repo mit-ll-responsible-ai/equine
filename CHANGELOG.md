@@ -222,7 +222,10 @@
   complex32, int64, int32, int16, int8, uint8 and bool are stored), settings, a
   recipe, feature and label names and a summary that need more than 4 MiB of JSON
   (a recipe whose lists contain each other many levels deep can reach it), and a
-  model file header longer than 12 MiB.
+  model file header longer than 12 MiB. `EquineProtonet.save()` and
+  `equine.upgrade` refuse an outlier-score KDE whose weights are not all equal,
+  naming its label: a model file stores unweighted KDEs (EQUINE 0.1.8 pickled the
+  KDE with its weights; EQUINE fits only unweighted ones).
 - Loading refuses a header other than the ones `save` writes: a header longer
   than 12 MiB, other metadata, a newer format version, JSON that is not strict
   or is larger than 4 MiB, and a stored tensor referenced from more than one
@@ -514,7 +517,11 @@
   examples for `support_size` (one more when episodes run, for a query
   example) or fewer than 2 calibration examples, before training starts. Both failed inside scipy or partway through training, or silently
   dropped a class with no training examples (#184, #176).
-- A failed `EquineProtonet.update_support` leaves the model as it was.
+- A failed `update_support` leaves the model as it was, also when a
+  `KeyboardInterrupt` stops it. In 0.1.8 an error partway left an
+  `EquineProtonet` with the new support and the old outlier-score KDEs, and an
+  error in the embedding model left an `EquineGP` with the new support and the
+  old support embeddings and prototypes.
 - A Protonet class with a single support example got a NaN variance that
   prediction treated as zero distance, so every query was assigned to that
   class. A diagonal or full covariance now needs at least 2 examples per class,
@@ -555,8 +562,42 @@
   and prototypes, the Protonet's support embeddings, prototypes and
   covariances) kept autograd history, through which a trained GP also
   held its last epoch's training features. Training, `update_support` and
-  `load` now compute them without autograd, and a deep copy's GP
+  `load` now compute them without autograd, `update_support` stores the
+  support without the autograd history of `support_x`, and a deep copy's GP
   projection uses the copy's own random matrix (#250).
+- When an error or a `KeyboardInterrupt` stopped `EquineProtonet.train_model`
+  after its argument checks, the model kept whatever had changed by then. After
+  an error in an episode, or before the final support update replaced the last
+  episode's support, `predict` answered from that support with the previous
+  outlier-score KDEs (in training mode after an episode), a file saved from the
+  model predicted differently, and a model that had not been trained before
+  raised `AttributeError`. After an error in the outlier-score fit, the model
+  held the new support with the previous KDEs (one not trained before raised
+  `KeyError` in `predict`); after one in the temperature calibration or the
+  train summary, it held the new support and KDEs. Now the model is untrained:
+  it has no support and no outlier-score KDEs and every module is in eval mode,
+  so `forward`, `predict`, `calibrate_temperature` and `save` refuse it with a
+  message naming `update_support` or `train_model`, either of which repairs it.
+  The weights keep the optimizer steps taken before the error (#348).
+- An `EquineProtonet.calibrate_temperature` call that raised, or that a
+  `KeyboardInterrupt` stopped, left the temperature's `requires_grad` set and,
+  in a later epoch, the temperature partly calibrated. It now leaves the
+  temperature as it was, without gradients enabled, as `EquineGP.calibrate_model`
+  does.
+- `EquineProtonet.train_model` raised `RuntimeError: Trying to backward through
+  the graph a second time` from its second episode when the inputs of `dataset`
+  required grad. It now trains on them without their autograd history, and the
+  `calib_x` it returns has none.
+- `save()` wrote the file at `path` in place, so an error while writing (a full
+  disk, an interrupt) left a truncated file where the previous model was. It
+  now writes a new file next to the file `path` resolves to (following links),
+  flushes it to disk, gives it the mode of the file it replaces and renames it
+  over that file; a failed save leaves the old file as it was and removes the
+  new one. A file the caller may not write is refused with `PermissionError`,
+  as before. Saving also needs permission to write the directory: when the new
+  file cannot be created there, the `OSError` names `path`, the directory and
+  the repair. Other hard links to the old file keep the old content, and the
+  saved file has the owner, ACL and extended attributes of a new file.
 - `EquineGP.predict` and `EquineGP.forward` (`model(x)`) raised
   `RuntimeError` for a single unbatched example in eval mode; in training
   mode `forward` returned 1-D logits, counted the example's features as

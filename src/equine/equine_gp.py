@@ -1047,7 +1047,7 @@ class EquineGP(Equine):
             ``support_y`` hold different numbers of examples, or none; or
             ``support_y`` is not 1-D or holds a label that is not a whole number
             or not a class index (0 to ``num_classes - 1``). The model is then
-            unchanged.
+            unchanged, as it is when an embedding pass raises.
         """
         if args:
             raise TypeError(
@@ -1083,17 +1083,18 @@ class EquineGP(Equine):
 
             # Through the model boundary: on the device and, for floating support, in
             # the model's dtype.
-            self.support = OrderedDict(
-                (label, self._input_to_model(x)) for label, x in support.items()
+            support = OrderedDict(
+                (label, self._input_to_model(x).detach())
+                for label, x in support.items()
             )
 
             # Embedded without autograd: the result carries no graph.
             with torch.no_grad():
-                self.support_embeddings = OrderedDict(
-                    (label, self.compute_embeddings(x))
-                    for label, x in self.support.items()
+                embeddings = OrderedDict(
+                    (label, self.compute_embeddings(x)) for label, x in support.items()
                 )
-                self.prototypes = self._prototypes_from_embeddings()
+            self.support, self.support_embeddings = support, embeddings
+            self.prototypes = self._prototypes_from_embeddings()
 
     def compute_embeddings(self, x: torch.Tensor) -> torch.Tensor:
         """

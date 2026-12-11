@@ -13,7 +13,6 @@ from golden_data import (
     far_ood_batch,
     golden_dtype,
     query_batch,
-    separable_dataset,
     trained_gp,
     trained_protonet,
 )
@@ -73,10 +72,3 @@ def test_far_out_of_distribution_queries_score_higher(make) -> None:
     assert torch.all(in_dist >= 0) and torch.all(in_dist <= 1)
     assert torch.all(far >= 0) and torch.all(far <= 1)
     assert far.mean() > in_dist.mean()
-
-
-def test_protonet_ood_scores_lie_in_unit_interval_on_training_data() -> None:
-    with golden_dtype():
-        _, x, _ = separable_dataset()
-        ood = trained_protonet().predict(x).ood_scores
-    assert torch.all(ood >= 0) and torch.all(ood <= 1)

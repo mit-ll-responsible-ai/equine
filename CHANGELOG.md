@@ -465,6 +465,31 @@
   (`NotImplementedError` with a FULL covariance). A bfloat16 model computes its
   distances in float32 and returns float32 probabilities and OOD scores under
   any default dtype, as under the float32 default.
+- `EquineGP.train_model`, after each epoch's training pass, and
+  `EquineProtonet.train_model`, after its episodes, raise `ValueError` when
+  training made a parameter NaN or infinite, naming the parameter and the
+  repair: train a new model on inputs without NaN or infinite values, scaled to
+  a smaller range, or with a lower learning rate, and give a float16 model an
+  optimizer epsilon that float16 holds, such as `Adam(eps=1e-4)` (Adam's default
+  1e-8 is 0 in float16). The model is then untrained. EQUINE 0.1.8 returned such
+  an `EquineGP`, which `save` wrote and whose `predict` raised
+  `AssertionError: Precision matrix inversion failed!` (NaN probabilities and
+  OOD scores under `python -O`); a float16 `EquineProtonet` failed in its KDE
+  fit with scipy's `LinAlgError` (with `cov_type=CovType.FULL`,
+  `RuntimeError: expected scalar type Float but found Half`).
+- `EquineProtonet` raises `ValueError` when a distance from an embedding to a
+  prototype is NaN or infinite, naming the repair: inputs without NaN or
+  infinite values, scaled to a smaller range, or the model and X cast to
+  float64. In EQUINE 0.1.8 finite inputs whose embeddings lie so far apart that
+  their squared distance overflows (about 1e19 apart in float32) made `predict`
+  and `forward` return NaN probabilities and OOD scores, `update_support` raise
+  NumPy's `ValueError: array must not contain infs or NaNs`, and `train_model`
+  raise scipy's `LinAlgError` (with `cov_type=CovType.FULL`, torch's, from
+  `linalg.svd`).
+- With contracts on, `EquineGP.predict` checks that its OOD scores lie in
+  [0, 1] with one `torch.all`; EQUINE 0.1.8 used Python's `all()`, which reads
+  the scores back one at a time. With the rest of this release, a 4096-row
+  `predict` on MPS took about 0.8 s with `all()` and takes about 14 ms.
 - `train_summary["numTrainExamples"]` of a model that `train_model` never ran
   on is an empty list, in the model and in the file `save()` writes; for a
   trained model it is a list of labels and counts. EQUINE 0.1.8 set it to 0.
@@ -602,11 +627,11 @@
   values raised an icontract error (GP) or returned finite-looking scores
   (Protonet). Both models now raise `ValueError` in both cases; an embedding
   that maps NaN input to finite values keeps working. The non-finite check
-  also runs in `EquineProtonet.forward` and `calibrate_temperature` in eval
-  mode, and in the calibration pass of `EquineProtonet.train_model` and
-  `update_support`; `EquineGP.forward` does not run it (#219). `forward`
-  (`model(X)`) on an empty batch returned an empty tensor in both models; it
-  now raises `ValueError` in training and eval mode (#337).
+  also runs in `EquineGP.forward` (EQUINE 0.1.8 returned NaN logits there), in
+  `EquineProtonet.forward` and `calibrate_temperature`, and in the
+  calibration pass of `EquineProtonet.train_model` and `update_support` (#219).
+  `forward` (`model(X)`) on an empty batch returned an empty tensor in both
+  models; it now raises `ValueError` in training and eval mode (#337).
 - Checks written as `assert` were skipped under `python -O`. The GP's precision
   matrix checks raise `RuntimeError` (a failed inversion raises
   `torch.linalg.LinAlgError`), and support and episode sampling raise
@@ -747,14 +772,13 @@
   identity `train_model` starts each epoch from had the default dtype. Its
   covariance therefore had float32 accuracy (relative error up to about 5e-3
   on 200,000 rows). The precision matrix now takes the dtype that the GP's
-  weight dtype and the default dtype at `train_model` promote to. With the
-  float32 or float64 default, only models whose weights are wider than the
+  weight dtype, the default dtype at `train_model` and float32 promote to. With
+  the float32 or float64 default, only models whose weights are wider than the
   default change, such as float64 models with the float32 default: their
   probabilities and OOD scores change slightly (up to about 1e-3 on 200,000
   rows), predicted classes do not, and their saved files hold a float64
   precision matrix. Under a float16 or bfloat16 default, where the precision
-  was half precision, it is now float32 or wider unless the model has that
-  same dtype (#294).
+  was half precision, it is now float32 or wider (#294).
 - In a float16 or bfloat16 `EquineGP`, and in a float32 `EquineGP` trained
   under `torch.autocast`, each batch's precision update `k.t() @ k` ran in
   half precision. Its rounding could leave the precision matrix without
@@ -763,9 +787,7 @@
   scores. The update now runs in the precision's dtype and outside autocast
   (on accelerators it is an in-place `addmm_`, which autocast does not
   change): float32 for those models under the float32 default, and float64
-  under a float64 default. A half-precision model trained with its own dtype
-  as the default dtype keeps a half-precision precision matrix, which
-  `predict` cannot invert. When the precision holds NaN or infinite values, as
+  under a float64 default. When the precision holds NaN or infinite values, as
   after training that diverged, `predict` raises an error that says so, where
   the inversion could return a NaN or wrong inverse without an error (#297).
 - `EquineGP.train_model` left a precision matrix built while the weights were

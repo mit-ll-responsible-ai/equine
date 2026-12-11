@@ -115,6 +115,7 @@ branch = true
 
 [tool.coverage.report]
 omit = ["src/equine/_version.py"]
+precision = 2
 exclude_lines = [
        'pragma: no cover',
        'def __repr__',
@@ -140,7 +141,8 @@ reportUnnecessaryTypeIgnoreComment = true
 reportUnnecessaryIsInstance = false
 
 [tool.codespell]
-skip = 'docs/*'
+# notebook PNG outputs (base64)
+ignore-regex = '"image/png": "[^"]*"'
 
 [tool.tox]
 legacy_tox_ini = """
@@ -174,13 +176,13 @@ commands = pytest tests/ {posargs: -n auto --maxprocesses=4}
 
 [testenv:coverage]
 description = Runs test suite and measures test-coverage. Fails if coverage is 
-              below 97 percent. Run `tox -e coverage -- -n 0` to disable parallelization.
+              below 98 percent. Run `tox -e coverage -- -n 0` to disable parallelization.
 setenv = NUMBA_DISABLE_JIT=1
 usedevelop = true
 basepython = python3.11
 extras = tests
 deps = coverage[toml]
-commands = pytest --cov-report term-missing --cov-config=pyproject.toml --cov-fail-under=97 --cov=equine tests {posargs: -n auto --maxprocesses=4}
+commands = pytest --cov-report term-missing --cov-config=pyproject.toml --cov-fail-under=98 --cov=equine tests {posargs: -n auto --maxprocesses=4}
 
 
 [testenv:floors]
@@ -204,6 +206,7 @@ usedevelop = true
 basepython = python3.11
 extras =
 deps = pyright[nodejs]==1.1.414
+       nodejs-wheel-binaries==24.19.0
 
 commands = pyright src/ --level=error
            pyright --ignoreexternal --level=warning --verifytypes equine
@@ -230,7 +233,7 @@ deps={[testenv:format]deps}
 commands=
     ruff format src/ tests/ --diff --check
     ruff check src/ tests/
-    codespell src/
+    codespell src/ docs/
 
 [testenv:docs]
 description = Uses mkdocs to generate html for the docs. Stores the

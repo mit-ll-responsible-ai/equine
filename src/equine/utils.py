@@ -315,13 +315,16 @@ def _dtype_kind_mismatch(
 ) -> str | None:
     """
     Describe the first tensor whose dtype kind differs between ``expected``
-    (a module's tensors) and ``actual`` (weights from a file), if any.
+    (a module's tensors) and ``actual`` (weights from a file), or whose integer
+    or bool values lie outside the range of the module's dtype (0 to 1 for bool),
+    if any.
 
     ``load_state_dict`` converts each stored tensor to the dtype of the
     module's tensor without complaint, even floating-point weights into an
-    integer buffer. Extra-state entries, which it hands to ``set_extra_state``
-    unchanged, are skipped. The description's length does not depend on the
-    key names.
+    integer buffer, or an integer into a narrower one that wraps it. Extra-state
+    entries, which it hands to ``set_extra_state`` unchanged, and the values of
+    meta, quantized and sparse tensors are skipped. The description's length does
+    not depend on the key names.
     """
     for key, tensor in expected.items():
         stored = actual.get(key)
@@ -334,6 +337,23 @@ def _dtype_kind_mismatch(
             return (
                 f"{_truncate(repr(key), 80)} is {have} in the file but {want} in "
                 "the model"
+            )
+        if (
+            have != "integer or bool"
+            or stored.dtype == tensor.dtype
+            or stored.is_meta
+            or stored.is_quantized
+            or stored.layout != torch.strided
+            or not stored.numel()
+        ):
+            continue
+        values = stored.detach().cpu().numpy()
+        info = None if tensor.dtype == torch.bool else torch.iinfo(tensor.dtype)
+        low, high = (0, 1) if info is None else (info.min, info.max)
+        if int(values.min()) < low or int(values.max()) > high:
+            return (
+                f"{_truncate(repr(key), 80)} holds {stored.dtype} values in the "
+                f"file that {tensor.dtype} in the model cannot hold"
             )
     return None
 
@@ -1041,8 +1061,9 @@ def _recipe_problem(
     Returns None when it can. The recipe is built on the meta device (no memory) and
     checked before anything is allocated: the constructor must leave every tensor on the
     meta device, ``state_dict()`` (including ``get_extra_state``) must run there,
-    and the stored weights must match it in names, shapes and dtype kinds (see
-    ``_state_dict_mismatch`` and ``_dtype_kind_mismatch``). With ``live``, the module being saved, its submodules
+    and the stored weights must match it in names, shapes and dtype kinds, with
+    integer and bool values its dtypes hold (see ``_state_dict_mismatch`` and
+    ``_dtype_kind_mismatch``). With ``live``, the module being saved, its submodules
     must also match the rebuild. A recipe that cannot be built at all raises
     ``build_from_recipe``'s ValueError.
     """

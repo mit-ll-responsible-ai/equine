@@ -155,7 +155,7 @@ class Equine(torch.nn.Module, ABC):
         self.embedding_model = embedding_model
         self.head_layers = head_layers
         self.train_summary: dict[str, Any] = {
-            "numTrainExamples": 0,
+            "numTrainExamples": [],
             "dateTrained": "",
             "modelType": self.__class__.__name__,
         }

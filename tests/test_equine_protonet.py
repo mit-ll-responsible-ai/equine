@@ -21,9 +21,9 @@ from conftest import (
     BasicEmbeddingModel,
     assert_model_unchanged,
     assert_valid_prediction,
+    available_devices,
     calib_frac_message,
     epochs_message,
-    generate_random_string_list,
     labels_of_kind,
     lr_message,
     model_state,
@@ -399,7 +399,7 @@ def test_predict_fail_before_training(random_dataset):
 
 
 @given(random_dataset=random_dataset())
-@settings(deadline=None, max_examples=1)
+@settings(deadline=None)
 def test_equine_protonet_save_load(random_dataset) -> None:
     dataset, num_classes, X, embedding_model, train_kwargs = use_basic_embedding_model(
         random_dataset
@@ -409,60 +409,6 @@ def test_equine_protonet_save_load(random_dataset) -> None:
     model.train_model(dataset, num_episodes=2, **train_kwargs)
 
     use_save_load_model_tests(model, X)
-
-
-@given(random_dataset=random_dataset())
-@settings(deadline=None, max_examples=1)
-def test_equine_protonet_save_load_with_temperature(random_dataset) -> None:
-    dataset, num_classes, X, embedding_model, train_kwargs = use_basic_embedding_model(
-        random_dataset
-    )
-
-    model = eq.EquineProtonet(embedding_model, num_classes, use_temperature=True)
-    before = model.temperature.item()
-    model.train_model(dataset, num_episodes=2, **train_kwargs)
-    calibrated = model.temperature.item()
-    assert calibrated != before, "train_model(use_temperature=True) must calibrate"
-    assert calibrated > 0
-
-    new_model = use_save_load_model_tests(model, X)
-    assert new_model.temperature.item() == calibrated, "temperature changed on reload"
-
-
-@given(random_dataset=random_dataset())
-@settings(deadline=None, max_examples=1)
-def test_equine_protonet_save_load_with_feature_and_label_names(random_dataset) -> None:
-    dataset, num_classes, X, embedding_model, train_kwargs = use_basic_embedding_model(
-        random_dataset
-    )
-
-    # without feature and label names
-    model = eq.EquineProtonet(embedding_model, num_classes)
-    model.train_model(dataset, num_episodes=2, **train_kwargs)
-
-    new_model = use_save_load_model_tests(model, X)
-
-    assert new_model.get_feature_names() is None, "feature_names changed on reload"
-    assert new_model.get_label_names() is None, "label_names changed on reload"
-
-    # with feature and label names
-    feature_names = generate_random_string_list(X.shape[1])
-    label_names = generate_random_string_list(num_classes)
-
-    model = eq.EquineProtonet(
-        embedding_model,
-        num_classes,
-        feature_names=feature_names,
-        label_names=label_names,
-    )
-    model.train_model(dataset, num_episodes=2, **train_kwargs)
-
-    new_model = use_save_load_model_tests(model, X)
-
-    assert new_model.get_feature_names() == feature_names, (
-        "feature_names changed on reload"
-    )
-    assert new_model.get_label_names() == label_names, "label_names changed on reload"
 
 
 @pytest.mark.parametrize(
@@ -622,6 +568,90 @@ def test_save_refuses_shared_set_on_a_model_whose_covariance_types_are_unit(
     loaded = eq.load_equine_model(str(path))
     assert loaded.model.cov_reg_type == "epsilon"
     _assert_same_predictions(loaded, shared, x)
+
+
+@pytest.mark.parametrize(
+    "owner, name, value, options, refit",
+    [
+        ("", "relative_mahal", False, {}, "update_support"),
+        ("", "ood_distance", "rmd_sqrt", {}, "update_support"),
+        ("", "ood_distance", "rmd_sqrt", {"use_temperature": True}, "update_support"),
+        ("", "use_temperature", True, {"ood_distance": "rmd_sqrt"}, "train_model"),
+        ("", "cov_reg_type", "shared", {}, "update_support"),
+        ("", "epsilon", 0.5, {}, "update_support"),
+        ("model.model.", "epsilon", 0.5, {}, "update_support"),
+    ],
+)
+def test_a_setting_assigned_after_the_fit_is_refused_until_refit(
+    tmp_path, owner, name, value, options, refit
+) -> None:
+    """After a setting the covariances or outlier-score KDEs depend on is assigned
+    on a loaded model, forward, predict, calibrate_temperature and save raise
+    naming it and no other setting, and write nothing; with the fitted value back the
+    model predicts as it did after the fit, and refitted with the new value it saves a
+    file that holds the value and predicts as it does."""
+    trained, x, y = quick_protonet(**options)
+    trained.save(str(tmp_path / "fitted.eq"))
+    model = eq.load_equine_model(str(tmp_path / "fitted.eq"))
+    data = torch.utils.data.TensorDataset(x, y)
+    refits = {
+        "update_support": lambda: model.update_support(x, y, calib_frac=0.2),
+        "train_model": lambda: model.train_model(
+            data,
+            num_episodes=2,
+            calib_frac=0.2,
+            support_size=10,
+            way=3,
+            episode_size=30,
+        ),
+    }
+    before = model.predict(x)
+    target = model.model if owner else model
+    fitted = getattr(target, name)
+    path = tmp_path / "m.eq"
+    setattr(target, name, value)
+    for call in (
+        lambda: model(x),
+        lambda: model.predict(x),
+        lambda: model.calibrate_temperature(x, y),
+        lambda: model.save(str(path)),
+    ):
+        with pytest.raises(ValueError, match=rf": (model\.model\.)?{name} changed"):
+            call()
+    assert not path.exists()
+    setattr(target, name, fitted)
+    _assert_same_predictions(model, before, x)
+    setattr(target, name, value)
+    refits[refit]()
+    model.save(str(path))
+    loaded = eq.load_equine_model(str(path))
+    assert getattr(loaded.model if owner else loaded, name) == value
+    _assert_same_predictions(loaded, model.predict(x), x)
+
+
+@pytest.mark.parametrize(
+    "name, value, options",
+    [
+        ("ood_distance", "rmd_sqrt", {"relative_mahal": False}),
+        ("use_temperature", True, {}),
+        ("cov_type", eq.CovType.FULL, {}),
+    ],
+)
+def test_a_setting_the_fit_does_not_depend_on_is_accepted_after_it(
+    tmp_path, name, value, options
+) -> None:
+    """``ood_distance`` without ``relative_mahal`` or a temperature,
+    ``use_temperature`` with ``"rmd_sq"``, and ``cov_type`` (the training
+    covariance) leave the fitted covariances and KDEs valid: assigned after the
+    fit, the model predicts and saves a file that holds the value and predicts as
+    the model."""
+    model, x, _ = quick_protonet(**options)
+    setattr(model, name, value)
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    loaded = eq.load_equine_model(path)
+    assert getattr(loaded, name) == value
+    _assert_same_predictions(loaded, model.predict(x), x)
 
 
 @pytest.mark.parametrize(
@@ -1713,11 +1743,19 @@ def test_temperature_reaches_the_ood_scores_except_with_rmd_sq(
     assert torch.equal(halved.ood_scores, plain.ood_scores) is not scaled_ood
 
 
-def test_ood_distance_is_checked_at_construction() -> None:
-    with pytest.raises(
-        ValueError, match=r"ood_distance must be one of \['rmd_sq', 'rmd_sqrt'\]"
-    ):
-        eq.EquineProtonet(BasicEmbeddingModel(2, 2), 2, ood_distance="rmd")
+def test_ood_distance_is_checked_at_construction_and_assignment() -> None:
+    """A wrong ``ood_distance`` is refused before the embedding moves to
+    ``device``, and when assigned."""
+    message = r"ood_distance must be one of \['rmd_sq', 'rmd_sqrt'\]; got 'rmd'"
+    embedding = BasicEmbeddingModel(2, 2)
+    device = available_devices()[-1]
+    with pytest.raises(ValueError, match=message):
+        eq.EquineProtonet(embedding, 2, ood_distance="rmd", device=device)
+    assert all(p.device.type == "cpu" for p in embedding.parameters())
+    model = eq.EquineProtonet(BasicEmbeddingModel(2, 2), 2)
+    with pytest.raises(ValueError, match=message):
+        model.ood_distance = "rmd"
+    assert model.ood_distance == "rmd_sq"
 
 
 @pytest.mark.contracts

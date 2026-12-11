@@ -221,8 +221,10 @@
   not store (only float64, float32, float16, bfloat16, complex128, complex64,
   complex32, int64, int32, int16, int8, uint8 and bool are stored), settings, a
   recipe, feature and label names and a summary that need more than 4 MiB of JSON
-  (a recipe whose lists contain each other many levels deep can reach it), and a
-  model file header longer than 12 MiB. `EquineProtonet.save()` and
+  (a recipe whose lists contain each other many levels deep can reach it), a
+  model file header longer than 12 MiB, and an integer or bool tensor of the
+  embedding holding a value outside the range of the dtype its recipe builds
+  (loading refuses such a file too). `EquineProtonet.save()` and
   `equine.upgrade` refuse an outlier-score KDE whose weights are not all equal,
   naming its label: a model file stores unweighted KDEs (EQUINE 0.1.8 pickled the
   KDE with its weights; EQUINE fits only unweighted ones).
@@ -282,8 +284,9 @@
   subclass whose `__init__` does not take `ood_distance` loads files without
   the setting; like every saved setting, a file that holds it needs a class
   whose `__init__` takes it. The outlier-score KDEs are fitted for the
-  statistic in use: after changing `ood_distance` on a model, refit them with
-  `update_support` or `train_model` (#210).
+  statistic in use: a fitted model refuses to predict or save after
+  `ood_distance` changes (see below), and assigning a value other than
+  `"rmd_sq"` or `"rmd_sqrt"` raises `ValueError` (#210).
 - A model file with an `equine_format_version` newer than this EQUINE's is
   refused with "Unsupported EQUINE model format version N".
 - `Equine` declares `get_support()` and `update_support(support_x,
@@ -299,6 +302,26 @@
   read-only: assigning one raises `AttributeError`. In EQUINE 0.1.8 they were
   empty containers that the model never filled. `Equine.__init__` no longer
   creates these attributes; `EquineGP.__init__` creates its own (#214).
+- `EquineProtonet.cov_type`, `cov_reg_type` and `epsilon` read and set the
+  model's `Protonet` (`model.model`), and `cov_type` takes effect at the next
+  `train_model`; after a fit, a new `epsilon` or (unless `pred_cov_type` is
+  UNIT) `cov_reg_type` makes the model refuse to predict or save (see below). In
+  EQUINE 0.1.8 they were copies that an assignment changed without changing the
+  model, and `save()` wrote the copy of `cov_type`, so the loaded model trained
+  with another covariance than the saved one. A model file stores `epsilon`
+  (EQUINE 0.1.8 did not, so the loaded model used 1e-05).
+- After a fit (`train_model`, `update_support` or `load`), assigning a new
+  value to `relative_mahal`, to `ood_distance` with `relative_mahal`, to
+  `use_temperature` with `ood_distance="rmd_sqrt"`, or to the `pred_cov_type`,
+  `ood_cov_type`, `epsilon` or (unless `pred_cov_type` is UNIT) `cov_reg_type`
+  of `model.model` (also through `model.epsilon` and `model.cov_reg_type`)
+  makes `EquineProtonet.forward`, `predict`,
+  `calibrate_temperature` and `save` raise `ValueError` naming the setting,
+  until `update_support` or `train_model` refits the covariances and
+  outlier-score KDEs or the fitted value is assigned back. In EQUINE 0.1.8 the
+  model went on predicting with the covariances and KDEs of the old values
+  (`relative_mahal = False` on a trained model moved its OOD scores by up to
+  1.0).
 - `EquineProtonet.predict` computes the OOD scores of the examples
   predicted as one class in one batched pass, instead of one
   `gaussian_kde.integrate_box_1d` call per example. The scores are the
@@ -412,6 +435,9 @@
   (a type alias), which no EQUINE function used.
 
 ### Fixed
+- `train_summary["numTrainExamples"]` of a model that `train_model` never ran
+  on is an empty list, in the model and in the file `save()` writes; for a
+  trained model it is a list of labels and counts. EQUINE 0.1.8 set it to 0.
 - An `EquineProtonet` given its support with `update_support` alone (no
   `train_model`, e.g. on a frozen embedding) saved a file that
   `load_equine_model` refused with `Unknown model type ''`: `modelType` was

@@ -9,10 +9,9 @@ import math
 import os
 import tempfile
 import warnings
-from random import choice
-from string import ascii_lowercase, digits
 
 import pytest
+import safetensors.torch
 import torch
 from hypothesis import settings, strategies as st
 
@@ -53,6 +52,20 @@ def pytest_collection_modifyitems(
     for item in items:
         if item.get_closest_marker("contracts") is not None:
             item.add_marker(skip)
+
+
+def _saves_uint16() -> bool:
+    """Whether ``safetensors.torch.save`` writes a uint16 tensor."""
+    try:
+        safetensors.torch.save({"x": torch.zeros(1, dtype=torch.uint16)})
+    except KeyError:
+        return False
+    return True
+
+
+NEEDS_UINT16_SAVE = pytest.mark.skipif(
+    not _saves_uint16(), reason="needs a safetensors.torch.save that writes uint16"
+)
 
 
 def script_module(module: torch.nn.Module) -> torch.jit.ScriptModule:
@@ -425,12 +438,3 @@ def lr_message(value: object) -> str:
         "calibration_lr must be a finite float above 0 (not an int or a bool), such as "
         f"0.01 or 1.0; got {value!r}."
     )
-
-
-# return a list of random strings
-# based off https://stackoverflow.com/a/34485032
-def generate_random_string_list(list_length: int, str_length: int = 3):
-    chars = ascii_lowercase + digits
-    return [
-        "".join(choice(chars) for _ in range(str_length)) for _ in range(list_length)
-    ]

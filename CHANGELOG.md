@@ -464,6 +464,19 @@
   covariance matrix (1 GiB at 16384 rows in float32). Memory grows linearly
   with the batch size and large batches run faster; predictions are equal up
   to floating-point rounding (#181).
+- `EquineProtonet.update_support`, `load` and the final support of
+  `train_model` embed a class of 2**15 support examples or more in chunks of
+  2**14 examples instead of in one pass, so loading a 30.8 MiB file whose
+  support holds 1,000,000 examples, with a 256-wide `MLP`, peaks at 188 MiB
+  instead of 1,082 MiB on a Mac (arm64); for an embedding model whose output
+  for an example does not depend on the other examples in its batch, the
+  embeddings and predictions equal those of one pass up to rounding (the same
+  bits on the CPU on macOS in the cases measured; on Linux x86-64 with MKL, a
+  model with a class of 40,000 examples predicted the same bits with DIAGONAL
+  covariances and, with FULL ones, probabilities within 4.8e-7 and OOD scores
+  within 7.4e-5 of one pass, which itself moves them by up to 3.4e-6 and
+  2.1e-4 between 1 and 8 threads there; on MPS, the support embeddings of
+  some class sizes differ by rounding).
 - **Type annotations.** `load` on `Equine`, `EquineGP` and `EquineProtonet`
   is annotated to return `Self`, so a type checker reads
   `EquineProtonet.load(path)` as an `EquineProtonet` and `EquineGP.load(path)`

@@ -2600,6 +2600,29 @@ def test_a_changed_file_is_refused_naming_a_repair_that_loads(
         assert_same(model, loader(path), X)
 
 
+def test_a_file_whose_counters_have_4300_digits_is_refused_in_a_short_message(
+    tmp_path,
+) -> None:
+    """A GP file whose num_data and train_batch_size have 4,300 digits, Python's
+    default limit for converting an int to text, with seen_data not above their
+    difference, is refused by both loaders in under 1,000 characters showing the
+    first 80 digits of each; the model saved again loads."""
+    model, X = train_gp(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    _rewrite(path, num_data=9 * 10**4299, train_batch_size=10**4299)
+    shown = r"num_data \(90{79}\.\.\.\(truncated\)\) minus its train_batch_size "
+    for loader in (eq.EquineGP.load, eq.load_equine_model):
+        with pytest.raises(
+            ValueError, match=shown + r"\(10{79}\.\.\.\(truncated\)\)" + _RESAVE
+        ) as err:
+            loader(path)
+        assert len(str(err.value)) < 1000
+    model.save(path)
+    for loader in (eq.EquineGP.load, eq.load_equine_model):
+        assert_same(model, loader(path), X)
+
+
 def _support_of_width_7(ckpt: dict) -> None:
     ckpt["support"] = {label: torch.zeros(10, 7) for label in ckpt["support"]}
 

@@ -575,6 +575,536 @@ def test_a_half_precision_protonet_with_wide_classes_predicts_as_in_float32(
     assert agreement >= 0.95
 
 
+_REFIT_AFTER_CAST = re.escape(
+    "call update_support after casting, which rebuilds the covariances from the "
+    "cast model's embeddings"
+)
+
+
+def _cast_after_fitting(
+    device: str, dtype: torch.dtype, std: float, **options
+) -> tuple[eq.EquineProtonet, torch.Tensor, torch.Tensor]:
+    """A Protonet on an identity ``Linear(4, 4)`` given 40 support and 10
+    calibration examples per class of ``_spread_classes(std)`` in float32 by
+    ``update_support``, then cast to ``dtype``; with its calibration examples."""
+    x, y = _spread_classes(std, 40, seed=1)
+    calib_x, calib_y = _spread_classes(std, 10, seed=3)
+    model = eq.EquineProtonet(_identity_linear(), 4, device=device, **options)
+    torch.manual_seed(0)
+    model.update_support(x, y, calib_x=calib_x, calib_y=calib_y)
+    return model.to(dtype), calib_x, calib_y
+
+
+def _support_rows(model: eq.EquineProtonet) -> tuple[torch.Tensor, torch.Tensor]:
+    """The examples of ``model.get_support()`` and their labels."""
+    support = model.get_support()
+    labels = [torch.full((len(x),), label) for label, x in support.items()]
+    return torch.cat(list(support.values())), torch.cat(labels)
+
+
+def _assert_refit_predicts_as_fitted_in(
+    dtype, model, calib_x, calib_y, queries, scale=1.0, **options
+) -> None:
+    """``update_support`` with ``model``'s own support times ``scale`` makes ``model``
+    predict ``queries`` times ``scale`` with finite probabilities and OOD scores equal
+    to those of a model cast to ``dtype`` before it was given that support."""
+    support_x, support_y = _support_rows(model)
+    fresh = eq.EquineProtonet(_identity_linear(), 4, device=model.device, **options)
+    outputs = []
+    for refit in (model, fresh.to(dtype)):
+        torch.manual_seed(0)
+        refit.update_support(
+            support_x * scale, support_y, calib_x=calib_x * scale, calib_y=calib_y
+        )
+        outputs.append(refit.predict((queries * scale).to(dtype)))
+    out, reference = outputs
+    assert torch.isfinite(out.classes).all() and torch.isfinite(out.ood_scores).all()
+    assert torch.equal(out.classes, reference.classes)
+    assert torch.equal(out.ood_scores, reference.ood_scores)
+
+
+@pytest.mark.parametrize("device", available_devices())
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=str)
+@pytest.mark.parametrize(
+    "options",
+    [_FULL, {"ood_cov_type": eq.CovType.FULL}],
+    ids=["full", "full-ood-only"],
+)
+def test_a_full_protonet_cast_after_fitting_names_the_refit(
+    device, dtype, options
+) -> None:
+    """A Protonet with a FULL class or OOD covariance, given its support in float32
+    and cast to float16 or bfloat16, refuses to predict with a ValueError naming its
+    half-precision covariances and update_support after casting; given its own
+    support again by update_support, it predicts as a model cast before it was given
+    that support."""
+    model, calib_x, calib_y = _cast_after_fitting(device, dtype, 1.0, **options)
+    queries, _ = _spread_classes(1.0, 5, seed=2)
+    cause = re.escape(f"The covariances are {dtype}, as after casting a fitted model")
+    with pytest.raises(ValueError, match=f"^{cause}.*{_REFIT_AFTER_CAST}\\.$"):
+        model.predict(queries.to(dtype))
+    _assert_refit_predicts_as_fitted_in(
+        dtype, model, calib_x, calib_y, queries, **options
+    )
+
+
+@pytest.mark.parametrize("device", available_devices())
+@pytest.mark.parametrize(
+    "cause", ["overflow", "unit-overflow", "nan-query", "query-beyond-float16"]
+)
+def test_a_float16_protonet_cast_after_fitting_names_the_refit_when_its_distances_fail(
+    device, cause
+) -> None:
+    """A DIAGONAL (or UNIT) Protonet given its support in float32 and cast to float16
+    (its covariances finite in float16) raises the distances ValueError when its
+    float16 squared distances overflow (classes of standard deviation 100, 200 apart), a
+    query holds NaN, or a query of 1e5 embeds beyond float16's range; the message
+    names the float16 covariances, update_support after casting, and inputs without
+    NaN or infinite values whose embeddings float16 holds. Following it (with the
+    examples scaled by 1/16 for the query of 1e5) the model predicts as one cast
+    before it was given its support."""
+    std = 100.0 if cause.endswith("overflow") else 1.0
+    options = {"pred_cov_type": eq.CovType.UNIT} if cause == "unit-overflow" else {}
+    model, calib_x, calib_y = _cast_after_fitting(device, torch.float16, std, **options)
+    queries, _ = _spread_classes(std, 5, seed=2)
+    refused = queries.clone()
+    if cause == "nan-query":
+        refused[0, 0] = float("nan")
+    elif cause == "query-beyond-float16":
+        refused[0, 0] = queries[0, 0] = 1e5
+    message = (
+        r"^The torch\.float16 distances .* for torch\.float16\. The covariances are "
+        rf"torch\.float16, as after casting a fitted model: {_REFIT_AFTER_CAST}, and "
+        r"pass X and the support without NaN or infinite values and with embeddings "
+        r"within the range of torch\.float16\.$"
+    )
+    with pytest.raises(ValueError, match=message):
+        model.predict(refused.half())
+    scale = 1 / 16 if cause == "query-beyond-float16" else 1.0
+    _assert_refit_predicts_as_fitted_in(
+        torch.float16, model, calib_x, calib_y, queries, scale, **options
+    )
+
+
+@pytest.mark.parametrize("device", available_devices())
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64], ids=str)
+def test_a_query_too_far_from_the_prototypes_is_refused_naming_repairs_that_work(
+    device, dtype
+) -> None:
+    """A DIAGONAL Protonet with finite covariances refuses a query whose squared
+    distances overflow its dtype (1e20 from float32 prototypes, 1e160 from float64
+    ones), naming a repair that works: a float32 model and the queries cast to
+    float64 (a model on MPS moved to the CPU first) predict them; a float64 model
+    predicts the queries without that row."""
+    if device == "mps" and dtype == torch.float64:
+        pytest.skip("MPS does not hold float64")
+    x, y = _spread_classes(1.0, 20, seed=1)
+    model, fit = _fit_on(x.to(dtype), y, device, dtype, eq.CovType.DIAGONAL)
+    fit()
+    query = x[:3].to(dtype)
+    query[0, 0] = 1e20 if dtype == torch.float32 else 1e160
+    repair = (
+        r"or cast the model and X to float64 \(moving a model on MPS to the CPU "
+        r"first\)\.$"
+        if dtype == torch.float32
+        else r"and X without rows this far from the prototypes\.$"
+    )
+    message = (
+        r"the embeddings of X or of the support hold NaN or infinite values, or those "
+        rf"of X lie too far from the prototypes for {re.escape(str(dtype))}\. Pass X "
+        r"and the support without NaN or infinite values, " + repair
+    )
+    with pytest.raises(ValueError, match=message):
+        model.predict(query)
+    if dtype == torch.float32:
+        out = model.cpu().double().predict(query.double())
+    else:
+        out = model.predict(query[1:])
+    assert torch.isfinite(out.classes).all() and torch.isfinite(out.ood_scores).all()
+
+
+_NOT_FINITE_COVARIANCE = (
+    r"^The torch\.\w+ covariances hold NaN or infinite values: the support "
+    r"embeddings hold NaN or infinite values or lie too far apart for torch\.\w+, "
+    r"or a cast of the fitted model overflowed them\. Call update_support or "
+    r"train_model, which rebuild the covariances from the model's embeddings in "
+    r"torch\.\w+, with support examples without NaN or infinite values; if they lie "
+    r"too far apart for torch\.\w+, first scale them to a smaller range( or cast the "
+    r"model to float64 \(moving a model on MPS to the CPU first\))?\.$"
+)
+
+
+def _fit_on(x, y, device, dtype, cov_type, calib=None):
+    """A Protonet on an identity ``Linear(4, 4)`` with ``cov_type`` for prediction
+    and OOD, cast to ``dtype``, and a call that gives it ``x`` (or the examples
+    passed) as its support, calibrated on ``calib`` (default: the support)."""
+    options = {"pred_cov_type": cov_type, "ood_cov_type": cov_type}
+    model = eq.EquineProtonet(_identity_linear(), 4, device=device, **options)
+    model.to(dtype)
+
+    def fit(support_x=x):
+        calib_x, calib_y = (support_x, y) if calib is None else calib
+        torch.manual_seed(0)
+        model.update_support(support_x, y, calib_x=calib_x, calib_y=calib_y)
+
+    return model, fit
+
+
+def _float64_reference(x, y, device, cov_type):
+    """The predictions of a float64 model given ``x`` (in float64) as its support."""
+    reference, fit = _fit_on(x.double(), y, device, torch.float64, cov_type)
+    fit()
+    return reference.predict
+
+
+def _float32_fit_too_far_apart(device, cov_type):
+    x, y = _spread_classes(1e20, 20, seed=1)
+    model, fit = _fit_on(x, y, device, torch.float32, cov_type)
+    expected = _float64_reference(x, y, "cpu", cov_type)
+
+    def repair():
+        model.cpu().double()
+        fit(x.double())
+
+    return model, fit, repair, x[:5].double(), expected
+
+
+def _float32_fit_too_far_apart_scaled(device, cov_type):
+    x, y = _spread_classes(1e20, 20, seed=1)
+    model, fit = _fit_on(x, y, device, torch.float32, cov_type)
+    return model, fit, lambda: fit(x * 1e-19), x[:5] * 1e-19, None
+
+
+def _float64_fit_too_far_apart_scaled(device, cov_type):
+    x, y = _spread_classes(1.0, 20, seed=1)
+    x = x.double() * 1e160
+    model, fit = _fit_on(x, y, device, torch.float64, cov_type)
+    return model, fit, lambda: fit(x * 1e-150), x[:5] * 1e-150, None
+
+
+def _float64_fit_cast_to_float32(device, cov_type):
+    x, y = _spread_classes(1.0, 20, seed=1)
+    x = x.double() * 1e25
+    model, fit = _fit_on(x, y, device, torch.float64, cov_type)
+    fit()
+    expected = copy.deepcopy(model).predict
+    model.float()
+
+    def repair():
+        model.double()
+        fit()
+
+    return model, lambda: model.predict(x[:5].float()), repair, x[:5], expected
+
+
+def _cast_with_variances_above_65504(device, cov_type, cast):
+    x, y = _spread_classes(1000.0, 20, seed=1)
+    model, fit = _fit_on(x, y, device, torch.float32, cov_type)
+    fit()
+    cast(model)
+    support_x = _support_rows(model)[0]
+    dtype = next(model.embedding_model.parameters()).dtype
+    fresh, refit = _fit_on(support_x, y, device, dtype, cov_type)
+    refit()
+    return (
+        model,
+        lambda: model.predict(x[:5].to(dtype)),
+        lambda: fit(support_x),
+        x[:5].to(dtype),
+        fresh.predict,
+    )
+
+
+def _float16_cast(device, cov_type):
+    return _cast_with_variances_above_65504(device, cov_type, torch.nn.Module.half)
+
+
+def _float16_cast_back_to_float32(device, cov_type):
+    return _cast_with_variances_above_65504(
+        device, cov_type, lambda model: model.half().float()
+    )
+
+
+def _nan_support_row(device, cov_type):
+    x, y = _spread_classes(1.0, 20, seed=1)
+    calib = _spread_classes(1.0, 5, seed=3)
+    model, fit = _fit_on(x, y, device, torch.float32, cov_type, calib)
+    refused = x.clone()
+    refused[3, 0] = float("nan")
+    return model, lambda: fit(refused), fit, x[:5], None
+
+
+_COVARIANCE_SCENARIOS = {
+    "float32-fit": _float32_fit_too_far_apart,
+    "float32-fit-scaled": _float32_fit_too_far_apart_scaled,
+    "float64-fit-scaled": _float64_fit_too_far_apart_scaled,
+    "float64-cast": _float64_fit_cast_to_float32,
+    "float16-cast": _float16_cast,
+    "float16-cast-back-to-float32": _float16_cast_back_to_float32,
+    "nan-support-row": _nan_support_row,
+}
+_FITS_IN_FLOAT64 = ("float64-fit-scaled", "float64-cast")
+
+
+@pytest.mark.parametrize("device", available_devices())
+@pytest.mark.parametrize("cov_type", [eq.CovType.DIAGONAL, eq.CovType.FULL], ids=str)
+@pytest.mark.parametrize("case", list(_COVARIANCE_SCENARIOS))
+def test_a_covariance_its_dtype_does_not_hold_is_refused_naming_the_repair(
+    device, cov_type, case
+) -> None:
+    """A covariance holding NaN or infinite values is refused with a ValueError naming
+    its causes and the repair: support examples of standard deviation 1e20 fitted in
+    float32 (repaired by a float64 cast on the CPU, or by scaling them down), 1e160
+    apart in float64 (repaired by scaling, the message offering no float64 cast), a
+    float64 model fitted at 1e25 and cast to float32, a float32 model fitted at
+    standard deviation 1000 and cast to float16 (DIAGONAL) or to float16 and back to
+    float32, and a NaN support row. Following the repair, the model predicts finite
+    values; where a reference model is given the same support (a float64 model, or
+    one in the cast model's dtype given its support), its probabilities and OOD
+    scores are within 1e-12 of the reference's."""
+    if device == "mps" and case in _FITS_IN_FLOAT64:
+        pytest.skip("the scenario fits in float64, which MPS does not hold")
+    if case == "float16-cast" and cov_type == eq.CovType.FULL:
+        pytest.skip("a float16 FULL covariance is refused as half precision first")
+    model, refused, repair, queries, expected = _COVARIANCE_SCENARIOS[case](
+        device, cov_type
+    )
+    with pytest.raises(ValueError, match=_NOT_FINITE_COVARIANCE) as err:
+        refused()
+    offered = "cast the model to float64" in str(err.value)
+    assert offered == (case != "float64-fit-scaled")
+    repair()
+    out = model.predict(queries)
+    assert torch.isfinite(out.classes).all() and torch.isfinite(out.ood_scores).all()
+    if expected is not None:
+        reference = expected(queries)
+        torch.testing.assert_close(out.classes, reference.classes, rtol=0, atol=1e-12)
+        torch.testing.assert_close(
+            out.ood_scores, reference.ood_scores, rtol=0, atol=1e-12
+        )
+
+
+_NOT_POSITIVE_DEFINITE = (
+    r"^A covariance matrix is not positive definite even with a diagonal jitter of "
+    r"1\.2e-04 times its largest variance: it is singular or indefinite, as with an "
+    r"epsilon of 0 or below and a class whose support embeddings are all equal, or "
+    r"after a cast of the fitted model to a narrower dtype rounded it\. With an "
+    r"epsilon of 0 or below, set model\.epsilon to a positive value \(such as 1e-5\), "
+    r"then call update_support or train_model; after a cast, call update_support, "
+    r"which rebuilds the covariances from the cast model's embeddings\.$"
+)
+
+
+@pytest.mark.parametrize("device", available_devices())
+@pytest.mark.parametrize("cause", ["epsilon-0", "float16-round-trip"])
+def test_a_full_covariance_no_jitter_factors_names_its_causes_and_repair(
+    device, cause
+) -> None:
+    """A finite FULL covariance that no jitter lets factor raises LinAlgError naming
+    its causes and the repair: a class of one repeated row (its covariance exactly 0
+    on every backend) with an epsilon of 0, refused by update_support and repaired by
+    epsilon 1e-5; or four features within 0.01 of one another, whose float32
+    covariances a cast to float16 and back rounds to indefinite matrices, refused by
+    predict and repaired by update_support with the model's own support. Either
+    model then predicts finite values."""
+    if cause == "epsilon-0":
+        x, y = _spread_classes(1.0, 20, seed=1)
+        x[:20] = torch.tensor([1.0, 0.5, -0.25, 2.0])
+        calib = _spread_classes(1.0, 5, seed=3)
+        model, fit = _fit_on(x, y, device, torch.float32, eq.CovType.FULL, calib)
+        model.epsilon = 0.0
+        refused = fit
+    else:
+        gen = torch.Generator().manual_seed(0)
+        y = torch.arange(3).repeat_interleave(20).float()
+        x = torch.randn(60, 1, generator=gen) + 3 * y[:, None]
+        x = x + 0.01 * torch.randn(60, 4, generator=gen)
+        model, fit = _fit_on(x, y, device, torch.float32, eq.CovType.FULL)
+        fit()
+        model.half().float()
+
+        def refused():
+            model.predict(x[:5])
+
+    with pytest.raises(torch.linalg.LinAlgError, match=_NOT_POSITIVE_DEFINITE):
+        refused()
+    if cause == "epsilon-0":
+        model.epsilon = DEFAULT_EPSILON
+        fit()
+    else:
+        fit(_support_rows(model)[0])
+    out = model.predict(x[:5])
+    assert torch.isfinite(out.classes).all() and torch.isfinite(out.ood_scores).all()
+
+
+@pytest.mark.parametrize("device", available_devices())
+@pytest.mark.parametrize("cause", ["epsilon-0", "float16-cast-underflow"])
+def test_a_diagonal_variance_of_zero_names_its_cause_and_repair(device, cause) -> None:
+    """A DIAGONAL variance of 0 makes a distance NaN or infinite, and the distances
+    ValueError names its cause and repair: a class of one repeated row with an epsilon
+    of 0 (variances exactly 0 on every backend) is refused by update_support naming
+    model.epsilon, and with epsilon 1e-5 the model predicts finite values; a model
+    with epsilon 1e-9 fitted in float32 on classes of standard deviation 1e-5, whose
+    variances a cast to float16 rounds to 0, is refused by predict naming
+    update_support after casting, and following it the model predicts finite
+    values."""
+    if cause == "epsilon-0":
+        x, y = _spread_classes(1.0, 20, seed=1)
+        x[:20] = torch.tensor([1.0, 0.5, -0.25, 2.0])
+        calib = _spread_classes(1.0, 5, seed=3)
+        model, fit = _fit_on(x, y, device, torch.float32, eq.CovType.DIAGONAL, calib)
+        model.epsilon = 0.0
+        refused = fit
+        message = (
+            r"a variance of the covariances is 0 or below, as with an epsilon of 0 or "
+            r"below and a class whose support embeddings are all equal along a "
+            r"feature\. Set model\.epsilon to a positive value \(such as 1e-5\), then "
+            r"call update_support or train_model\.$"
+        )
+    else:
+        x, y = _spread_classes(1e-5, 40, seed=1)
+        calib = _spread_classes(1e-5, 10, seed=3)
+        model, fit = _fit_on(x, y, device, torch.float32, eq.CovType.DIAGONAL, calib)
+        model.epsilon = 1e-9
+        fit()
+        model.half()
+        x = x.half()
+
+        def refused():
+            model.predict(x[:5])
+
+        message = (
+            r"a variance of the torch\.float16 covariances is 0 or below, as after "
+            r"casting a fitted model rounded a small variance to 0\. The covariances "
+            rf"are torch\.float16: {_REFIT_AFTER_CAST}\.$"
+        )
+    with pytest.raises(ValueError, match=f"hold NaN or infinite values: {message}"):
+        refused()
+    if cause == "epsilon-0":
+        model.epsilon = DEFAULT_EPSILON
+        fit()
+    else:
+        fit(_support_rows(model)[0])
+    out = model.predict(x[:5])
+    assert torch.isfinite(out.classes).all() and torch.isfinite(out.ood_scores).all()
+
+
+def test_a_nan_in_calib_x_is_named_as_calib_x() -> None:
+    """update_support and calibrate_temperature refuse a calib_x row whose distances
+    to the prototypes are NaN naming calib_x, and accept it without the NaN."""
+    x, y = _spread_classes(1.0, 20, seed=1)
+    calib_x, calib_y = _spread_classes(1.0, 5, seed=3)
+    refused = calib_x.clone()
+    refused[2, 0] = float("nan")
+    model = eq.EquineProtonet(_identity_linear(), 4)
+    named = r"the embeddings of calib_x or of the support .* Pass calib_x and the "
+    with pytest.raises(ValueError, match=named):
+        model.update_support(x, y, calib_x=refused, calib_y=calib_y)
+    model.update_support(x, y, calib_x=calib_x, calib_y=calib_y)
+    with pytest.raises(ValueError, match=named):
+        model.calibrate_temperature(refused, calib_y)
+    model.calibrate_temperature(calib_x, calib_y)
+
+
+def test_a_nan_in_support_x_split_by_calib_frac_is_named_as_support_x() -> None:
+    """update_support under a seed takes the calibration split that
+    stratified_train_test_split draws for the labels under that seed. A NaN in a
+    support_x row of that split is refused naming support_x; support_x without it
+    is accepted."""
+    x, y = _spread_classes(1.0, 20, seed=1)
+    torch.manual_seed(0)
+    rows = torch.arange(60.0)[:, None]
+    calib_rows = eq.utils.stratified_train_test_split(rows, y, test_size=0.5)[1]
+    refused = x.clone()
+    refused[int(calib_rows[0, 0]), 0] = float("nan")
+    model = eq.EquineProtonet(_identity_linear(), 4)
+    with pytest.raises(
+        ValueError, match=r"the embeddings of support_x or of the support .* Pass "
+    ):
+        torch.manual_seed(0)
+        model.update_support(refused, y, calib_frac=0.5)
+    model.update_support(x, y, calib_frac=0.5)
+
+
+def _two_equal_features() -> tuple[torch.Tensor, torch.Tensor]:
+    """20 examples of each of 3 classes whose first two of 4 features are equal, and
+    their float labels."""
+    gen = torch.Generator().manual_seed(1)
+    y = torch.arange(3).repeat_interleave(20).float()
+    a = torch.randn(60, 1, generator=gen) + 3 * y[:, None]
+    return torch.cat([a, a, torch.randn(60, 2, generator=gen)], dim=1), y
+
+
+_FAR_ALONG_EQUAL_FEATURES = torch.tensor([1e17, -1e17])
+
+
+def test_a_calib_x_row_whose_ood_distance_overflows_is_named_as_calib_x() -> None:
+    """A calib_x row 1e17 from the support along the direction in which two equal
+    support features leave the FULL global covariance only its epsilon: its class
+    distances are finite and its OOD distance overflows float32. update_support
+    refuses it naming calib_x, and accepts the calibration set without it."""
+    x, y = _two_equal_features()
+    refused = x.clone()
+    refused[0, :2] = _FAR_ALONG_EQUAL_FEATURES
+    model = eq.EquineProtonet(torch.nn.Identity(), 4, ood_cov_type=eq.CovType.FULL)
+    with pytest.raises(ValueError, match="the embeddings of calib_x or of the support"):
+        model.update_support(x, y, calib_x=refused, calib_y=y)
+    model.update_support(x, y, calib_x=x, calib_y=y)
+    with torch.no_grad():
+        _, dists = model.model(refused[:1])
+    assert torch.isfinite(dists).all()
+
+
+def test_a_dataset_calibration_row_whose_ood_distance_overflows_is_named_as_dataset() -> (
+    None
+):
+    """train_model under a seed takes the calibration split that
+    stratified_train_test_split draws for the labels under that seed. A row of that
+    split 1e17 from the others along the direction of two equal features refuses
+    naming dataset; the dataset without it trains."""
+    x, y = _two_equal_features()
+    torch.manual_seed(0)
+    rows = torch.arange(60.0)[:, None]
+    calib_rows = eq.utils.stratified_train_test_split(rows, y, test_size=0.2)[1]
+    refused = x.clone()
+    refused[int(calib_rows[0, 0]), :2] = _FAR_ALONG_EQUAL_FEATURES
+    model = eq.EquineProtonet(torch.nn.Identity(), 4, ood_cov_type=eq.CovType.FULL)
+
+    def train(rows):
+        torch.manual_seed(0)
+        model.train_model(
+            torch.utils.data.TensorDataset(rows, y), 0, calib_frac=0.2, support_size=10
+        )
+
+    with pytest.raises(ValueError, match="the embeddings of dataset or of the support"):
+        train(refused)
+    train(x)
+    assert_valid_prediction(model.predict(x[:5]), 5, 3)
+
+
+def test_a_nan_in_the_training_dataset_is_named_as_dataset() -> None:
+    """train_model on a dataset of NaN rows refuses naming dataset, and trains on
+    the dataset without them."""
+    x, y = _spread_classes(1.0, 40, seed=1)
+    model = eq.EquineProtonet(_identity_linear(), 4)
+
+    def train(rows):
+        torch.manual_seed(0)
+        model.train_model(
+            torch.utils.data.TensorDataset(rows, y),
+            num_episodes=1,
+            support_size=10,
+            episode_size=30,
+        )
+
+    with pytest.raises(
+        ValueError, match=r"the embeddings of dataset or of the support .* Pass dataset"
+    ):
+        train(torch.full_like(x, float("nan")))
+    train(x)
+    assert_valid_prediction(model.predict(x[:5]), 5, 3)
+
+
 def _protonet_warnings(caught) -> list[str]:
     """The messages of the warnings in ``caught`` raised in equine_protonet.py."""
     return [str(w.message) for w in caught if w.filename.endswith("equine_protonet.py")]
@@ -1602,7 +2132,7 @@ def test_the_calibration_pass_judges_rounding_by_the_ood_magnitudes(
     _, x, y = separable_dataset()
     model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
 
-    def near_one_thousandth(X_embeddings, predictions, distances):
+    def near_one_thousandth(X_embeddings, predictions, distances, name="X"):
         steps = torch.linspace(0.0, 1.0, len(X_embeddings), dtype=distances.dtype)
         ood_dists = 1e-3 + 1e-6 * steps
         return ood_dists, torch.full_like(ood_dists, 100.0)

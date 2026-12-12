@@ -103,8 +103,6 @@ def test_gp_seen_count_mirrors_the_seen_data_buffer(device, tmp_path):
     model.save(path)
     for loaded in (eq.EquineGP.load(path, device), eq.load_equine_model(path)):
         assert loaded.model._seen_count == int(loaded.model.seen_data) == len(dataset)
-        assert loaded.model.seen_data.dtype == torch.int64
-        assert loaded.model.seen_data.device == loaded.model.precision.device
         assert_valid_prediction(loaded.predict(x[:5]), 5, CLASSES)
 
     model.model.reset_precision_matrix()

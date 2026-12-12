@@ -393,15 +393,15 @@ def test_dict_keys_whose_hashes_repeat_are_refused_quickly(tmp_path) -> None:
     path = tmp_path / "m.eq"
     labels = {k: k for k in range(60_000)}
     _model_file.write(str(path), {"equine_format_version": VERSION, "x": labels})
-    start = time.perf_counter()
+    start = time.process_time()
     assert _model_file.read(str(path))["x"] == labels
-    read_time = time.perf_counter() - start
+    read_time = time.process_time() - start
     colliding = [[k * (2**61 - 1), 0] for k in range(1, 40_001)]
     _write_raw(path, {"equine_format_version": VERSION, "x": {"__items__": colliding}})
-    start = time.perf_counter()
+    start = time.process_time()
     with pytest.raises(ValueError, match="dict keys whose hashes repeat"):
         _model_file.read(str(path))
-    assert time.perf_counter() - start < 10 * read_time
+    assert time.process_time() - start < 10 * read_time
 
 
 def test_a_truncated_model_file_is_not_taken_for_an_old_format(tmp_path) -> None:

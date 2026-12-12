@@ -205,8 +205,13 @@
   `EquineGP` file's precision matrix. It refuses a file whose calibrated
   temperature is not a finite number above 0 (0.1.x calibration could drive it
   below zero, which reverses the class ranking), naming how to set it in the
-  file, and one whose precision matrix does not invert to a positive-definite
-  covariance. A refused file is left unchanged, and the refusal names a repair.
+  file, one whose precision matrix does not invert to a positive-definite
+  covariance, and one whose embedding holds a parameter with NaN or infinite
+  values or a buffer or tensor attribute with NaN values, naming them. EQUINE
+  0.1.8 loaded such a file: with NaN embedding weights, an `EquineProtonet`
+  predicted uniform class probabilities, and an `EquineGP` raised an error at
+  `predict` (under `python -O` it returned NaN probabilities and OOD scores).
+  A refused file is left unchanged, and the refusal names a repair.
   A file written by a development build before format 4 is not converted; save
   the model again, or retrain it.
 - Upgrading a file saved by EQUINE 0.1.x needs torch 2.15 or earlier, because
@@ -642,7 +647,10 @@
 - An `EquineProtonet` given its support with `update_support` alone (no
   `train_model`, e.g. on a frozen embedding) saved a file that
   `load_equine_model` refused with `Unknown model type ''`: `modelType` was
-  set only by `train_model`. It is now set when the model is built.
+  set only by `train_model`. It is now set when the model is built, and
+  `equine.upgrade` writes the class name (`EquineProtonet`, or `EquineGP` for
+  an `EquineGP` file) in place of an empty `modelType` in a 0.1.x file, so
+  `load_equine_model` loads the upgraded file.
 - `EquineProtonet.calibrate_temperature` and `EquineGP.calibrate_model` could
   drive the temperature to zero or below with more epochs or a larger
   learning rate, which reverses every class ranking. Both now keep it at or

@@ -235,6 +235,9 @@ def _current_layout(checkpoint: dict[str, Any]) -> dict[str, Any]:
     ``temperature`` tensor (a value that is not a finite number is stored as it is),
     and ``init_temperature`` the constructor's default, 1.0. An EquineGP's Laplace
     covariance is ``_covariance_from`` its precision, in the dtype it computes it in.
+    An empty ``modelType`` string in a dictionary ``train_summary`` becomes the name of
+    the class the layout loads as: EquineGP with a ``laplace_model_save``, else
+    EquineProtonet.
 
     Raises
     ------
@@ -292,7 +295,11 @@ def _current_layout(checkpoint: dict[str, Any]) -> dict[str, Any]:
             isinstance(names, np.ndarray) and names.ndim == 1
         ):  # anything else is left for the loader to report
             out[key] = [str(name) for name in names]
-    out["train_summary"] = _plain(out["train_summary"], "train_summary")
+    summary = out["train_summary"] = _plain(out["train_summary"], "train_summary")
+    model_type = summary.get("modelType") if isinstance(summary, dict) else None
+    if isinstance(model_type, str) and not model_type:
+        model_class = EquineGP if "laplace_model_save" in out else EquineProtonet
+        summary["modelType"] = model_class.__name__
     return out
 
 
@@ -382,6 +389,33 @@ def _weights_from_archive(
             f"{_ARCHITECTURE_REPAIR}."
         )
     return weights
+
+
+def _require_finite_weights(
+    weights: dict[str, Any], target: torch.nn.Module, path: str
+) -> None:
+    """
+    Raise unless the floating-point and complex ``weights`` taken from the file at
+    ``path`` for ``target`` hold only finite values for its parameters and no NaN for
+    its buffers.
+    """
+    parameters = dict(target.named_parameters())
+    found = []
+    for name, tensor in weights.items():
+        if not isinstance(tensor, torch.Tensor) or not (
+            tensor.is_floating_point() or tensor.is_complex()
+        ):
+            continue
+        finite = torch.isfinite(tensor) if name in parameters else ~tensor.isnan()
+        if not finite.all():
+            found.append(name)
+    if found:
+        raise ValueError(
+            f"'{path}' holds an embedding with NaN or infinite values in "
+            f"{', '.join(found[:5])}; it was left unchanged. Train a new model and "
+            "save it, or replace those values with finite ones in EQUINE 0.1.x, save "
+            "the model again and upgrade that file."
+        )
 
 
 def _first_float_dtype(module: torch.nn.Module) -> torch.dtype | None:
@@ -565,8 +599,9 @@ def _read_legacy(path: str) -> dict[str, Any]:
         checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     except Exception as err:
         raise ValueError(
-            f"'{path}' could not be read as a PyTorch file ({_describe_error(err)}). "
-            "Upgrade a file that EQUINE saved."
+            f"'{path}' could not be read as a PyTorch file "
+            f"({_truncate(_describe_error(err), 200)}). Upgrade a file that EQUINE "
+            "saved."
         ) from err
     if not isinstance(checkpoint, dict) or "train_summary" not in checkpoint:
         raise ValueError(
@@ -592,7 +627,7 @@ def _reason(err: Exception, partial: str, path: str) -> str:
     """
     ``err`` as one sentence for an upgrade error: the temp file named as
     ``path``, the loader's upgrade hint and the repairs it names for a file that
-    save() wrote (save, train, upgrade or load again) cut off,
+    save() wrote (save, train, build, upgrade or load again) cut off,
     the type named unless it is a ValueError (or the message is empty), and a final
     period.
     """
@@ -603,6 +638,8 @@ def _reason(err: Exception, partial: str, path: str) -> str:
         "; train a new model and save it",
         ". Save ",
         "; load the file with",
+        ". Load the file with",
+        "; build the model with",
     ):
         message = message.split(tail)[0]
     message = message.strip()
@@ -856,6 +893,15 @@ def _upgrade(
             "holds, so this file was not saved by an EQUINE version the upgrade "
             "converts. Save the model again with this EQUINE, or retrain it."
         )
+    notes: list[str] = []
+    blocks = _comparison_blocks(checkpoint, check_inputs)
+    if not blocks:
+        if not allow_unchecked:
+            raise ValueError(_NOTHING_TO_COMPARE_ERROR.format(path=path))
+        notes.append(_NOT_COMPARED_NOTE)
+    scripted = _load_archive(checkpoint["embed_jit_save"], path)
+    weights = _weights_from_archive(scripted, embedding_model)
+    _require_finite_weights(weights, embedding_model, path)
     try:
         current = _current_layout(checkpoint)
     except torch.linalg.LinAlgError as err:  # type: ignore
@@ -883,14 +929,7 @@ def _upgrade(
             "and a model file's temperature is a finite number above 0"
         )
         raise _unconverted(path, reason) from err
-    notes: list[str] = []
-    blocks = _comparison_blocks(current, check_inputs)
-    if not blocks:
-        if not allow_unchecked:
-            raise ValueError(_NOTHING_TO_COMPARE_ERROR.format(path=path))
-        notes.append(_NOT_COMPARED_NOTE)
-    scripted = _load_archive(checkpoint["embed_jit_save"], path)
-    embedding_model.load_state_dict(_weights_from_archive(scripted, embedding_model))
+    embedding_model.load_state_dict(weights)
     current.update(_embedding_checkpoint(embedding_model))
     _match_emb_out_dim(current, embedding_model, notes)
     try:
@@ -989,9 +1028,11 @@ def upgrade_model_file(
         positive-definite covariance, or a calibrated temperature that is not a
         finite number above 0, if the file holds ``contains_executable`` (no file
         from EQUINE 0.1.x does), if its TorchScript archive is not an ``io.BytesIO``
-        or does not load, if the file holds a value the current format does not
-        store or the loader refuses, if the rewritten file does not read back equal,
-        or if its embedding does not reproduce the archive's outputs.
+        or does not load, or holds a parameter with NaN or infinite values or a
+        buffer or tensor attribute with NaN values, if the file holds a value the
+        current format does not store or the loader refuses, if the rewritten file does
+        not read back equal, or if its embedding does not reproduce the archive's
+        outputs.
     OSError
         If writing the result, reading it back or moving it into place fails.
 

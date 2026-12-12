@@ -384,6 +384,166 @@ def test_upgrade_refuses_a_gp_whose_precision_cannot_be_inverted(
     assert [p.name for p in tmp_path.iterdir()] == ["legacy.eq"]
 
 
+# The repair a refusal of a 0.1.x file whose embedding holds NaN or infinite values
+# names.
+_NON_FINITE_REPAIR = (
+    "it was left unchanged. Train a new model and save it, or replace those values "
+    "with finite ones in EQUINE 0.1.x, save the model again and upgrade that file."
+)
+
+
+@pytest.mark.parametrize(
+    "kind, value",
+    [
+        ("protonet", float("nan")),
+        ("protonet", float("inf")),
+        ("protonet-buffer", float("nan")),
+        ("protonet-attribute", float("nan")),
+        ("gp", float("nan")),
+        ("gp-complex", complex(float("nan"), 0.0)),
+    ],
+    ids=[
+        "protonet-nan",
+        "protonet-inf",
+        "protonet-nan-buffer",
+        "protonet-nan-attribute",
+        "gp-nan-precision",
+        "gp-complex-nan",
+    ],
+)
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+def test_upgrade_refuses_an_embedding_holding_non_finite_values(
+    tmp_path, kind, value
+) -> None:
+    """A 0.1.x file whose embedding holds a NaN or infinite parameter (real or
+    complex), or a NaN buffer or tensor attribute that the supplied architecture
+    stores, is refused, naming the file, those tensors and the repair, and left
+    unchanged; an EquineGP whose precision matrix is NaN too gets the
+    same refusal.
+    Replacing those values with finite ones and saving the file again converts it
+    (the GP once its precision is finite too)."""
+
+    @eq.embedding_architecture("equine.tests.scaled")
+    class Scaled(BasicEmbeddingModel):
+        def __init__(self, tensor_dim: int, num_classes: int) -> None:
+            super().__init__(tensor_dim, num_classes)
+            self.register_buffer("scale", torch.ones(tensor_dim))
+
+        def forward(self, x):
+            return self.linear_relu_stack(x * self.scale)
+
+    class ScaledAttribute(BasicEmbeddingModel):
+        def __init__(self, tensor_dim: int, num_classes: int) -> None:
+            super().__init__(tensor_dim, num_classes)
+            self.scale = torch.ones(tensor_dim)
+
+        def forward(self, x):
+            return self.linear_relu_stack(x * self.scale)
+
+    @eq.embedding_architecture("equine.tests.complex_linear")
+    class ComplexLinear(torch.nn.Module):
+        def __init__(self, tensor_dim: int, num_classes: int) -> None:
+            super().__init__()
+            self.lin = torch.nn.Linear(tensor_dim, num_classes, dtype=torch.complex64)
+
+        def forward(self, x):
+            return self.lin(x.to(torch.complex64)).abs()
+
+    if kind == "gp":
+        model, X = _trained_gp()
+        write_legacy, architecture = _write_legacy_gp_file, BasicEmbeddingModel
+    elif kind == "gp-complex":
+        model, X = _trained_gp(ComplexLinear(6, 3))
+        write_legacy, architecture = _write_legacy_gp_file, ComplexLinear
+    else:
+        dataset, X = _tiny_dataset()
+        embedding = (ScaledAttribute if kind == "protonet-attribute" else Scaled)(6, 3)
+        model = eq.EquineProtonet(embedding, 3, ood_distance="rmd_sqrt")
+        model.train_model(
+            dataset,
+            num_episodes=5,
+            calib_frac=0.2,
+            support_size=10,
+            way=3,
+            episode_size=30,
+        )
+        write_legacy, architecture = _write_legacy_protonet_file, Scaled
+    embedding = model.embedding_model
+    tensors = dict(
+        itertools.chain(embedding.named_parameters(), embedding.named_buffers())
+    )
+    if isinstance(getattr(embedding, "scale", None), torch.Tensor):
+        tensors["scale"] = embedding.scale
+    spoiled = {
+        "protonet": ["linear_relu_stack.0.weight"],
+        "protonet-buffer": ["scale"],
+        "protonet-attribute": ["scale"],
+        "gp": [name for name, _ in embedding.named_parameters()],
+        "gp-complex": ["lin.weight"],
+    }[kind]
+    kept = {name: tensors[name].detach().clone() for name in spoiled}
+    precision = model.model.precision.clone() if kind == "gp" else None
+    with torch.no_grad():
+        for name in spoiled:
+            tensors[name].view(-1)[0] = value
+        if precision is not None:
+            model.model.precision.fill_(value)
+    path = tmp_path / "legacy.eq"
+    write_legacy(model, str(path))
+    before = path.read_bytes()
+
+    with pytest.raises(ValueError) as err:
+        upgrade_model_file(str(path), architecture(6, 3))
+
+    assert str(err.value) == (
+        f"'{path}' holds an embedding with NaN or infinite values in "
+        f"{', '.join(spoiled[:5])}; {_NON_FINITE_REPAIR}"
+    )
+    assert path.read_bytes() == before
+    with torch.no_grad():
+        for name in spoiled:
+            tensors[name].copy_(kept[name])
+    write_legacy(model, str(path))
+    if precision is not None:
+        with pytest.raises(ValueError, match=r"precision'\] does not invert"):
+            upgrade_model_file(str(path), architecture(6, 3))
+        model.model.precision.copy_(precision)
+        write_legacy(model, str(path))
+    assert upgrade_model_file(str(path), architecture(6, 3)) == str(path)
+    _assert_same_predictions(model, eq.load_equine_model(str(path)), X)
+
+
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+def test_upgrade_converts_an_embedding_whose_buffer_holds_infinities(tmp_path) -> None:
+    """A 0.1.x file whose embedding holds a buffer of minus infinities (a mask) is
+    converted, and the converted file predicts the same."""
+
+    @eq.embedding_architecture("equine.tests.masked")
+    class Masked(BasicEmbeddingModel):
+        def __init__(self, tensor_dim: int, num_classes: int) -> None:
+            super().__init__(tensor_dim, num_classes)
+            mask = torch.full((num_classes, num_classes), float("-inf")).triu(1)
+            self.register_buffer("mask", mask)
+
+        def forward(self, x):
+            h = self.linear_relu_stack(x)
+            return h + (h.unsqueeze(-2) + self.mask).softmax(-1).sum(-2)
+
+    dataset, X = _tiny_dataset()
+    model = eq.EquineProtonet(Masked(6, 3), 3, ood_distance="rmd_sqrt")
+    model.train_model(
+        dataset, num_episodes=5, calib_frac=0.2, support_size=10, way=3, episode_size=30
+    )
+    path = str(tmp_path / "legacy.eq")
+    _write_legacy_protonet_file(model, path)
+
+    assert upgrade_model_file(path, Masked(6, 3)) == path
+
+    reloaded = eq.load_equine_model(path)
+    assert torch.equal(reloaded.embedding_model.mask, model.embedding_model.mask)
+    _assert_same_predictions(model, reloaded, X)
+
+
 @pytest.mark.parametrize(
     "temperature, shown",
     [
@@ -1426,6 +1586,21 @@ _ARCHITECTURE = (
             id="unknown-setting",
         ),
         pytest.param(
+            *_PROTONET,
+            ["settings"],
+            lambda c: c["settings"].update(emb_out_dim=7),
+            "Model file's settings['emb_out_dim'] is not the 3 features its "
+            "embedding model outputs, which the model head takes.)",
+            id="emb-out-dim-not-the-embedding-width",
+        ),
+        pytest.param(
+            *_PROTONET,
+            ["train_summary"],
+            lambda c: c.update(train_summary=[""]),
+            "Model file has a malformed train_summary",
+            id="train-summary-not-a-dictionary",
+        ),
+        pytest.param(
             *_GP,
             ["train_summary"],
             lambda c: c["train_summary"].update(extra=_nested(_DEEPEST + 1)),
@@ -1481,7 +1656,7 @@ def test_a_refused_0_1_x_file_converts_once_the_named_value_is_changed(
     end = "); " + _ROUTE
     message = str(err.value)
     assert message.startswith(start + reason) and message.endswith(end), message
-    loader_repair = r"save\(\)|Save |[Tt]rain |load the file"
+    loader_repair = r"save\(\)|Save |[Tt]rain |[Ll]oad the file|[Bb]uild the model"
     assert not re.search(loader_repair, message[len(start) : -len(end)]), message
     assert Path(path).read_bytes() == before
     repaired = torch.load(path, map_location="cpu", weights_only=False)
@@ -1843,6 +2018,30 @@ def test_upgrade_refuses_a_file_that_is_not_an_equine_model(tmp_path) -> None:
 
     with pytest.warns(FutureWarning), pytest.raises(ValueError, match="not an EQUINE"):
         _upgrade(str(path))
+
+
+class _RaisesALongErrorWhenUnpickled:
+    """Unpickling it raises an AttributeError whose message is 10,000 characters."""
+
+    def __reduce__(self):
+        return (getattr, (0, "a" * 10_000))
+
+
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+def test_upgrade_cuts_a_long_unpickling_error_it_reports(tmp_path) -> None:
+    """A file whose unrestricted unpickling raises is refused with the error's first
+    200 characters."""
+    path = tmp_path / "long.eq"
+    torch.save({"value": _RaisesALongErrorWhenUnpickled()}, path)
+
+    with pytest.raises(ValueError) as err:
+        _upgrade(str(path))
+
+    shown = "AttributeError: 'int' object has no attribute '" + "a" * 153
+    assert str(err.value) == (
+        f"'{path}' could not be read as a PyTorch file ({shown}...(truncated)). "
+        "Upgrade a file that EQUINE saved."
+    )
 
 
 @pytest.mark.filterwarnings("ignore::FutureWarning")
@@ -3081,6 +3280,45 @@ def test_upgrade_of_a_file_saved_from_a_subclass(tmp_path, train, write_legacy) 
     _assert_same_predictions(model, reloaded, X)
 
 
+def _protonet_given_its_support_only():
+    """A Protonet over a frozen embedding given its support by update_support
+    alone."""
+    dataset, X = _tiny_dataset()
+    model = eq.EquineProtonet(BasicEmbeddingModel(6, 3), 3, ood_distance="rmd_sqrt")
+    model.eval()
+    model.update_support(*dataset.tensors, calib_frac=0.2)
+    return model, X
+
+
+@pytest.mark.parametrize(
+    "train, write_legacy",
+    [
+        (_protonet_given_its_support_only, _write_legacy_protonet_file),
+        (_trained_gp, _write_legacy_gp_file),
+    ],
+    ids=["protonet-support-only", "gp"],
+)
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+def test_upgrade_names_the_class_of_a_file_whose_model_type_is_empty(
+    tmp_path, train, write_legacy
+) -> None:
+    """A 0.1.x file whose train_summary holds an empty modelType is written with the
+    name of the class its layout converts to, and load_equine_model loads it."""
+    model, X = train()
+    model.train_summary["modelType"] = ""
+    path = str(tmp_path / "legacy.eq")
+    write_legacy(model, path)
+
+    assert _upgrade(path) == path
+
+    name = type(model).__name__
+    assert load_checkpoint(path)["train_summary"]["modelType"] == name
+    reloaded = eq.load_equine_model(path)
+    assert type(reloaded) is type(model)
+    assert reloaded.train_summary["modelType"] == name
+    _assert_same_predictions(model, reloaded, X)
+
+
 @pytest.mark.parametrize(
     "err, expected",
     [
@@ -3096,6 +3334,24 @@ def test_upgrade_of_a_file_saved_from_a_subclass(tmp_path, train, write_legacy) 
             ),
             "Model file's header is malformed (x).",
         ),
+        (
+            ValueError(
+                "Refusing to build the embedding recipe 'x' stored in the file: the "
+                "recipe does not match the weights. Load the file with "
+                "embedding_model= a module whose parameters and buffers match its "
+                "embedding weights, or save the model again from the code that "
+                "built it."
+            ),
+            "Refusing to build the embedding recipe 'x' stored in the file: the "
+            "recipe does not match the weights.",
+        ),
+        (
+            ValueError(
+                "Model file's settings['emb_out_dim'] is not the 3 features; build "
+                "the model with emb_out_dim=3, give it its support, and save it again."
+            ),
+            "Model file's settings['emb_out_dim'] is not the 3 features.",
+        ),
     ],
     ids=[
         "no-message",
@@ -3103,6 +3359,8 @@ def test_upgrade_of_a_file_saved_from_a_subclass(tmp_path, train, write_legacy) 
         "temp-path",
         "upgrade-hint",
         "malformed",
+        "recipe",
+        "emb-out-dim",
     ],
 )
 def test_upgrade_error_reasons_read_as_one_sentence(err, expected) -> None:

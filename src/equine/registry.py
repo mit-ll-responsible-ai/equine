@@ -27,7 +27,7 @@ import reprlib
 import threading
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, TypeVar
 
 import numpy as np
@@ -121,6 +121,23 @@ def _shown_key(key: Any) -> str:
         return _ERROR_REPR.repr(key)
     except ValueError:  # an int with too many digits to convert to str
         return f"<{type(key).__name__}>"
+
+
+class _Label(str):
+    """A part of a location that ``_location`` shows as it is."""
+
+
+def _location(root: str, keys: Iterable[Any]) -> str:
+    """
+    ``root`` followed by ``keys``: a ``_Label`` as it is, any other key in brackets as
+    at most 40 characters of ``_shown_key``. A location longer than 200 characters is
+    shown as its first and last 100 around "...".
+    """
+    text = root + "".join(
+        key if type(key) is _Label else f"[{_truncate(_shown_key(key), 40)}]"
+        for key in keys
+    )
+    return text if len(text) <= 200 else f"{text[:100]}...{text[-100:]}"
 
 
 def _shown_type_name(item_type: type) -> str:
@@ -233,8 +250,7 @@ def _check_plain(
     key_names = ["None" if kind is type(None) else kind.__name__ for kind in key_types]
 
     def where() -> str:
-        path = keys[0] + "".join(f"[{_shown_key(key)}]" for key in keys[1:])
-        return _truncate(path, 200)
+        return _location(keys[0], keys[1:])
 
     def items_of(item: Any) -> Iterator[tuple[Any, Any]] | None:
         """The ``(key, item)`` pairs of a plain container; None for a plain leaf."""

@@ -1694,9 +1694,7 @@ class EquineGP(Equine):
             "laplace_model_save": laplace_sd,
             "num_data": self.model.num_data,
             "settings": model_settings,
-            "support": {
-                int(label): x.detach().clone() for label, x in self.support.items()
-            },
+            "support": {int(label): x.detach() for label, x in self.support.items()},
             "temperature": self.temperature,
             "train_batch_size": self.model.train_batch_size,
             "train_summary": _plain_train_summary(self.train_summary),

@@ -51,7 +51,7 @@ BUILD = {
 }
 both_kinds = pytest.mark.parametrize("kind", list(BUILD))
 F32, F64, BF16 = torch.float32, torch.float64, torch.bfloat16
-UNIT, FULL = eq.CovType.UNIT, eq.CovType.FULL
+UNIT, DIAGONAL, FULL = eq.CovType
 NAN, INF = float("nan"), float("inf")
 COUNTER = itertools.count()
 # Beartype's refusal of an argument, raised only while contracts are on.
@@ -682,6 +682,57 @@ DTYPE_AND_DEVICE = {
     "protonet-float64-default": ("protonet", "cpu", F32, None, F64, F32),
 }
 test_dtype_and_device_defects = defects(test_dtype_and_device, DTYPE_AND_DEVICE)
+
+# The largest float16 class probability error allowed, per covariance type.
+HALF_TOLERANCE = {UNIT: 0.15, DIAGONAL: 0.01, FULL: 0.01}
+
+
+@given(
+    width=st.integers(2, 8),
+    scale=st.sampled_from([0.1, 1.0, 10.0, 30.0, 60.0]),
+    rows=st.integers(10, 96),
+    seed=st.integers(0, 99),
+    pred_cov_type=st.sampled_from(eq.CovType),
+    cov_reg_type=st.sampled_from(["epsilon", "shared"]),
+)
+def test_float16_protonet(width, scale, rows, seed, pred_cov_type, cov_reg_type):
+    """A float16 Protonet over an orthogonal ``Linear(width, width)`` embedding whose
+    weights equal a float32 copy's, given the copy's support (``rows`` examples per
+    class of standard deviation ``scale``, float16 values; for a FULL covariance at
+    least 4 per dimension) by update_support, predicts float32 class probabilities
+    within ``HALF_TOLERANCE`` of the copy's."""
+    if cov_reg_type == "shared" and pred_cov_type == UNIT:
+        reject()
+    if pred_cov_type == FULL and rows < 4 * width:
+        reject()
+    gen = torch.Generator().manual_seed(seed)
+    means = 2 * torch.randn(CLASSES, width, generator=gen)
+
+    def draw(count):
+        y = torch.arange(CLASSES).repeat_interleave(count)
+        x = scale * (means[y] + torch.randn(len(y), width, generator=gen))
+        return x.half().float(), y.float()
+
+    (sx, sy), (cx, cy), (x, _) = draw(rows), draw(20), draw(10)
+    torch.manual_seed(seed)
+    embedding = torch.nn.Linear(width, width)
+    torch.nn.init.orthogonal_(embedding.weight)
+    embedding = embedding.half().float()
+    options = {"pred_cov_type": pred_cov_type, "cov_reg_type": cov_reg_type}
+    model = eq.EquineProtonet(embedding, width, **options)
+    half = copy.deepcopy(model).half()
+    model.update_support(sx, sy, calib_x=cx, calib_y=cy)
+    half.update_support(sx.half(), sy, calib_x=cx.half(), calib_y=cy)
+    out = half.predict(x.half())
+    assert same(out, model.predict(x), HALF_TOLERANCE[pred_cov_type], INF)
+
+
+FLOAT16_PROTONET = {
+    "float16-shared-covariance": (2, 30.0, 96, 1, DIAGONAL, "shared"),
+    "float16-full-covariance-overflow": (4, 60.0, 96, 0, FULL, "epsilon"),
+    "float16-squared-distance-overflow": (4, 60.0, 10, 0, UNIT, "epsilon"),
+}
+test_float16_protonet_defects = defects(test_float16_protonet, FLOAT16_PROTONET)
 
 
 @both_kinds

@@ -368,7 +368,8 @@
   selected class, and `update_support` on both classes no longer runs
   `torch.unique` over all the labels once per class. The random draws are
   the same `torch.randperm` calls, in the same order, so a seed selects the
-  same rows (#196, #213).
+  same rows until an episode draws from a large class, as described below
+  (#196, #213).
 - `EquineProtonet.train_model` finds the labels and each class's training
   examples once per call instead of once per episode. `EquineGP.train_model`
   (training and validation) and `calibrate_model` read a `TensorDataset` of
@@ -376,8 +377,28 @@
   float16, bfloat16, float32, float64, complex64 or complex128 one batch at
   a time instead of one example at a time; subclasses of `TensorDataset`,
   other tensors and other datasets keep the `DataLoader`.
-  The random draws are the same, so a seed selects the same episodes and
-  batches (#284).
+  The random draws are the same, so a seed selects the same batches, and the
+  same episodes until one draws from a large class, as described below
+  (#284).
+- With more than 16 classes, `EquineProtonet.train_model`, `update_support`
+  on both classes and `generate_support` draw each class's examples from one
+  stable sort of the labels instead of one comparison of the labels per
+  class; on a Mac (arm64) with 64 to 1,623 classes this makes
+  `EquineGP.update_support` 1.6 to 4.9 times, `EquineProtonet.update_support`
+  1.1 to 1.3 times and `EquineProtonet.train_model` (10 episodes) 1.2 to 1.5
+  times as fast, and the selected examples and random draws are the same.
+- `EquineProtonet.train_model` and `generate_episode` take the k =
+  `support_size` + min(n - `support_size`, `episode_size // way`) examples of
+  an episode's class of n training examples from k distinct random positions
+  when n is more than 64k + 4096, and otherwise from the first k positions of
+  one `torch.randperm(n)`, instead of indexing all n examples in permuted
+  order; on a Mac (arm64), `train_model` with 200 episodes over 3 classes of
+  66,667, 6,667 and 667 examples runs 1.86, 1.08 and 1.00 times as fast.
+  For the same seed, the first episode that draws from a class of more than
+  64k + 4096 training examples differs from earlier versions, and so does
+  every random draw after it (the later episodes, the final support and the
+  trained model); training whose episodes draw only from smaller classes
+  makes the same `torch.randperm` calls.
 - `EquineGP.train_model` adds each batch to the precision matrix with `addmm_`
   on accelerators, and on the CPU from a row-major copy of the transposed
   features instead of a transposed view. On macOS the update for a 64-row

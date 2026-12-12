@@ -1059,7 +1059,7 @@ def test_update_support_leaves_the_model_as_it_was_when_a_later_step_fails(
     support, kdes = model.get_support(), dict(model.outlier_score_kde)
     tensors = stored_tensors(model)
 
-    def fail(ood_dists, calib_y, ood_magnitudes):
+    def fail(ood_dists, calib_y, ood_magnitudes, calib_x):
         raise ValueError("fitting failed")
 
     monkeypatch.setattr(model, "_fit_outlier_scores", fail)
@@ -1112,7 +1112,9 @@ def test_outlier_scores_keep_the_kdes_when_a_kde_fit_fails(monkeypatch) -> None:
     ood_dists = torch.tensor([2.0, 3.0, 1.0, 4.0, 5.0, 6.0])
     calib_y = torch.tensor([0, 0, 1, 1, 2, 2])
     with pytest.raises(ValueError, match="fit failed"):
-        model._fit_outlier_scores(ood_dists, calib_y, ood_dists.abs())
+        model._fit_outlier_scores(
+            ood_dists, calib_y, ood_dists.abs(), torch.arange(6)[:, None]
+        )
     assert model.outlier_score_kde == kdes
 
 
@@ -1122,7 +1124,9 @@ def test_outlier_scores_refuse_a_non_finite_distance_and_keep_the_kdes() -> None
     ood_dists = torch.tensor([2.0, 3.0, 1.0, 4.0, 5.0, float("inf")])
     calib_y = torch.tensor([0, 0, 1, 1, 2, 2])
     with pytest.raises(ValueError, match="class 2 has a NaN or infinite"):
-        model._fit_outlier_scores(ood_dists, calib_y, ood_dists.abs())
+        model._fit_outlier_scores(
+            ood_dists, calib_y, ood_dists.abs(), torch.arange(6)[:, None]
+        )
     assert model.outlier_score_kde == kdes
 
 
@@ -1500,7 +1504,9 @@ def test_outlier_scores_refuse_equal_distances_and_keep_the_kdes(value) -> None:
     ood_dists = torch.tensor([2.0, 3.0, value, value, 4.0, 5.0])
     calib_y = torch.tensor([0, 0, 1, 1, 2, 2])
     with pytest.raises(ValueError, match=_REFUSED_CLASS_1):
-        model._fit_outlier_scores(ood_dists, calib_y, ood_dists.abs())
+        model._fit_outlier_scores(
+            ood_dists, calib_y, ood_dists.abs(), torch.arange(6)[:, None]
+        )
     assert model.outlier_score_kde == kdes
 
 
@@ -1550,10 +1556,12 @@ def test_outlier_scores_refuse_distances_equal_up_to_rounding(dtype, case) -> No
     kdes = dict(model.outlier_score_kde)
     ood_dists, magnitudes, calib_y = _class_1_at_the_tolerance(dtype, case, False)
     with pytest.raises(ValueError, match=_REFUSED_CLASS_1):
-        model._fit_outlier_scores(ood_dists, calib_y, magnitudes)
+        model._fit_outlier_scores(
+            ood_dists, calib_y, magnitudes, torch.arange(9)[:, None]
+        )
     assert model.outlier_score_kde == kdes
     ood_dists, magnitudes, calib_y = _class_1_at_the_tolerance(dtype, case, True)
-    model._fit_outlier_scores(ood_dists, calib_y, magnitudes)
+    model._fit_outlier_scores(ood_dists, calib_y, magnitudes, torch.arange(9)[:, None])
     assert model.outlier_score_kde[1].dataset[0].tolist() == ood_dists[3:6].tolist()
 
 
@@ -2561,8 +2569,8 @@ def test_a_failed_update_support_keeps_the_grids(monkeypatch) -> None:
     kept = dict(grids)
     fit = model._fit_outlier_scores
 
-    def fit_then_fail(ood_dists, calib_y, ood_magnitudes):
-        fit(ood_dists, calib_y, ood_magnitudes)
+    def fit_then_fail(ood_dists, calib_y, ood_magnitudes, calib_x):
+        fit(ood_dists, calib_y, ood_magnitudes, calib_x)
         raise ValueError("a later step failed")
 
     monkeypatch.setattr(model, "_fit_outlier_scores", fit_then_fail)

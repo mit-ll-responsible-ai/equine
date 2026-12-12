@@ -126,7 +126,7 @@ def _kde_to_state(kde: gaussian_kde, where: str) -> dict[str, Any]:
             "without weights",
         )
     return {
-        "dataset": torch.as_tensor(kde.dataset),
+        "dataset": torch.as_tensor(kde.dataset, device="cpu"),
         "bw_factor": float(cast(float, kde.factor)),
     }
 
@@ -229,12 +229,14 @@ class _OutlierGrid:
             return None
         ratio = step / bandwidth
         offsets = points - low
-        table = torch.empty(nodes, 3, dtype=torch.float64)
+        table = torch.empty(nodes, 3, dtype=torch.float64, device="cpu")
         # At most 2**22 (node, point) pairs at a time
         size = max(1, 2**22 // len(points))
         for start in range(0, nodes, size):
             stop = min(start + size, nodes)
-            node_offsets = torch.arange(start, stop, dtype=torch.float64) * step
+            node_offsets = (
+                torch.arange(start, stop, dtype=torch.float64, device="cpu") * step
+            )
             z = (node_offsets[:, None] - offsets) / bandwidth
             density = torch.exp(-0.5 * z * z) / math.sqrt(2.0 * math.pi)
             curvature = -z * density
@@ -1245,7 +1247,8 @@ class EquineProtonet(Equine):
         self.use_temperature = use_temperature
         self.init_temperature = init_temperature
         self.register_buffer(
-            "temperature", torch.Tensor(self.init_temperature * torch.ones(1))
+            "temperature",
+            torch.Tensor(self.init_temperature * torch.ones(1, device="cpu")),
         )
 
         self.model: Protonet = Protonet(
@@ -1972,7 +1975,7 @@ class EquineProtonet(Equine):
             )
         dists = ood_dists.detach().cpu().double()
         columns = torch.argmax(predictions, dim=1).cpu()
-        ood_scores = torch.zeros(len(dists), dtype=torch.float64)
+        ood_scores = torch.zeros(len(dists), dtype=torch.float64, device="cpu")
         for column, label in enumerate(label_order):
             rows = torch.where(columns == column)[0]
             if len(rows) == 0:

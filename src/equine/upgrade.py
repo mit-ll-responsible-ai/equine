@@ -260,7 +260,9 @@ def _current_layout(checkpoint: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"{where} is a meta tensor, which holds no values")
     value = _finite_float(temperature)
     out["temperature"] = (
-        temperature if value is None else torch.tensor([value], dtype=torch.float32)
+        temperature
+        if value is None
+        else torch.tensor([value], dtype=torch.float32, device="cpu")
     )
     settings["init_temperature"] = 1.0
     if "laplace_model_save" in out:

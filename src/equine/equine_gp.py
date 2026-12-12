@@ -5,9 +5,9 @@
 import math
 import os
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping, Sequence, Sized
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Sized
 from datetime import datetime
-from typing import Any, NoReturn, Self
+from typing import Any, NoReturn, Self, cast
 
 import icontract
 import torch
@@ -131,12 +131,12 @@ def _random_ortho(n: int, m: int) -> torch.Tensor:
      Returns
      -------
      torch.Tensor
-         The random orthonormal matrix, in the default dtype; it is drawn and
-         factored in the dtype that the default dtype and float32 promote to.
+         The random orthonormal matrix, on the CPU in the default dtype; it is drawn
+         and factored in the dtype that the default dtype and float32 promote to.
     """
     default = torch.get_default_dtype()
     wide = torch.promote_types(default, torch.float32)
-    q, _ = torch.linalg.qr(torch.randn(n, m, dtype=wide))
+    q, _ = torch.linalg.qr(torch.randn(n, m, dtype=wide, device="cpu"))
     return q.to(default)
 
 
@@ -167,7 +167,7 @@ class _RandomFourierFeatures(torch.nn.Module):
             The scaling factor for the random Fourier features.
         """
         super().__init__()
-        self.register_buffer("feature_scale", torch.tensor(feature_scale))
+        self.register_buffer("feature_scale", torch.tensor(feature_scale, device="cpu"))
 
         if num_random_features <= in_dim:
             W: torch.Tensor = _random_ortho(in_dim, num_random_features)
@@ -182,12 +182,14 @@ class _RandomFourierFeatures(torch.nn.Module):
             ws.append(_random_ortho(in_dim, dim_left))
             W: torch.Tensor = torch.cat(ws, 1)
 
-        feature_norm = torch.randn(W.shape) ** 2
+        feature_norm = torch.randn(W.shape, device="cpu") ** 2
 
         W = W * feature_norm.sum(0).sqrt()
         self.register_buffer("W", W)
 
-        b: torch.Tensor = torch.empty(num_random_features).uniform_(0, 2 * math.pi)
+        b: torch.Tensor = torch.empty(num_random_features, device="cpu").uniform_(
+            0, 2 * math.pi
+        )
         self.register_buffer("b", b)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -306,27 +308,31 @@ class _Laplace(torch.nn.Module):
         self.train_batch_size = 0
 
         random_matrix: torch.Tensor = torch.normal(
-            0, 0.05, (num_gp_features, num_deep_features)
+            0, 0.05, (num_gp_features, num_deep_features), device="cpu"
         )
         self.register_buffer("random_matrix", random_matrix)
-        self.normalize: torch.nn.LayerNorm = torch.nn.LayerNorm(num_gp_features)
+        self.normalize: torch.nn.LayerNorm = torch.nn.LayerNorm(
+            num_gp_features, device="cpu"
+        )
 
         self.rff: _RandomFourierFeatures = _RandomFourierFeatures(
             num_gp_features, num_random_features, feature_scale
         )
-        self.beta: torch.nn.Linear = torch.nn.Linear(num_random_features, num_outputs)
+        self.beta: torch.nn.Linear = torch.nn.Linear(
+            num_random_features, num_outputs, device="cpu"
+        )
 
         self.num_data = 0
-        self.register_buffer("seen_data", torch.tensor(0))
+        self.register_buffer("seen_data", torch.tensor(0, device="cpu"))
         # A Python mirror of seen_data, read back from the buffer after load_state_dict.
         self._seen_count: int = 0
         self.register_load_state_dict_post_hook(_sync_seen_count)
 
-        precision = torch.eye(num_random_features) * self.ridge_penalty
+        precision = torch.eye(num_random_features, device="cpu") * self.ridge_penalty
         self.register_buffer("precision", precision)
 
         self.recompute_covariance = True
-        self.register_buffer("covariance", torch.eye(num_random_features))
+        self.register_buffer("covariance", torch.eye(num_random_features, device="cpu"))
 
     def jl(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -578,6 +584,28 @@ def _row_major_batch(batch: Sequence[torch.Tensor]) -> list[torch.Tensor]:
     return [tensor.contiguous().view(-1).view(tensor.shape) for tensor in batch]
 
 
+class _CPURandomSampler(RandomSampler):
+    """
+    ``RandomSampler(data_source, generator=generator)`` that draws on the CPU under
+    any default device. Each pass draws a seed from the global CPU generator and
+    seeds a CPU generator of its own with it when ``generator`` is None, draws two
+    permutations of ``range(len(data_source))`` on the CPU from the generator, and
+    yields the first; under the CPU default these are ``RandomSampler``'s draws.
+    """
+
+    def __iter__(self) -> Iterator[int]:
+        n = len(self.data_source)
+        generator = self.generator
+        if generator is None:
+            seed = int(
+                torch.empty((), dtype=torch.int64, device="cpu").random_().item()
+            )
+            generator = torch.Generator(device="cpu")
+            generator.manual_seed(seed)
+        yield from torch.randperm(n, generator=generator, device="cpu").tolist()
+        torch.randperm(n, generator=generator, device="cpu")
+
+
 def _batch_loader(
     dataset: Dataset[Any],
     batch_size: int,
@@ -586,14 +614,15 @@ def _batch_loader(
 ) -> DataLoader:
     """
     ``DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, drop_last=False,
-    generator=generator)``.
+    generator=generator)``, with a ``_CPURandomSampler`` drawing the shuffled order.
 
     A ``TensorDataset``, not a subclass, of strided, non-nested tensors with at most 4
     dimensions and a dtype in ``_BATCH_DTYPES`` is read with one ``dataset[indices]``
-    per batch, with row-major strides; the batches and the random draws are those of
-    that ``DataLoader``. Each iteration draws one number from ``generator``, or from
-    the global generator when it is ``None``, and a shuffled loader draws its order
-    from the same generator.
+    per batch, with row-major strides. Under the CPU default device, the batches and
+    the random draws are those of that ``DataLoader``. Each iteration draws one number
+    from ``generator``, or from the global generator of the default device when it is
+    ``None``; a shuffled loader then draws its order on the CPU from ``generator``, or
+    from a seed it draws from the global CPU generator when ``generator`` is ``None``.
     """
     if type(dataset) is TensorDataset and all(
         tensor.layout == torch.strided
@@ -603,7 +632,7 @@ def _batch_loader(
         for tensor in dataset.tensors
     ):
         sampler = (
-            RandomSampler(dataset, generator=generator)
+            _CPURandomSampler(dataset, generator=generator)
             if shuffle
             else SequentialSampler(dataset)
         )
@@ -617,7 +646,11 @@ def _batch_loader(
     return DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=shuffle,
+        sampler=(
+            _CPURandomSampler(cast(Sized, dataset), generator=generator)
+            if shuffle
+            else None
+        ),
         drop_last=False,
         generator=generator,
     )
@@ -851,7 +884,8 @@ class EquineGP(Equine):
         self.feature_scale: float = 2.0
         self.init_temperature = init_temperature
         self.register_buffer(
-            "temperature", torch.Tensor(self.init_temperature * torch.ones(1))
+            "temperature",
+            torch.Tensor(self.init_temperature * torch.ones(1, device="cpu")),
         )
         self.model: _Laplace = _Laplace(
             self.embedding_model,
@@ -1070,7 +1104,10 @@ class EquineGP(Equine):
                     f"{[type(metric).__name__ for metric in val_metrics][:5]}."
                 )
             for _, labels_val in _batch_loader(
-                validation_dataset, batch_size, False, torch.Generator()
+                validation_dataset,
+                batch_size,
+                False,
+                torch.Generator(torch.get_default_device()),
             ):
                 _require_whole_number_labels(
                     labels_val, None, "validation_dataset labels"
@@ -1097,7 +1134,9 @@ class EquineGP(Equine):
                     yhats = self.model(xs, self.support, "dataset")
                     if epoch == num_batches == 0:
                         shape = (0, *xs.shape[1:])
-                        self.model._input_example = torch.empty(shape, dtype=xs.dtype)
+                        self.model._input_example = torch.empty(
+                            shape, dtype=xs.dtype, device="cpu"
+                        )
                     loss = loss_fn(yhats, labels.to(torch.long))
                     loss.backward()
                     opt.step()
@@ -1179,7 +1218,10 @@ class EquineGP(Equine):
         self.model.training = True
         try:
             loader = _batch_loader(
-                dataset, batch_size, shuffle=False, generator=torch.Generator()
+                dataset,
+                batch_size,
+                shuffle=False,
+                generator=torch.Generator(torch.get_default_device()),
             )
             with torch.no_grad():
                 for xs, _ in loader:

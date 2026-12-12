@@ -14,6 +14,7 @@ import pickle
 import subprocess
 import sys
 import time
+import tracemalloc
 from collections import OrderedDict
 from typing import Any
 
@@ -1805,6 +1806,93 @@ def test_save_refuses_a_training_summary_the_loader_would_refuse(
     assert "train_summary['device']" in str(err.value)
     assert "got device" in str(err.value)
     assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "value, reason, limit",
+    [
+        pytest.param(
+            np.arange(4), "got ndarray (convert with x.tolist()).", None, id="array"
+        ),
+        pytest.param(
+            torch.ones(2, dtype=torch.uint16),
+            "is a uint16 tensor, which a model file does not store; convert it to a "
+            "supported dtype (bfloat16, bool, complex128, complex32, complex64, "
+            "float16, float32, float64, int16, int32, int64, int8, uint8).",
+            500,
+            id="uint16-tensor",
+        ),
+    ],
+)
+def test_save_refusing_a_deeply_nested_summary_entry_names_its_key(
+    tmp_path, value, reason, limit
+) -> None:
+    """A train_summary entry under 20 or 40 dicts keyed by 60 characters, which save
+    refuses (the plain-value check the array, the encoder the uint16 tensor), is named
+    by its own key, and the message ends with the reason in full. The message is as
+    long at both depths, and the encoder's is at most 500 characters."""
+    model, _ = train_protonet(eq.MLP(6, [8], 3))
+    path = tmp_path / "m.eq"
+    lengths = set()
+    for depth in (20, 40):
+        entry: Any = {"example_indices": value}
+        for level in range(depth):
+            entry = {f"{level:02d}" + "k" * 58: entry}
+        model.train_summary["report"] = entry
+        with pytest.raises(ValueError) as err:
+            model.save(str(path))
+        message = str(err.value)
+        assert message.startswith("Cannot save: ")
+        assert "['example_indices']" in message, message
+        assert message.endswith(reason), message
+        lengths.add(len(message))
+    assert len(lengths) == 1, lengths
+    assert limit is None or lengths.pop() <= limit
+    assert not path.exists()
+
+
+def test_save_refusing_a_summary_of_long_nested_keys_peaks_below_64_mib(
+    tmp_path,
+) -> None:
+    """Saving a train_summary that holds 99 nested dicts, each keyed by 100,000
+    characters, is refused for its JSON size and writes nothing; the memory Python
+    allocates during the save peaks below 64 MiB."""
+    model, _ = train_protonet(eq.MLP(6, [8], 3))
+    chain: Any = 0
+    for level in range(99):
+        chain = {f"{level:03d}" + "k" * 99_997: chain}
+    model.train_summary["chain"] = chain
+    path = tmp_path / "m.eq"
+    was_tracing = tracemalloc.is_tracing()
+    if not was_tracing:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        baseline = tracemalloc.get_traced_memory()[0]
+        with pytest.raises(ValueError, match="bytes of JSON; store less in them"):
+            model.save(str(path))
+        peak = tracemalloc.get_traced_memory()[1] - baseline
+    finally:
+        if not was_tracing:
+            tracemalloc.stop()
+    assert peak < 64 * 2**20, f"{peak / 2**20:.1f} MiB"
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_the_checkpoint_to_save_holds_the_support_itself(train, cls) -> None:
+    """The checkpoint that save encodes holds the model's support tensors, and a
+    Protonet's outlier-score KDE data, themselves rather than copies."""
+    model, _ = train(eq.MLP(6, [8], 3))
+    checkpoint = model._to_checkpoint()
+    support = model.model.support if cls is eq.EquineProtonet else model.support
+    assert len(support) > 0
+    for label, rows in support.items():
+        assert checkpoint["support"][label].data_ptr() == rows.data_ptr()
+    if cls is eq.EquineProtonet:
+        for label, kde in model.outlier_score_kde.items():
+            dataset = checkpoint["outlier_kde"][label]["dataset"]
+            assert np.shares_memory(dataset.numpy(), kde.dataset)
 
 
 class _TensorSubclass(torch.Tensor):

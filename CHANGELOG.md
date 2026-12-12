@@ -709,18 +709,22 @@
   built without drawing random numbers, and `train_model` trains it with the
   embedding model. It computes in the dtype of the embedding model's output.
   Until it is trained it returns that output unchanged (for finite values), as
-  the `Identity` did; models trained with `train_model` change. A model file
-  without head weights (`equine.upgrade` writes one for a file saved by 0.1.7
-  or 0.1.8) loads with the identity head; a file with head weights loads them
-  in their stored dtypes. `equine.upgrade` keeps the head weights of a file
-  saved by 0.1.6 or earlier, which 0.1.8 refused to load. `emb_out_dim` must
-  be the number of features the embedding model outputs: 0.1.8 also accepted
-  1, which broadcast; such a model now raises `ValueError` when it first
-  embeds, and a format-4 file with it is refused. `equine.upgrade` sets an
-  `emb_out_dim` of 1 in a file saved by 0.1.7 or 0.1.8 to the embedding's
-  output width, with a note; 0.1.x predicted with diagonal covariances, which
-  an `emb_out_dim` of 1 broadcast to the same values, so the predictions do
-  not change.
+  the `Identity` did; models trained with `train_model` change. `save()`
+  writes no head weights when the head equals, dtype included, the one
+  `create_model_head` builds in the default dtype (as for a model given its
+  support by `update_support` alone), and `equine.upgrade` writes none for a
+  file saved by 0.1.7 or 0.1.8. A model file without head weights loads with
+  the identity head in the default dtype at load time (loaded under another
+  default dtype than it was saved under, it predicts the same); a file with
+  head weights loads them in their stored dtypes. `equine.upgrade` keeps the
+  head weights of a file saved by 0.1.6 or earlier, which 0.1.8 refused to
+  load. `emb_out_dim` must be the number of features the embedding model
+  outputs: 0.1.8 also accepted 1, which broadcast; such a model now raises
+  `ValueError` when it first embeds, and a format-4 file with it is refused.
+  `equine.upgrade` sets an `emb_out_dim` of 1 in a file saved by 0.1.7 or
+  0.1.8 to the embedding's output width, with a note; 0.1.x predicted with
+  diagonal covariances, which an `emb_out_dim` of 1 broadcast to the same
+  values, so the predictions do not change.
 - Opening an untrusted `.eq` file could execute arbitrary code (#168).
 - Saved files could contain the training rows that the support examples were
   sliced from, not just the support examples themselves. Support tensors are

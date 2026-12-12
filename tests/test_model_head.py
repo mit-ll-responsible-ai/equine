@@ -354,6 +354,73 @@ def test_file_without_head_weights_loads_the_identity_head(tmp_path, default) ->
     assert torch.equal(embeddings, expected)
 
 
+# id -> (default dtype at construction and save, dtype the model is cast to, device,
+# whether save stores the head)
+_UNTRAINED_HEADS = {
+    "float32": (torch.float32, None, "cpu", False),
+    "float64-default": (torch.float64, None, "cpu", False),
+    "float64-model": (torch.float32, torch.float64, "cpu", True),
+    "float32-accelerator": (torch.float32, None, "accelerator", False),
+}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            case,
+            marks=[pytest.mark.accelerator] if case.endswith("accelerator") else [],
+        )
+        for case in _UNTRAINED_HEADS
+    ],
+)
+def test_a_head_equal_to_the_one_create_model_head_builds_is_not_stored(
+    tmp_path, case
+) -> None:
+    """A model given its support by update_support alone saves no head weights when
+    its head equals, dtype included, the one create_model_head builds under the default
+    dtype, and saves them otherwise (a float64 model under a float32 default). Loaded
+    under either default dtype, it predicts the same bits; a head that was not stored
+    is the identity in the default dtype it is loaded under (on an accelerator, under
+    float32 only)."""
+    default, cast, device, stored = _UNTRAINED_HEADS[case]
+    if device == "accelerator":
+        device = next((d for d in available_devices() if d != "cpu"), "")
+        if not device:
+            pytest.skip("no accelerator")
+    previous = torch.get_default_dtype()
+    torch.set_default_dtype(default)
+    try:
+        torch.manual_seed(0)
+        model = eq.EquineProtonet(_basic(), CLASSES, device=device)
+        if cast is not None:
+            model.to(cast)
+        _, x, y = separable_dataset()
+        x = x.to(device=device, dtype=cast or default)
+        model.update_support(x, y.to(device), calib_frac=0.5)
+        path = str(tmp_path / "m.eq")
+        model.save(path)
+    finally:
+        torch.set_default_dtype(previous)
+    assert set(_model_file.read(path)["model_head_save"]) == (
+        {"weight", "bias"} if stored else set()
+    )
+    for load_default in (torch.float32, torch.float64)[: 2 if device == "cpu" else 1]:
+        torch.set_default_dtype(load_default)
+        try:
+            loaded = eq.EquineProtonet.load(path)
+        finally:
+            torch.set_default_dtype(previous)
+        head = loaded.model.model_head
+        dtype = model.model.model_head.weight.dtype if stored else load_default
+        assert head.weight.dtype == head.bias.dtype == dtype
+        assert torch.equal(head.weight.cpu(), torch.eye(CLASSES, dtype=dtype))
+        assert not head.bias.any()
+        out, back = model.predict(x[:9]), loaded.predict(x[:9])
+        assert torch.equal(out.classes, back.classes)
+        assert torch.equal(out.ood_scores, back.ood_scores)
+
+
 def test_head_weights_that_are_not_a_dict_are_refused(tmp_path) -> None:
     """A ``model_head_save`` that is not a dict of tensors is refused as malformed."""
     torch.manual_seed(0)

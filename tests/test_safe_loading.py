@@ -860,6 +860,51 @@ def test_upgrade_leaves_the_original_when_the_result_is_refused(
     assert sorted(p.name for p in tmp_path.iterdir()) == ["legacy.eq"]
 
 
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+def test_upgrade_refusing_a_deeply_nested_value_names_its_key_and_type(
+    tmp_path,
+) -> None:
+    """A legacy file whose train_summary holds an array ten keys deep, under keys of up
+    to 95 characters, is refused naming the array's own key, its type and every type
+    a model file stores, in a reason of at most 500 characters."""
+    model, _ = _trained_protonet()
+    path = tmp_path / "legacy.eq"
+    _write_legacy_protonet_file(model, str(path))
+    checkpoint = torch.load(path, weights_only=False)
+    entry: object = np.arange(4)
+    for key in reversed(
+        [
+            "cross_validation",
+            "fold_3",
+            "data_sources",
+            "/mnt/shared/projects/vehicle-classification/datasets/2023-q4/"
+            "train_split_v3_balanced.parquet",
+            "per_class",
+            "Vehicle - heavy goods (articulated, more than 7.5 tonnes)",
+            "confused_with",
+            "Vehicle - light goods (rigid, up to 3.5 tonnes, incl. vans)",
+            "example_indices",
+        ]
+    ):
+        entry = {key: entry}
+    checkpoint["train_summary"]["report"] = entry
+    torch.save(checkpoint, path)
+
+    with pytest.raises(ValueError) as err:
+        _upgrade(str(path))
+
+    found = re.search(r"\((Cannot save: .*)\); it was left unchanged", str(err.value))
+    assert found is not None, str(err.value)
+    reason = found.group(1)
+    assert reason.startswith("Cannot save: checkpoint['train_summary']['report']")
+    assert reason.endswith(
+        "['example_indices'] is a ndarray, which a model file does not store; use "
+        "None, bool, int, float, str, list, tuple, dict, OrderedDict, torch.Size or "
+        "torch.Tensor."
+    ), reason
+    assert len(reason) <= 500
+
+
 @pytest.mark.parametrize("train, write_legacy", LEGACY_CASES)
 @pytest.mark.parametrize(
     "container", [list, tuple, np.array], ids=["list", "tuple", "ndarray"]

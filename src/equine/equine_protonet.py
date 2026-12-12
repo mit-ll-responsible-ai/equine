@@ -126,7 +126,7 @@ def _kde_to_state(kde: gaussian_kde, where: str) -> dict[str, Any]:
             "without weights",
         )
     return {
-        "dataset": torch.as_tensor(kde.dataset).clone(),
+        "dataset": torch.as_tensor(kde.dataset),
         "bw_factor": float(cast(float, kde.factor)),
     }
 
@@ -2335,7 +2335,9 @@ class EquineProtonet(Equine):
 
         The embedding model is stored as a *recipe* (registered architecture
         name plus constructor arguments) and a ``state_dict``, so the file holds
-        only data.
+        only data. A model head equal, dtype included, to the one
+        ``Protonet.create_model_head`` builds is not stored; ``load`` builds it
+        again, in the default dtype at load time.
 
         Parameters
         ----------
@@ -2440,20 +2442,28 @@ class EquineProtonet(Equine):
             model_settings["epsilon"] = float(self.model.epsilon)
         if self.min_kde_samples is not None:
             model_settings["min_kde_samples"] = self.min_kde_samples
+        # The head is stored unless it equals, dtype included, the head
+        # create_model_head builds.
+        head = self.model.model_head.state_dict()
+        built = self.model.create_model_head(self.emb_out_dim).state_dict()
+        if head.keys() == built.keys() and all(
+            value.dtype == built[key].dtype and torch.equal(value.cpu(), built[key])
+            for key, value in head.items()
+        ):
+            head = {}
         save_data: dict[str, Any] = {
             "equine_format_version": EQUINE_FORMAT_VERSION,
             **_embedding_checkpoint(self.model.embedding_model),
             "feature_names": _plain_names(self.feature_names),
             "label_names": _plain_names(self.label_names),
-            "model_head_save": self.model.model_head.state_dict(),
+            "model_head_save": head,
             "outlier_kde": {
                 int(label): _kde_to_state(kde, f"outlier_score_kde[{label}]")
                 for label, kde in self.outlier_score_kde.items()
             },
             "settings": model_settings,
             "support": {
-                int(label): x.detach().clone()
-                for label, x in self.model.support.items()
+                int(label): x.detach() for label, x in self.model.support.items()
             },
             "temperature": self.temperature,
             "train_summary": _plain_train_summary(self.train_summary),

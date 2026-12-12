@@ -599,6 +599,7 @@ class Protonet(torch.nn.Module):
                 f"A {cov_type.value!r} covariance needs at least 2 examples per "
                 f"class; got {embedding.shape[0]}."
             )
+        embedding = embedding.to(torch.promote_types(embedding.dtype, torch.float32))
         if cov_type == CovType.FULL:
             class_covariance = torch.cov(embedding.T)
         elif cov_type == CovType.DIAGONAL:
@@ -801,7 +802,10 @@ class Protonet(torch.nn.Module):
             a NaN or infinite value, or lie too far apart for the distances' dtype.
         """
         _queries = torch.unsqueeze(X_embed, 1)  # examples x 1 x dimension
-        diff = torch.sub(mu, _queries)
+        dtype = torch.promote_types(
+            torch.promote_types(mu.dtype, X_embed.dtype), cov.dtype
+        )
+        diff = torch.sub(mu.to(dtype), _queries.to(dtype))
 
         if len(cov.shape) == 2:  # (diagonal covariance)
             # examples x classes x dimension

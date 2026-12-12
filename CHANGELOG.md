@@ -14,7 +14,9 @@
   calibration examples, or whose calibration OOD distances are equal up to
   rounding (as defined under Fixed; a single example's always are), shares
   one outlier-score KDE fitted on every calibration example, in
-  `update_support` and `train_model`. In 0.1.8 a
+  `update_support` and `train_model`. With `k` set, both raise `ValueError`
+  when the calibration examples are fewer than 2, are all copies of one row,
+  or have OOD distances all equal up to rounding. In 0.1.8 a
   class with fewer than 2 calibration examples or equal distances failed
   with a scipy error; `None` (the default) refuses such a class with a
   message naming it. With a UNIT `pred_cov_type`, `update_support` accepts a

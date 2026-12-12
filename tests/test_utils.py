@@ -1475,7 +1475,7 @@ def test_draw_returns_k_distinct_positions_of_range_n(monkeypatch) -> None:
     """``k`` distinct positions in ``range(n)``. For ``n <= 64 * k + 4096`` (every
     ``1 <= k <= n <= 40``, and ``n`` at that bound for ``k`` 1 and 58) the positions
     and the RNG state equal ``torch.randperm(n)[:k]``'s. Above it ``torch.randint``
-    draws them, and draws again when its first draw repeats one position."""
+    draws them on the CPU, and draws again when its first draw repeats one position."""
     small = [(n, k) for n in range(1, 41) for k in range(1, n + 1)]
     for n, k in small + [(64 * k + 4096, k) for k in (1, 58)]:
         torch.manual_seed(n + k)
@@ -1488,9 +1488,11 @@ def test_draw_returns_k_distinct_positions_of_range_n(monkeypatch) -> None:
 
     randint = torch.randint
     calls = []
+    devices = set()
 
     def first_repeated(*args, **kwargs):
         calls.append(args)
+        devices.add(kwargs.get("device"))
         if len(calls) == 1:
             return torch.zeros(args[1], dtype=torch.long)
         return randint(*args, **kwargs)
@@ -1502,6 +1504,7 @@ def test_draw_returns_k_distinct_positions_of_range_n(monkeypatch) -> None:
         before = len(calls)
         positions = eq.utils._draw(n, k)
         assert len(calls) > before and _distinct_in_range(positions, n, k)
+    assert devices == {"cpu"}
 
 
 def _drawn_rows(rows, k):

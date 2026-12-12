@@ -1807,6 +1807,37 @@ def test_batch_loader_matches_dataloader(kind, shuffle, batch_size) -> None:
         assert (x_g.stride(), y_g.stride()) == (x_e.stride(), y_e.stride())
 
 
+@pytest.mark.parametrize("own_generator", [True, False], ids=["own", "global"])
+@pytest.mark.parametrize(
+    "dataset_class",
+    [torch.utils.data.TensorDataset, _ReversedFeatures],
+    ids=["tensors", "subclass"],
+)
+def test_a_shuffled_batch_loader_draws_what_a_shuffled_dataloader_draws(
+    dataset_class, own_generator
+) -> None:
+    """Over two epochs, a shuffled ``_batch_loader`` given a generator, or drawing
+    from the global one, yields the labels of ``DataLoader(..., shuffle=True)`` and
+    leaves that generator in the same state."""
+    from equine.equine_gp import _batch_loader
+
+    dataset = dataset_class(torch.rand(30, 4), torch.arange(30).float())
+    labels, states = [], []
+    for make in (
+        lambda g: torch.utils.data.DataLoader(
+            dataset, batch_size=7, shuffle=True, generator=g
+        ),
+        lambda g: _batch_loader(dataset, 7, True, g),
+    ):
+        generator = torch.Generator().manual_seed(5) if own_generator else None
+        torch.manual_seed(0)
+        loader = make(generator)
+        labels.append(torch.cat([y for _ in range(2) for _, y in loader]))
+        states.append((generator or torch.default_generator).get_state())
+    assert torch.equal(labels[0], labels[1])
+    assert torch.equal(states[0], states[1])
+
+
 BATCH_DTYPE_NAMES = [
     "uint8",
     "int8",

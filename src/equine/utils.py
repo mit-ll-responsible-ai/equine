@@ -386,11 +386,15 @@ def _dtype_kind_mismatch(
 
 
 def _adopt_stored_dtypes(
-    module: torch.nn.Module, stored: Mapping[str, Any], key: str
+    module: torch.nn.Module,
+    stored: Mapping[str, Any],
+    key: str,
+    device: str | None = None,
 ) -> None:
     """
     Give each floating-point and complex tensor of ``module`` the dtype of the
-    tensor stored under its name in ``model_save[key]``.
+    tensor stored under its name in ``model_save[key]``; with ``device``, a tensor
+    whose dtype changes is moved to ``device`` first.
 
     A module is built at the dtypes its constructor chooses (usually torch's default
     dtype). Converting each parameter and buffer in place first keeps every stored
@@ -417,7 +421,7 @@ def _adopt_stored_dtypes(
             and tensor.dtype != value.dtype
             and (tensor.is_floating_point() or tensor.is_complex())
         ):
-            tensor.data = tensor.data.to(value.dtype)
+            tensor.data = tensor.data.to(device or tensor.device).to(value.dtype)
 
 
 def _require_weights_dict(
@@ -1232,7 +1236,7 @@ def _require_init_arguments(
     if not (
         isinstance(value, float)
         and value >= MIN_TEMPERATURE
-        and bool(torch.isfinite(torch.tensor(value)))
+        and bool(torch.isfinite(torch.tensor(value, device="cpu")))
     ):
         raise ValueError(
             f"init_temperature must be a float from {MIN_TEMPERATURE} to the largest "
@@ -1552,7 +1556,9 @@ def _rebuild_embedding(
                 "built it."
             )
         embedding = build_from_recipe(recipe)
-        _adopt_stored_dtypes(embedding, state_dict or {}, "embedding_state_dict")
+        _adopt_stored_dtypes(
+            embedding, state_dict or {}, "embedding_state_dict", device="cpu"
+        )
         _load_embedding_weights(embedding, state_dict or {})
         return embedding
 
@@ -1751,7 +1757,9 @@ def _get_shuffle_idxs_by_class(
     ):
         if label_idxs.shape[0] == 0:
             raise ValueError(f"Class {label} has no examples.")
-        shuffled_idxs_by_class[label] = label_idxs[torch.randperm(label_idxs.shape[0])]
+        shuffled_idxs_by_class[label] = label_idxs[
+            torch.randperm(label_idxs.shape[0], device="cpu")
+        ]
 
     return shuffled_idxs_by_class
 
@@ -1928,7 +1936,7 @@ def generate_episode(
             )
 
     selected_labels = sorted(
-        labels[torch.randperm(labels.shape[0])][:way].tolist()
+        labels[torch.randperm(labels.shape[0], device="cpu")][:way].tolist()
     )  # need to be in same order every time
     examples_per_task = episode_size // way
 
@@ -1955,17 +1963,19 @@ def generate_episode(
 
 def _draw(n: int, k: int) -> torch.Tensor:
     """
-    ``k`` distinct positions of ``range(n)`` in random order: ``torch.randperm(n)[:k]``
-    when ``n <= 64 * k + 4096``, otherwise ``k`` of the distinct positions
-    ``torch.randint`` draws ``2 * k`` at a time until ``k`` are distinct, in a
-    ``torch.randperm`` order.
+    ``k`` distinct positions of ``range(n)`` in random order, drawn on the CPU:
+    ``torch.randperm(n)[:k]`` when ``n <= 64 * k + 4096``, otherwise ``k`` of the
+    distinct positions ``torch.randint`` draws ``2 * k`` at a time until ``k`` are
+    distinct, in a ``torch.randperm`` order.
     """
     if n <= 64 * k + 4096:
-        return torch.randperm(n)[:k]
-    positions = torch.unique(torch.randint(n, (2 * k,)))
+        return torch.randperm(n, device="cpu")[:k]
+    positions = torch.unique(torch.randint(n, (2 * k,), device="cpu"))
     while len(positions) < k:
-        positions = torch.unique(torch.cat([positions, torch.randint(n, (2 * k,))]))
-    return positions[torch.randperm(len(positions))[:k]]
+        positions = torch.unique(
+            torch.cat([positions, torch.randint(n, (2 * k,), device="cpu")])
+        )
+    return positions[torch.randperm(len(positions), device="cpu")[:k]]
 
 
 class _EpisodeSampler:
@@ -1991,7 +2001,9 @@ class _EpisodeSampler:
         episode_size)`` returns it.
         """
         selected_labels = sorted(
-            self.labels[torch.randperm(self.labels.shape[0])][:way].tolist()
+            self.labels[torch.randperm(self.labels.shape[0], device="cpu")][
+                :way
+            ].tolist()
         )
         examples_per_task = episode_size // way
         episode_support = OrderedDict()
@@ -2007,7 +2019,9 @@ class _EpisodeSampler:
             episode_support[episode_label] = self.train_x[shuffled[:support_size]]
             episode_data_list.append(self.train_x[query_idxs])
             episode_label_list.append(
-                torch.full((len(query_idxs),), episode_label, dtype=torch.long)
+                torch.full(
+                    (len(query_idxs),), episode_label, dtype=torch.long, device="cpu"
+                )
             )
         return (
             episode_support,
@@ -2435,7 +2449,7 @@ def stratified_train_test_split(
 
     for cls, test_count in zip(unique_classes, test_counts):
         cls_indices = torch.where(Y == cls)[0]
-        cls_indices = cls_indices[torch.randperm(len(cls_indices))]
+        cls_indices = cls_indices[torch.randperm(len(cls_indices), device="cpu")]
         test_idx = cls_indices[:test_count]
         train_idx = cls_indices[test_count:]
         train_indices.append(train_idx)

@@ -1205,3 +1205,21 @@
   about 4e-7 (the largest difference over 2000 random inputs). The baseline
   now has `y_hat`'s dtype; with float32 probabilities under the float32 default
   dtype the result is unchanged.
+- Under a non-CPU default device (`torch.set_default_device("mps")`), both
+  models on `device="cpu"` or `device="mps"` (on the CPU also in float64) train,
+  calibrate (`calibrate_temperature`, `calibrate_model`), update their support,
+  predict, save and load with both loaders, and `upgrade_model_file` converts a
+  0.1.8 file. EQUINE creates its own tensors on a named device whatever the
+  default: random draws (episodes, supports, splits, `EquineGP`'s shuffled batch
+  order and its random features and weights at construction) and values bound
+  for NumPy or the file on the CPU. From one seed, an `EquineProtonet` on the
+  CPU trains and predicts the same bits under either default, and an `EquineGP`
+  is built with the same weights; its training differs, as the `DataLoader`
+  draws one number per epoch from the default device's generator. Under the CPU
+  default the draws and results are unchanged. In 0.1.8 under the MPS default,
+  `EquineGP.train_model` and `calibrate_model` raised `RuntimeError: Expected a
+  'mps:0' generator device but found 'cpu'` on either device, and with
+  `device="cpu"` `EquineProtonet.train_model`, both `update_support` methods and
+  both `predict` methods raised `RuntimeError` (indices or tensors on two
+  devices); an `EquineProtonet` on MPS worked. Run on MPS (macOS, torch 2.14.1
+  and 2.15.0); CUDA was not run.

@@ -2740,6 +2740,56 @@ def test_a_refused_file_names_a_repair(
 
 
 @pytest.mark.parametrize(
+    "train, loaders, message",
+    [
+        pytest.param(
+            train_protonet,
+            (eq.EquineProtonet.load, eq.load_equine_model),
+            r"^The model could not be rebuilt from the model file's support "
+            r"\(RuntimeError: to\(\) refused\)" + _SAVE_AGAIN,
+            id="protonet",
+        ),
+        pytest.param(
+            train_gp,
+            (eq.EquineGP.load, eq.load_equine_model),
+            r"^Could not build EquineGP from the model file's settings "
+            r"\(RuntimeError: to\(\) refused\)\.$",
+            id="gp",
+        ),
+    ],
+)
+def test_an_embedding_whose_to_raises_at_load_is_refused_by_both_loaders(
+    tmp_path, train, loaders, message
+) -> None:
+    """A registered embedding whose own ``to`` raises after the model is saved is
+    refused by both loaders with a ValueError naming the support (Protonet) or the
+    settings (GP)."""
+    refuse = []
+
+    @eq.embedding_architecture("equine.tests.refusing_to")
+    class RefusingTo(torch.nn.Module):
+        def __init__(self, in_features: int, out_features: int) -> None:
+            super().__init__()
+            self.linear = torch.nn.Linear(in_features, out_features)
+
+        def to(self, *args, **kwargs):
+            if refuse:
+                raise RuntimeError("to() refused")
+            return super().to(*args, **kwargs)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.linear(x)
+
+    model, _ = train(RefusingTo(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    refuse.append(True)
+    for loader in loaders:
+        with pytest.raises(ValueError, match=message):
+            loader(path)
+
+
+@pytest.mark.parametrize(
     "train, change, message, repair",
     [
         pytest.param(

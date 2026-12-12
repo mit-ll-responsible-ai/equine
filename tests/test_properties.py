@@ -28,6 +28,8 @@ from beartype.door import is_bearable
 from beartype.roar import BeartypeCallHintParamViolation
 from builders import quick_gp, quick_protonet
 from conftest import (
+    HAS_MPS,
+    MPS_STATUS,
     BasicEmbeddingModel,
     assert_model_unchanged,
     assert_on_device,
@@ -634,12 +636,16 @@ def test_refuse_or_work(kind, entry):
     embedding=st.sampled_from([None, double_embedding, torch.nn.Flatten]),
     default=st.sampled_from([F32, F64, BF16]),
     query=st.sampled_from([F32, F64]),
+    default_device=st.sampled_from(available_devices()),
 )
-def test_dtype_and_device(kind, device, dtype, embedding, default, query):
+def test_dtype_and_device(
+    kind, device, dtype, embedding, default, query, default_device
+):
     """On each device, for a model cast to float32 or float64, or built over an
     embedding in float64 or without parameters: stored tensors are on the device;
     predictions are valid, in the model's dtype and on its device for a float32 or
-    float64 query, and the same bits under another default dtype. The model cast to
+    float64 query, and the same bits under another default dtype and under another
+    default device (``torch.set_default_device``). The model cast to
     the other precision, and the model trained, given a support and calibrated under
     another default, agree within 1e-4 (800 float32 epsilons). A GP built under that
     default predicts in it, a Protonet in it or float32, whichever is wider."""
@@ -664,6 +670,11 @@ def test_dtype_and_device(kind, device, dtype, embedding, default, query):
         assert_valid(out, len(x), CLASSES)
         with golden_dtype(default):
             assert same(model.predict(x.to(query)), out)
+        torch.set_default_device(default_device)
+        try:
+            assert same(model.predict(x.to(query)), out)
+        finally:
+            torch.set_default_device(None)
     if embedding is None and device != "mps":
         other = copy.deepcopy(model).to(F64 if dtype == F32 else F32)
         assert all(t.dtype != dtype for t in stored_tensors(other).values())
@@ -686,10 +697,17 @@ def test_dtype_and_device(kind, device, dtype, embedding, default, query):
 
 
 DTYPE_AND_DEVICE = {
-    "gp-float64-embedding": ("gp", "cpu", F32, double_embedding, F32, F32),
-    "gp-bfloat16-default": ("gp", "cpu", F32, None, BF16, F32),
-    "protonet-bfloat16-default": ("protonet", "cpu", F32, None, BF16, F32),
-    "protonet-float64-default": ("protonet", "cpu", F32, None, F64, F32),
+    "gp-float64-embedding": ("gp", "cpu", F32, double_embedding, F32, F32, "cpu"),
+    "gp-bfloat16-default": ("gp", "cpu", F32, None, BF16, F32, "cpu"),
+    "protonet-bfloat16-default": ("protonet", "cpu", F32, None, BF16, F32, "cpu"),
+    "protonet-float64-default": ("protonet", "cpu", F32, None, F64, F32, "cpu"),
+    "protonet-mps-default-device": pytest.param(
+        ("protonet", "cpu", F32, None, F32, F32, "mps"),
+        marks=[
+            pytest.mark.accelerator,
+            pytest.mark.skipif(not HAS_MPS, reason=MPS_STATUS),
+        ],
+    ),
 }
 test_dtype_and_device_defects = defects(test_dtype_and_device, DTYPE_AND_DEVICE)
 

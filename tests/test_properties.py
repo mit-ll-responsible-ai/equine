@@ -326,11 +326,14 @@ ASSIGNED = [("pred_cov_type", UNIT), ("ood_cov_type", FULL), ("cov_reg_type", "s
 ASSIGNED = st.none() | st.sampled_from([*ASSIGNED, ("epsilon", 0.5)])
 # A NaN or infinity and the index of the floating-point tensor it goes into (of
 # the GP's Laplace module, precision and the feature extractor's weights excluded,
-# or of the Protonet's head), or a state: the GP's precision matrix reset, or the
-# Protonet's support cut to one class ("state"), its first class cut to one example
-# fewer than pred_cov_type needs ("rows"), its examples cut to one feature fewer
-# ("width"), or its relative_mahal (even index) or use_temperature set to 1 ("flag").
-FAULTS = st.sampled_from([NAN, -INF, "state", "rows", "width", "flag"])
+# or of the Protonet's head), or a state: the examples of the support's second class
+# cut to one feature fewer in the dictionary get_support() returns ("column"), the
+# GP's precision matrix reset (any other state, or "column" on a GP without a
+# support), or the Protonet's support cut to one class ("state"), its first class cut
+# to one example fewer than pred_cov_type needs ("rows"), its examples cut to one
+# feature fewer ("width"), or its relative_mahal (even index) or use_temperature set
+# to 1 ("flag").
+FAULTS = st.sampled_from([NAN, -INF, "state", "rows", "width", "flag", "column"])
 FAULTS = st.tuples(FAULTS, st.integers())
 
 
@@ -343,6 +346,11 @@ def factors(matrix):
 def spoil(model, fault, index):
     """Put ``fault`` (see ``FAULTS``) into ``model``'s entries in memory."""
     inner, gp = model.model, isinstance(model, eq.EquineGP)
+    if fault == "column" and len(model.support if gp else inner.support) > 1:
+        support = model.get_support()
+        label = list(support)[1]
+        support[label] = support[label][:, :-1]
+        return
     if isinstance(fault, str) and gp:
         return inner.reset_precision_matrix()
     if fault == "flag":
@@ -485,6 +493,8 @@ ROUND_TRIP = {
     "int-relative-mahal": ("protonet", {}, None, False, False, ("flag", 0)),
     "int-use-temperature": ("protonet", {}, None, False, False, ("flag", 1)),
     "narrow-support-rows": ("protonet", {}, None, False, False, ("width", 0)),
+    "narrow-second-class-protonet": ("protonet", {}, None, False, False, ("column", 0)),
+    "narrow-second-class-gp": ("gp", {}, None, False, False, ("column", 0)),
 }
 test_round_trip_defects = defects(test_round_trip, ROUND_TRIP)
 

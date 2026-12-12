@@ -104,9 +104,9 @@
   through `__call__`, so hooks on it do not see those passes (temperature
   calibration still calls it), and hooks on the embedding model fire once per
   calibration pass there (previously twice). That calibration pass also runs
-  under `torch.no_grad()` now. `EquineProtonet.save()` runs the embedding model
-  on the first example of the support, so its forward hooks fire once during a
-  save. `EquineGP.update_support`
+  under `torch.no_grad()` now. `save()` runs the embedding model on the first
+  example of each class of the support, so its forward hooks fire once per class
+  during a save. `EquineGP.update_support`
   and `EquineGP.load` embed the support set once per class; loaded GP models
   expose `support_embeddings` (#214). The public
   `EquineGP.compute_prototypes()` still re-embeds the support and returns the
@@ -278,7 +278,10 @@
   probabilities and OOD scores under `python -O`), a support without one of the
   KDE labels loaded with that class's column gone, and inconsistent counters
   made `predict` raise `AssertionError: Not seen sufficient data for precision
-  matrix` (under `python -O` it predicted).
+  matrix` (under `python -O` it predicted). Loading refuses a file whose
+  support's classes hold examples of different shapes, and `save()` refuses
+  such a model, naming the class, writing nothing; EQUINE 0.1.8 saved and
+  loaded one whose embedding model read both shapes.
 - A loaded model keeps its calibrated temperature in its own dtype and reports
   the `init_temperature` it was built with. `save()` stores the temperature as a
   tensor and `settings["init_temperature"]` as the constructor's value; EQUINE
@@ -767,11 +770,12 @@
   `KeyboardInterrupt` stops it. In 0.1.8 an error partway left an
   `EquineProtonet` with the new support and the old outlier-score KDEs, and an
   error in the embedding model left an `EquineGP` with the new support and the
-  old support embeddings and prototypes. `save()` refuses an `EquineProtonet`
-  whose embedding model raises on the first example of its support (an EQUINE
-  0.1.8 model unpickled after its `update_support` or `train_model` raised in
-  the embedding model), writing nothing; the loaders refuse a file whose support
-  its embedding model raises on.
+  old support embeddings and prototypes. `save()` refuses a model whose
+  embedding model raises on the first example of a class of its support, naming
+  the class (a support changed through the dictionary `get_support()` returns,
+  or an EQUINE 0.1.8 `EquineProtonet` unpickled after its `update_support` or
+  `train_model` raised in the embedding model), writing nothing; the loaders
+  refuse a file whose support its embedding model raises on.
 - A Protonet class with a single support example got a NaN variance that
   prediction treated as zero distance, so every query was assigned to that
   class. A diagonal or full covariance now needs at least 2 examples per class,

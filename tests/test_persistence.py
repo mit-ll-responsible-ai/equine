@@ -220,7 +220,8 @@ def test_a_supplied_architecture_that_cannot_embed_the_support_is_named(
     tmp_path, train, cls
 ) -> None:
     """An embedding_model whose weights fit the file but that raises on the file's
-    support is refused naming embedding_model and the repair, which loads."""
+    support is refused naming embedding_model (and, for an EquineProtonet, the
+    support's first class) and the repair, which loads."""
 
     class Broken(eq.MLP):
         def forward(self, x):
@@ -232,10 +233,11 @@ def test_a_supplied_architecture_that_cannot_embed_the_support_is_named(
     for loader in (cls.load, eq.load_equine_model):
         with pytest.raises(ValueError) as err:
             loader(path, embedding_model=Broken(6, [16], 3))
+        where = "class 0 of " if cls is eq.EquineProtonet else ""
         assert str(err.value) == (
-            "The embedding_model could not embed the model file's support (RuntimeError: "
-            "cannot embed); pass an embedding_model that embeds it, or none to rebuild "
-            "the file's own."
+            f"The embedding_model could not embed {where}the model file's support "
+            "(RuntimeError: cannot embed); pass an embedding_model that embeds it, or "
+            "none to rebuild the file's own."
         )
         assert_same(model, loader(path), X)
 
@@ -2517,6 +2519,50 @@ def _support_of_width_7(ckpt: dict) -> None:
 _SAVE_AGAIN = _RESAVE + r" again from the code that built it\.$"
 
 
+@eq.embedding_architecture("equine.tests.mean_of_features")
+class MeanOfFeatures(torch.nn.Module):
+    """A linear map of each example's mean feature, which reads examples of any
+    width."""
+
+    def __init__(self, num_classes: int) -> None:
+        super().__init__()
+        self.linear = torch.nn.Linear(1, num_classes)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.linear(x.mean(-1, keepdim=True))
+
+
+def _narrow_second_class(model) -> None:
+    """Cut the examples of the support's second class to one feature fewer in the
+    dictionary get_support() returns."""
+    support = model.get_support()
+    label = list(support)[1]
+    support[label] = support[label][:, :-1]
+
+
+def _unreadable_class(name: str) -> str:
+    return (
+        r"the embedding model raised on the first example of class 1 of the support "
+        r"\(RuntimeError: .*\); save once it embeds the support, refitting a support "
+        rf"it cannot read with {name}\.update_support\.$"
+    )
+
+
+def _shapes(name: str) -> str:
+    return (
+        r"class 1 of the support holds examples of another shape than class 0's; "
+        rf"refit it with {name}\.update_support\.$"
+    )
+
+
+def _refit_gp(model) -> None:
+    model.update_support(*_dataset()[0].tensors, support_size=10)
+
+
+def _refit_protonet(model) -> None:
+    model.update_support(*_dataset()[0].tensors, calib_frac=0.2)
+
+
 @pytest.mark.parametrize(
     "train, loaders, change, message",
     [
@@ -2548,8 +2594,16 @@ _SAVE_AGAIN = _RESAVE + r" again from the code that built it\.$"
             train_protonet,
             (eq.EquineProtonet.load, eq.load_equine_model),
             _support_of_width_7,
-            r"rebuilt from the model file's support .*" + _SAVE_AGAIN,
+            r"rebuilt from class 0 of the model file's support .*" + _SAVE_AGAIN,
             id="protonet-support",
+        ),
+        pytest.param(
+            train_protonet,
+            (eq.EquineProtonet.load, eq.load_equine_model),
+            lambda ckpt: ckpt["support"].update({1: ckpt["support"][1].long()}),
+            r"rebuilt from class 1 of the model file's support \(RuntimeError: .*"
+            + _SAVE_AGAIN,
+            id="protonet-second-class",
         ),
         pytest.param(
             train_protonet,
@@ -2626,14 +2680,45 @@ def test_a_refused_file_names_a_repair(
             lambda model: model.update_support(*_dataset()[0].tensors, calib_frac=0.2),
             id="support-label-without-kde",
         ),
+        pytest.param(
+            train_gp,
+            _narrow_second_class,
+            _unreadable_class("EquineGP"),
+            _refit_gp,
+            id="gp-second-class-unreadable",
+        ),
+        pytest.param(
+            train_protonet,
+            _narrow_second_class,
+            _unreadable_class("EquineProtonet"),
+            _refit_protonet,
+            id="protonet-second-class-unreadable",
+        ),
+        pytest.param(
+            lambda _: train_gp(MeanOfFeatures(3)),
+            _narrow_second_class,
+            _shapes("EquineGP"),
+            _refit_gp,
+            id="gp-second-class-narrower",
+        ),
+        pytest.param(
+            lambda _: train_protonet(MeanOfFeatures(3)),
+            _narrow_second_class,
+            _shapes("EquineProtonet"),
+            _refit_protonet,
+            id="protonet-second-class-narrower",
+        ),
     ],
 )
 def test_save_refuses_what_load_refuses_naming_the_repair(
     tmp_path, train, change, message, repair
 ) -> None:
-    """A model whose train_summary has no modelType, or whose outlier-score KDEs and
-    support hold different labels, refuses to save and writes nothing; after the
-    repair the message names it saves a file that loads and predicts as it does."""
+    """A model whose train_summary has no modelType, whose outlier-score KDEs and
+    support hold different labels, whose support's second class has examples its
+    embedding model raises on, or whose support's classes hold examples of different
+    shapes (over an embedding model that reads both), refuses to save and writes
+    nothing; after the repair the message names it saves a file that loads and
+    predicts as it does."""
     model, X = train(BasicEmbeddingModel(6, 3))
     change(model)
     path = str(tmp_path / "m.eq")

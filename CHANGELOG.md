@@ -843,13 +843,14 @@
   the graph a second time` from its second episode when the inputs of `dataset`
   required grad. It now trains on them without their autograd history, and the
   `calib_x` it returns has none.
-- `save()` wrote the file at `path` in place, so an error while writing (a full
-  disk, an interrupt) left a truncated file where the previous model was. It
-  now writes a new file next to the file `path` resolves to (following links),
-  flushes it to disk, gives it the mode of the file it replaces and renames it
-  over that file; a failed save leaves the old file as it was and removes the
-  new one. A file the caller may not write is refused with `PermissionError`,
-  as before. Saving also needs permission to write the directory: when the new
+- `save()` wrote the file at `path` in place, so an error while writing (a
+  full disk, an interrupt) left a truncated file where the previous model was.
+  It now writes a new file next to the file `path` resolves to (following
+  links), created with the permission bits of the file it replaces (less the
+  umask), flushes it to disk, gives it that file's mode and renames it over
+  that file; a failed save leaves the old file as it was and removes the new
+  one. A file the caller may not write is refused with `PermissionError`, as
+  before. Saving also needs permission to write the directory: when the new
   file cannot be created there, the `OSError` names `path`, the directory and
   the repair. Other hard links to the old file keep the old content, and the
   saved file has the owner, ACL and extended attributes of a new file.

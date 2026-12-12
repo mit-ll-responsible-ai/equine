@@ -45,6 +45,7 @@ from .utils import (
     _require_class_indices,
     _require_device,
     _require_emb_out_dim,
+    _require_embedded_support,
     _require_entries,
     _require_examples,
     _require_finite_embeddings,
@@ -56,6 +57,7 @@ from .utils import (
     _require_names,
     _require_path,
     _require_same_length,
+    _require_stored_support,
     _require_support,
     _require_whole_number_labels,
     _support_from_file,
@@ -1622,8 +1624,10 @@ class EquineGP(Equine):
         Raises
         ------
         ValueError
-            If the embedding model is not a registered architecture, the model
-            holds a value a model file does not store (see ``equine._model_file``),
+            If the embedding model is not a registered architecture or raises on the
+            first example of a class of the support, the support's classes hold
+            examples of different shapes, the model holds a value a model file does
+            not store (see ``equine._model_file``),
             its ``train_summary`` is not a dictionary with a string ``modelType``,
             its temperature is not a finite value above 0, a tensor of its
             ``_Laplace`` other than the precision matrix holds a NaN or infinite
@@ -1643,7 +1647,11 @@ class EquineGP(Equine):
             raise RuntimeError(
                 "The model has not been trained; call train_model before save."
             )
+        _require_embedded_support(
+            self.embedding_model, self.support, self.device, "EquineGP.update_support"
+        )
         checkpoint = self._to_checkpoint()
+        _require_stored_support(checkpoint["support"], "EquineGP.update_support")
         _checked_temperature(checkpoint, saving=True)
         _require_trained_laplace(checkpoint, saving=True)
         _model_file.write(path, checkpoint)

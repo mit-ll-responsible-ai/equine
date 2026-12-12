@@ -215,6 +215,34 @@ def test_save_refuses_an_untrained_model(tmp_path) -> None:
     assert not (tmp_path / "untrained.eq").exists()
 
 
+def test_save_leaves_the_modes_and_buffers_as_they_were(tmp_path) -> None:
+    """save() of a GP with a support, in training mode, over an embedding with
+    BatchNorm and dropout leaves every module's mode and every buffer as they were,
+    and writes a file that loads."""
+
+    @eq.embedding_architecture("equine.tests.gp_batch_norm_dropout")
+    class Noisy(torch.nn.Module):
+        def __init__(self, tensor_dim: int, num_classes: int) -> None:
+            super().__init__()
+            self.stack = torch.nn.Sequential(
+                torch.nn.Linear(tensor_dim, 16),
+                torch.nn.BatchNorm1d(16),
+                torch.nn.Dropout(0.5),
+                torch.nn.Linear(16, num_classes),
+            )
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.stack(x)
+
+    model, x, _ = quick_gp(lambda: Noisy(FEATURES, CLASSES), vis_support=True)
+    model.train()
+    before = model_state(model)
+    model.save(tmp_path / "model.eq")
+    assert_model_unchanged(model, before)
+    out = eq.EquineGP.load(tmp_path / "model.eq").predict(x)
+    assert_valid_prediction(out, len(x), CLASSES)
+
+
 def test_update_support_keeps_a_class_with_one_example() -> None:
     model, x, _ = quick_gp()
     y = torch.cat([torch.zeros(6), torch.ones(1)]).long()

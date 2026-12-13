@@ -5,27 +5,29 @@
 
 ``Equine`` declares ``get_support`` and ``update_support`` as abstract methods.
 ``update_support`` takes its options by keyword (``calib_frac`` and ``label_names`` on
-``EquineProtonet``, ``support_size`` on ``EquineGP``). Passing them by position emits a
-``DeprecationWarning`` at the caller's line, then updates the support as the keywords
-do, with the same type and range checks; this is also checked under ``python -O``.
+``EquineProtonet``, ``support_size`` on ``EquineGP``); passing one by position raises
+a ``TypeError`` that names the keywords and leaves the model as it was.
 ``EquineProtonet.support``, ``support_embeddings`` and ``prototypes`` are read-only
 views of the inner model's support.
 """
 
-import copy
-import json
-import os
+import math
 import pickle
-import subprocess
-import sys
+import re
 import warnings
 from collections import OrderedDict
 
-import icontract
 import pytest
 import torch
 from beartype.roar import BeartypeCallHintParamViolation
-from conftest import BasicEmbeddingModel
+from builders import quick_gp, quick_protonet
+from conftest import (
+    BasicEmbeddingModel,
+    assert_model_unchanged,
+    calib_frac_message,
+    model_state,
+    positive_int_message,
+)
 from golden_data import CLASSES, FEATURES, separable_dataset
 
 import equine as eq
@@ -33,39 +35,14 @@ import equine as eq
 NAMES = ["a", "b", "c"]
 
 
-def _protonet(cls=eq.EquineProtonet):
-    return cls(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
+def _protonet():
+    return eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
 
 
-def _gp(cls=eq.EquineGP):
-    return cls(
+def _gp():
+    return eq.EquineGP(
         BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, CLASSES, num_random_features=16
     )
-
-
-def _trained_protonet():
-    torch.manual_seed(0)
-    dataset, x, y = separable_dataset()
-    model = _protonet()
-    model.train_model(
-        dataset, num_episodes=5, calib_frac=0.2, support_size=10, way=3, episode_size=30
-    )
-    return model, x, y.float()
-
-
-def _trained_gp(vis_support: bool = False):
-    torch.manual_seed(0)
-    dataset, x, y = separable_dataset()
-    model = _gp()
-    model.train_model(
-        dataset,
-        torch.nn.CrossEntropyLoss(),
-        torch.optim.SGD(model.parameters(), lr=0.05),
-        num_epochs=1,
-        batch_size=32,
-        vis_support=vis_support,
-    )
-    return model, x, y.long()
 
 
 def test_equine_declares_the_support_methods_abstract() -> None:
@@ -75,9 +52,9 @@ def test_equine_declares_the_support_methods_abstract() -> None:
 @pytest.mark.parametrize(
     "build, keywords",
     [
-        (_trained_protonet, {"calib_frac": 0.5}),
-        (_trained_protonet, {"calib_frac": 0.5, "label_names": NAMES}),
-        (_trained_gp, {"support_size": 10}),
+        (quick_protonet, {"calib_frac": 0.5}),
+        (quick_protonet, {"calib_frac": 0.5, "label_names": NAMES}),
+        (quick_gp, {"support_size": 10}),
     ],
     ids=["protonet", "protonet-label-names", "gp"],
 )
@@ -88,164 +65,378 @@ def test_keyword_options_do_not_warn(build, keywords) -> None:
         model.update_support(x, y, **keywords)
 
 
-# Each positional form, the model it is called on and the keywords it stands for.
-LEGACY_FORMS = {
-    "protonet (x, y, f)": (
-        _trained_protonet,
-        lambda m, x, y: m.update_support(x, y, 0.5),
-        {"calib_frac": 0.5},
-    ),
-    "protonet (x, y, f, names)": (
-        _trained_protonet,
-        lambda m, x, y: m.update_support(x, y, 0.5, NAMES),
-        {"calib_frac": 0.5, "label_names": NAMES},
-    ),
-    "protonet (x, y, f, label_names=names)": (
-        _trained_protonet,
-        lambda m, x, y: m.update_support(x, y, 0.5, label_names=NAMES),
-        {"calib_frac": 0.5, "label_names": NAMES},
-    ),
-    "gp (x, y, n)": (
-        _trained_gp,
-        lambda m, x, y: m.update_support(x, y, 10),
-        {"support_size": 10},
-    ),
-}
+_PROTONET_BY_POSITION = (
+    "EquineProtonet.update_support() takes calib_frac and label_names by keyword "
+    "only, but {} option(s) were given by position: call update_support(support_x, "
+    "support_y, calib_frac=...), adding label_names=... by keyword."
+)
+_GP_BY_POSITION = (
+    "EquineGP.update_support() takes support_size by keyword only, but {} option(s) "
+    "were given by position: call update_support(support_x, support_y, "
+    "support_size=...)."
+)
 
 
-def legacy_forms_report() -> list[dict]:
-    """
-    Run each positional form and its keyword form on two copies of one trained model,
-    both after ``torch.manual_seed(1)``, the keyword form with warnings raised as
-    errors. Per form, return the ``update_support`` warnings of the positional call
-    (category name, whether it points at this file, whether it points at the line of
-    the call), whether the two copies hold the same support and prototypes, and their
-    label names. The result is JSON-serializable.
-    """
-    report = []
-    trained = {}
-    for form, (build, legacy, keywords) in LEGACY_FORMS.items():
-        if build not in trained:
-            trained[build] = build()
-        model, x, y = trained[build]
-        by_position, by_keyword = copy.deepcopy(model), copy.deepcopy(model)
-        torch.manual_seed(1)
-        with warnings.catch_warnings(record=True) as record:
-            warnings.simplefilter("always")
-            legacy(by_position, x, y)
-        torch.manual_seed(1)
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            by_keyword.update_support(x, y, **keywords)
-        support, expected = by_position.get_support(), by_keyword.get_support()
-        report.append(
-            {
-                "form": form,
-                "warnings": [
-                    [
-                        w.category.__name__,
-                        w.filename == __file__,
-                        w.lineno == legacy.__code__.co_firstlineno,
-                    ]
-                    for w in record
-                    if "update_support" in str(w.message)
-                ],
-                "same_support": list(support) == list(expected)
-                and all(torch.equal(support[k], expected[k]) for k in expected),
-                "same_prototypes": torch.equal(
-                    by_position.get_prototypes(), by_keyword.get_prototypes()
-                ),
-                "support_rows": sum(len(rows) for rows in support.values()),
-                "label_names": [by_position.label_names, by_keyword.label_names],
-            }
-        )
-    return report
-
-
-def _assert_like_the_keywords(report: list[dict]) -> None:
-    assert [row["form"] for row in report] == list(LEGACY_FORMS)
-    for row in report:
-        assert row["warnings"] == [["DeprecationWarning", True, True]], row
-        assert row["same_support"] and row["same_prototypes"], row
-        # f = 0.5 keeps half of the 120 rows; n = 10 keeps 10 rows of each class.
-        assert row["support_rows"] == (30 if row["form"].startswith("gp") else 60), row
-        names = NAMES if "names" in row["form"] else None
-        assert row["label_names"] == [names, names], row
-
-
-def test_positional_options_warn_and_update_like_the_keywords() -> None:
-    _assert_like_the_keywords(legacy_forms_report())
-
-
-def test_positional_options_warn_and_update_like_the_keywords_under_python_O() -> None:
-    tests = os.path.dirname(os.path.abspath(__file__))
-    package_root = os.path.dirname(os.path.dirname(os.path.abspath(eq.__file__)))
-    path = [package_root, tests, os.environ.get("PYTHONPATH", "")]
-    code = (
-        "import json, sys\n"
-        "import test_support_api as t\n"
-        "print(json.dumps({'optimize': sys.flags.optimize, "
-        "'report': t.legacy_forms_report()}))\n"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-O", "-c", code],
-        capture_output=True,
-        text=True,
-        env=dict(os.environ, PYTHONPATH=os.pathsep.join(path)),
-    )
-    assert proc.returncode == 0, proc.stderr
-    result = json.loads(proc.stdout.splitlines()[-1])
-    assert result["optimize"] == 1
-    _assert_like_the_keywords(result["report"])
+def _trained_gp_with_support():
+    return quick_gp(vis_support=True)
 
 
 @pytest.mark.parametrize(
-    "call, match",
+    "build, call, repair, message",
     [
-        (lambda m, x, y: m.update_support(x, y, calib_frac=1.5), "calib_frac"),
-        (lambda m, x, y: m.update_support(x, y, 1.5), None),
-        (lambda m, x, y: m.update_support(x, y, 1.5, NAMES), None),
-        (lambda m, x, y: m.update_support(x, y, 0.0, label_names=NAMES), None),
+        (
+            quick_protonet,
+            lambda m, x, y: m.update_support(x, y, 0.2),
+            lambda m, x, y: m.update_support(x, y, calib_frac=0.2),
+            _PROTONET_BY_POSITION.format(1),
+        ),
+        (
+            quick_protonet,
+            lambda m, x, y: m.update_support(x, y, 0.2, NAMES),
+            lambda m, x, y: m.update_support(x, y, calib_frac=0.2, label_names=NAMES),
+            _PROTONET_BY_POSITION.format(2),
+        ),
+        (
+            quick_protonet,
+            lambda m, x, y: m.update_support(x, y, 0.2, label_names=NAMES),
+            lambda m, x, y: m.update_support(x, y, calib_frac=0.2, label_names=NAMES),
+            _PROTONET_BY_POSITION.format(1),
+        ),
+        (
+            quick_protonet,
+            lambda m, x, y: m.update_support(x, y, 0.2, calib_frac=0.2),
+            lambda m, x, y: m.update_support(x, y, calib_frac=0.2),
+            _PROTONET_BY_POSITION.format(1),
+        ),
+        (
+            quick_protonet,
+            lambda m, x, y: m.update_support(x, y, 0.2, calib_x=x[::4], calib_y=y[::4]),
+            lambda m, x, y: m.update_support(
+                x, y, calib_frac=0.2, calib_x=x[::4], calib_y=y[::4]
+            ),
+            _PROTONET_BY_POSITION.format(1),
+        ),
+        (
+            quick_protonet,
+            lambda m, x, y: m.update_support(x, y, 0.2, calib_x=x[::4]),
+            lambda m, x, y: m.update_support(
+                x, y, calib_frac=0.2, calib_x=x[::4], calib_y=y[::4]
+            ),
+            _PROTONET_BY_POSITION.format(1),
+        ),
+        (
+            _trained_gp_with_support,
+            lambda m, x, y: m.update_support(x, y, 10),
+            lambda m, x, y: m.update_support(x, y, support_size=10),
+            _GP_BY_POSITION.format(1),
+        ),
+        (
+            _trained_gp_with_support,
+            lambda m, x, y: m.update_support(x, y, 10, 10),
+            lambda m, x, y: m.update_support(x, y, support_size=10),
+            _GP_BY_POSITION.format(2),
+        ),
+        (
+            _trained_gp_with_support,
+            lambda m, x, y: m.update_support(x, y, 10, support_size=10),
+            lambda m, x, y: m.update_support(x, y, support_size=10),
+            _GP_BY_POSITION.format(1),
+        ),
     ],
     ids=[
-        "calib_frac=f",
-        "(x, y, f)",
-        "(x, y, f, names)",
-        "(x, y, f, label_names=names)",
+        "protonet (x, y, f)",
+        "protonet (x, y, f, names)",
+        "protonet (x, y, f, label_names=names)",
+        "protonet (x, y, f, calib_frac=f)",
+        "protonet (x, y, f, calib_x=, calib_y=)",
+        "protonet (x, y, f, calib_x=)",
+        "gp (x, y, n)",
+        "gp (x, y, n, n)",
+        "gp (x, y, n, support_size=n)",
     ],
 )
-def test_out_of_range_calib_frac_violates_a_contract(call, match) -> None:
-    model, x, y = _trained_protonet()
+def test_options_passed_by_position_are_refused_naming_the_keywords(
+    build, call, repair, message
+) -> None:
+    """The refusal names the keywords and leaves the support, its KDEs (Protonet) or
+    embeddings (GP) and the state dict as they were; the keyword call then updates
+    the support."""
+    model, x, y = build()
+    kept = (
+        "outlier_score_kde"
+        if isinstance(model, eq.EquineProtonet)
+        else "support_embeddings"
+    )
+    before = getattr(model, kept)
+    state = {name: t.clone() for name, t in model.state_dict().items()}
     support = {label: rows.clone() for label, rows in model.get_support().items()}
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        with pytest.raises(icontract.ViolationError, match=match):
-            call(model, x, y)
+    with pytest.raises(TypeError) as refused:
+        call(model, x, y)
+    assert str(refused.value) == message
+    assert getattr(model, kept) is before
+    assert list(model.state_dict()) == list(state)
+    for name, t in state.items():
+        assert torch.equal(model.state_dict()[name], t)
     assert list(model.get_support()) == list(support)
     for label, rows in support.items():
         assert torch.equal(model.get_support()[label], rows)
     assert model.label_names is None
 
+    repair(model, x, y)
+    assert getattr(model, kept) is not before
+    assert list(model.get_support()) == list(range(CLASSES))
+
+
+def _calibration_set(x: torch.Tensor, y: torch.Tensor) -> dict[str, torch.Tensor]:
+    return {"calib_x": x[::4].clone(), "calib_y": y[::4].clone()}
+
+
+def _rows_and_labels_message(rows: int, labels: int) -> str:
+    return (
+        f"support_x has {rows} row(s) and support_y {labels} label(s); give one "
+        "label per row."
+    )
+
+
+def _longer(x: torch.Tensor) -> torch.Tensor:
+    return torch.cat([x, x[:10] + 100.0])
+
 
 @pytest.mark.parametrize(
-    "build, call",
+    ("changes", "message", "repair"),
     [
-        (_trained_protonet, lambda m, x, y: m.update_support(x, y, 10)),
-        (_trained_protonet, lambda m, x, y: m.update_support(x, y, 0.5, "a")),
-        (_trained_gp, lambda m, x, y: m.update_support(x, y, 0.5)),
+        *[
+            pytest.param(
+                lambda x, y, value=value: {"calib_frac": value},
+                calib_frac_message(value),
+                lambda x, y: {"calib_frac": 0.5},
+                id=f"calib_frac={value}",
+            )
+            for value in (1.5, 1.0, 0.0, -0.25, math.nan)
+        ],
+        pytest.param(
+            lambda x, y: {"calib_frac": 1.5, **_calibration_set(x, y)},
+            calib_frac_message(1.5),
+            lambda x, y: {"calib_frac": None},
+            id="calib_frac=1.5-with-calib_x",
+        ),
+        pytest.param(
+            lambda x, y: {"support_x": _longer(x)},
+            _rows_and_labels_message(130, 120),
+            lambda x, y: {"support_x": x},
+            id="support_x-longer-calib_frac",
+        ),
+        pytest.param(
+            lambda x, y: {"support_x": x[:110]},
+            _rows_and_labels_message(110, 120),
+            lambda x, y: {"support_x": x},
+            id="support_x-shorter-calib_frac",
+        ),
+        pytest.param(
+            lambda x, y: {
+                "support_x": _longer(x),
+                "calib_frac": None,
+                **_calibration_set(x, y),
+            },
+            _rows_and_labels_message(130, 120),
+            lambda x, y: {"support_x": x},
+            id="support_x-longer-calib_x",
+        ),
+        pytest.param(
+            lambda x, y: {
+                "support_x": x[:110],
+                "calib_frac": None,
+                **_calibration_set(x, y),
+            },
+            _rows_and_labels_message(110, 120),
+            lambda x, y: {"support_x": x},
+            id="support_x-shorter-calib_x",
+        ),
+        pytest.param(
+            lambda x, y: {"support_x": torch.tensor(0.0)},
+            "support_x must have a row dimension; got shape (); pass a tensor with "
+            "one entry per row along its first dimension.",
+            lambda x, y: {"support_x": x},
+            id="0-d-support_x",
+        ),
     ],
-    ids=["protonet-int-calib-frac", "protonet-str-label-names", "gp-float-size"],
 )
-def test_positional_option_of_the_wrong_type_is_refused_by_beartype(
-    build, call
+def test_protonet_update_support_refuses_bad_input(changes, message, repair) -> None:
+    """Each refusal names the argument, draws no random numbers and leaves the
+    model as it was; the call its message asks for replaces the support."""
+    model, x, y = quick_protonet()
+    args = {"support_x": x, "support_y": y, "calib_frac": 0.5, **changes(x, y)}
+    before = model_state(model)
+    rng = torch.get_rng_state()
+    with pytest.raises(ValueError, match=re.escape(message)):
+        model.update_support(**args)
+    assert_model_unchanged(model, before)
+    assert torch.equal(torch.get_rng_state(), rng), "the refusal drew random numbers"
+
+    args.update(repair(x, y))
+    model.update_support(**args)
+    assert list(model.get_support()) == list(range(CLASSES))
+    assert model.outlier_score_kde[0] is not before["outlier_score_kde"][0][1]
+
+
+@pytest.mark.parametrize(
+    ("calib_frac", "error", "message"),
+    [
+        *[
+            pytest.param(
+                value,
+                BeartypeCallHintParamViolation,
+                None,
+                marks=pytest.mark.contracts,
+                id=f"int-{value}-contracts-on",
+            )
+            for value in (0, 1)
+        ],
+        *[
+            pytest.param(
+                value,
+                ValueError,
+                calib_frac_message(value),
+                marks=pytest.mark.skipif(
+                    __debug__, reason="beartype refuses an int calib_frac first"
+                ),
+                id=f"int-{value}-python-O",
+            )
+            for value in (0, 1)
+        ],
+    ],
+)
+def test_protonet_update_support_refuses_an_int_calib_frac(
+    calib_frac, error, message
 ) -> None:
-    model, x, y = build()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        with pytest.raises(
-            BeartypeCallHintParamViolation, match=r"update_support\(\) parameter"
-        ):
-            call(model, x, y)
+    """An int ``calib_frac`` is a type error while contracts are on and a
+    ``ValueError`` under python -O; the model is left as it was, and the float the
+    message asks for replaces the support."""
+    model, x, y = quick_protonet()
+    before = model_state(model)
+    rng = torch.get_rng_state()
+    with pytest.raises(error, match=None if message is None else re.escape(message)):
+        model.update_support(x, y, calib_frac=calib_frac)
+    assert_model_unchanged(model, before)
+    assert torch.equal(torch.get_rng_state(), rng), "the refusal drew random numbers"
+
+    model.update_support(x, y, calib_frac=0.5)
+    assert list(model.get_support()) == list(range(CLASSES))
+
+
+@pytest.mark.parametrize(
+    ("changes", "message", "repair", "rows"),
+    [
+        pytest.param(
+            lambda x, y: {"support_size": 0},
+            positive_int_message("support_size", "int 0"),
+            lambda x, y: {"support_size": 5},
+            5,
+            id="support_size=0",
+        ),
+        pytest.param(
+            lambda x, y: {"support_size": -1},
+            positive_int_message("support_size", "int -1"),
+            lambda x, y: {"support_size": 5},
+            5,
+            id="support_size=-1",
+        ),
+        pytest.param(
+            lambda x, y: {"support_size": True},
+            positive_int_message("support_size", "bool"),
+            lambda x, y: {"support_size": 5},
+            5,
+            id="support_size=True",
+        ),
+        pytest.param(
+            lambda x, y: {"support_x": x[:0], "support_y": y[:0]},
+            "support_x and support_y hold no examples; give at least one example "
+            "and its label.",
+            lambda x, y: {"support_x": x, "support_y": y},
+            10,
+            id="no-examples",
+        ),
+    ],
+)
+def test_gp_update_support_refuses_bad_input(changes, message, repair, rows) -> None:
+    """Each refusal names the argument, draws no random numbers and leaves the
+    model as it was (its support, the support embeddings and the prototypes
+    included); the call its message asks for replaces the support."""
+    torch.manual_seed(0)
+    _, x, y = separable_dataset()
+    model = _gp()
+    model.update_support(x, y, support_size=10)
+    args = {"support_x": x, "support_y": y, "support_size": 10, **changes(x, y)}
+    before = model_state(model)
+    rng = torch.get_rng_state()
+    with pytest.raises(ValueError, match=re.escape(message)):
+        model.update_support(**args)
+    assert_model_unchanged(model, before)
+    assert torch.equal(torch.get_rng_state(), rng), "the refusal drew random numbers"
+
+    args.update(repair(x, y))
+    model.update_support(**args)
+    assert [len(r) for r in model.get_support().values()] == [rows] * CLASSES
+    assert model.get_prototypes().shape[0] == CLASSES
+
+
+@pytest.mark.parametrize("support_size", [40, 100])
+def test_gp_update_support_keeps_every_example_of_a_single_class(support_size) -> None:
+    """A support of one class keeps all of its examples when ``support_size`` is at
+    least their number."""
+    torch.manual_seed(0)
+    _, x, y = separable_dataset()
+    model = _gp()
+    model.update_support(x[:40], y[:40], support_size=support_size)
+    support = model.get_support()
+    assert list(support) == [0]
+    assert sorted(support[0][:, 0].tolist()) == sorted(x[:40, 0].tolist())
+    assert model.get_prototypes().shape[0] == 1
+
+
+def _no_support_message(method: str) -> str:
+    if method.startswith("EquineGP."):
+        train_call = "train_model (with vis_support=True)"
+    else:
+        train_call = "train_model"
+    return (
+        f"{method} needs a support, and this model has none; call {train_call} or "
+        "update_support first."
+    )
+
+
+@pytest.mark.parametrize(
+    ("build", "method"),
+    [
+        pytest.param(_gp, "compute_prototypes", id="gp-compute_prototypes"),
+        pytest.param(_gp, "get_support", id="gp-get_support"),
+        pytest.param(_gp, "get_prototypes", id="gp-get_prototypes"),
+        pytest.param(
+            lambda: quick_gp()[0],
+            "get_support",
+            id="gp-trained-without-vis_support-get_support",
+        ),
+        pytest.param(_protonet, "get_support", id="protonet-get_support"),
+        pytest.param(_protonet, "get_prototypes", id="protonet-get_prototypes"),
+    ],
+)
+def test_a_model_without_a_support_refuses_to_read_it(build, method) -> None:
+    """The refusal names the method and leaves the model as it was; after the
+    update_support call the message asks for, the method returns one entry per
+    class."""
+    _, x, y = separable_dataset()
+    model = build()
+    name = f"{type(model).__name__}.{method}"
+    before = model_state(model)
+    with pytest.raises(ValueError, match=re.escape(_no_support_message(name))):
+        getattr(model, method)()
+    assert_model_unchanged(model, before)
+
+    if isinstance(model, eq.EquineGP):
+        model.update_support(x, y, support_size=10)
+    else:
+        model.update_support(x, y.float(), calib_frac=0.5)
+    assert len(getattr(model, method)()) == CLASSES
 
 
 @pytest.mark.parametrize(
@@ -268,94 +459,17 @@ def test_the_other_class_option_is_refused(build, option) -> None:
             "missing required keyword argument: 'calib_frac'",
         ),
         (
-            _protonet,
-            lambda m, x, y: m.update_support(x, y, 0.5, calib_frac=0.5),
-            "multiple values for argument 'calib_frac'",
-        ),
-        (
-            _protonet,
-            lambda m, x, y: m.update_support(x, y, 0.5, NAMES, label_names=NAMES),
-            "multiple values for argument 'label_names'",
-        ),
-        (
-            _protonet,
-            lambda m, x, y: m.update_support(x, y, 0.5, NAMES, NAMES),
-            "at most 2 options by position",
-        ),
-        (
             _gp,
             lambda m, x, y: m.update_support(x, y),
             "missing required keyword argument: 'support_size'",
         ),
-        (
-            _gp,
-            lambda m, x, y: m.update_support(x, y, 10, support_size=10),
-            "multiple values for argument 'support_size'",
-        ),
-        (
-            _gp,
-            lambda m, x, y: m.update_support(x, y, 10, 10),
-            "at most 1 option by position",
-        ),
     ],
-    ids=[
-        "protonet-missing",
-        "protonet-calib-frac-twice",
-        "protonet-label-names-twice",
-        "protonet-too-many",
-        "gp-missing",
-        "gp-support-size-twice",
-        "gp-too-many",
-    ],
+    ids=["protonet-missing", "gp-missing"],
 )
-def test_a_missing_or_repeated_option_is_refused_without_a_warning(
-    build, call, message
-) -> None:
+def test_a_missing_option_is_refused(build, call, message) -> None:
     _, x, y = separable_dataset()
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        with pytest.raises(TypeError, match=message):
-            call(build(), x, y.float())
-
-
-class _ProtonetPassingOptionsByPosition(eq.EquineProtonet):
-    """Counts the calls of its ``update_support`` and passes the options on by
-    position."""
-
-    def update_support(self, support_x, support_y, calib_frac, label_names=None):
-        self.calls = getattr(self, "calls", 0) + 1
-        super().update_support(support_x, support_y, calib_frac, label_names)
-
-
-class _GPPassingSizeByPosition(eq.EquineGP):
-    """Counts the calls of its ``update_support`` and passes ``support_size`` on by
-    position."""
-
-    def update_support(self, support_x, support_y, support_size):
-        self.calls = getattr(self, "calls", 0) + 1
-        super().update_support(support_x, support_y, support_size)
-
-
-@pytest.mark.parametrize(
-    "build, option, y_dtype",
-    [
-        (lambda: _protonet(_ProtonetPassingOptionsByPosition), 0.5, torch.float),
-        (lambda: _gp(_GPPassingSizeByPosition), 10, torch.long),
-    ],
-    ids=["protonet", "gp"],
-)
-def test_an_override_passing_options_by_position_is_called_once(
-    build, option, y_dtype
-) -> None:
-    model = build()
-    _, x, y = separable_dataset()
-    with pytest.warns(DeprecationWarning, match="update_support") as record:
-        model.update_support(x, y.to(y_dtype), option)
-    found = [w for w in record if "update_support" in str(w.message)]
-    assert len(found) == 1
-    assert found[0].filename == __file__
-    assert model.calls == 1
-    assert list(model.get_support()) == list(range(CLASSES))
+    with pytest.raises(TypeError, match=message):
+        call(build(), x, y.float())
 
 
 def test_untrained_protonet_support_attributes_are_empty() -> None:
@@ -388,15 +502,28 @@ def _assert_attributes_are_the_support(model) -> None:
 
 
 def test_protonet_support_attributes_after_train_model_and_load(tmp_path) -> None:
-    model, _, _ = _trained_protonet()
+    model, _, _ = quick_protonet()
     _assert_attributes_are_the_support(model)
     path = str(tmp_path / "protonet.eq")
     model.save(path)
     _assert_attributes_are_the_support(eq.EquineProtonet.load(path))
 
 
+def test_protonet_given_only_its_support_saves_a_file_that_loads(tmp_path) -> None:
+    torch.manual_seed(0)
+    _, x, y = separable_dataset()
+    model = _protonet()
+    assert model.train_summary["modelType"] == "EquineProtonet"
+    model.update_support(x, y, calib_frac=0.2, label_names=NAMES)
+    path = str(tmp_path / "support_only.eq")
+    model.save(path)
+    loaded = eq.load_equine_model(path)
+    assert isinstance(loaded, eq.EquineProtonet)
+    assert loaded.get_label_names() == NAMES
+
+
 def test_protonet_support_attributes_follow_a_dtype_cast() -> None:
-    model, _, _ = _trained_protonet()
+    model, _, _ = quick_protonet()
     model.to(torch.float64)
     _assert_attributes_are_the_support(model)
     for tensors in (model.support.values(), model.support_embeddings.values()):
@@ -405,9 +532,7 @@ def test_protonet_support_attributes_follow_a_dtype_cast() -> None:
 
 
 def test_gp_load_keeps_the_support_embeddings(tmp_path) -> None:
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", DeprecationWarning)
-        model, _, _ = _trained_gp(vis_support=True)
+    model, _, _ = quick_gp(vis_support=True)
     path = str(tmp_path / "gp.eq")
     model.save(path)
     loaded = eq.EquineGP.load(path)
@@ -420,15 +545,18 @@ def test_gp_load_keeps_the_support_embeddings(tmp_path) -> None:
 
 def test_unpickled_protonet_drops_instance_support_entries() -> None:
     """Unpickling an ``EquineProtonet`` whose instance dict holds ``support``,
-    ``support_embeddings`` and ``prototypes`` entries drops them, and dtype and
-    device moves work."""
+    ``support_embeddings``, ``prototypes``, ``cov_type``, ``cov_reg_type`` and
+    ``epsilon`` entries drops them, and dtype and device moves work."""
     model = eq.EquineProtonet(BasicEmbeddingModel(6, 3), 3)
+    read_only = dict(cov_type=eq.CovType.FULL, cov_reg_type="shared", epsilon=0.5)
     model.__dict__.update(
         support=OrderedDict(),
         support_embeddings=OrderedDict(),
         prototypes=torch.Tensor(),
+        **read_only,
     )
     restored = pickle.loads(pickle.dumps(model))
-    assert not {"support", "support_embeddings", "prototypes"} & set(vars(restored))
+    names = {"support", "support_embeddings", "prototypes", *read_only}
+    assert not names & set(vars(restored))
     restored.to(torch.float64)
     restored.cpu()

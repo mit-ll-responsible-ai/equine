@@ -22,13 +22,14 @@
    0.10947485268115997,
    0.21058975160121918
   ],
-  "sha256": "57743b89da56a364a811f61312fd080729b731f052275977881f81b762706f4a",
+  "sha256": "5dd5e4cb16105066717404e2be36677e62af07325a4d3f0889d4cb4ce35dbc0c",
   "metadata": {
    "feature_names": null,
    "label_names": null,
    "temperature": 1.0,
    "modelType": "EquineProtonet",
-   "ood_distance": "rmd_sqrt"
+   "ood_distance": "rmd_sqrt",
+   "init_temperature": 1.0
   }
  },
  "gp": {
@@ -54,12 +55,13 @@
    0.5272457003593445,
    0.6031004190444946
   ],
-  "sha256": "459d02958822464a6016783720b7e51251bf32a9a22075635f21d9a2ee893734",
+  "sha256": "472622bdcd40ed3819c3a6de9990e7c61c23c19d4902d53c6aa1cb94320aa930",
   "metadata": {
    "feature_names": null,
    "label_names": null,
    "temperature": 1.0,
-   "modelType": "EquineGP"
+   "modelType": "EquineGP",
+   "init_temperature": 1.0
   }
  },
  "protonet_nondefault": {
@@ -85,7 +87,7 @@
    0.16192816197872162,
    0.059205394238233566
   ],
-  "sha256": "a9d0dd8574dd6a107e5575824fd305600178353214c21e04d8ac87dfa008f803",
+  "sha256": "8ba9d243d32cbb21517489d3f56280febca8b3d43647116bf1a771b9f515df70",
   "metadata": {
    "feature_names": [
     "feature_0",
@@ -104,7 +106,8 @@
    "modelType": "EquineProtonet",
    "cov_type": "full",
    "relative_mahal": false,
-   "ood_distance": "rmd_sqrt"
+   "ood_distance": "rmd_sqrt",
+   "init_temperature": 1.0
   }
  },
  "gp_nondefault": {
@@ -130,7 +133,7 @@
    0.4935423731803894,
    0.576355516910553
   ],
-  "sha256": "11e432c91e89b42a2db64f905b6fdba4c3e5d02ab5fe258c6494157521f2fcb9",
+  "sha256": "ce85bac953fd65384239502cbee1447428a11700a5b6f57dea340534ffd17d8a",
   "metadata": {
    "feature_names": [
     "feature_0",
@@ -146,7 +149,58 @@
     "gamma"
    ],
    "temperature": 0.9499753713607788,
-   "modelType": "EquineGP"
+   "modelType": "EquineGP",
+   "init_temperature": 1.0
   }
+ },
+ "protonet_0_1_8": {
+  "classes": [
+   [
+    0.9989593029022217,
+    0.0010136058554053307,
+    2.6984955184161663e-05
+   ],
+   [
+    8.37283682734698e-15,
+    0.9999736547470093,
+    2.635701275721658e-05
+   ],
+   [
+    2.3627131362502496e-09,
+    4.0577353502158076e-05,
+    0.9999594688415527
+   ]
+  ],
+  "ood_scores": [
+   0.001005308935418725,
+   0.13329020142555237,
+   0.05740220844745636
+  ],
+  "sha256": "22c0811b5546a509b62e424ee99a2991f94af3bb173751896d15a8bd3c3f8112"
+ },
+ "gp_0_1_8": {
+  "classes": [
+   [
+    0.6014829277992249,
+    0.21346715092658997,
+    0.1850498914718628
+   ],
+   [
+    0.18511977791786194,
+    0.6537010073661804,
+    0.16117919981479645
+   ],
+   [
+    0.15737050771713257,
+    0.18904714286327362,
+    0.6535823345184326
+   ]
+  ],
+  "ood_scores": [
+   0.86256343126297,
+   0.8049548268318176,
+   0.8045321702957153
+  ],
+  "sha256": "e4ad13d7c9682151caa67dd8a738b26635d35e49da60d7ac313c21e41d37b3ea"
  }
 }

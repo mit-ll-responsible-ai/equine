@@ -2,22 +2,28 @@
 # Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
 # SPDX-License-Identifier: MIT
 
+import copy
 import glob
 import io
 import math
 import os
-import sys
 import tempfile
 import warnings
-import zipfile
-from random import choice
-from string import ascii_lowercase, digits
 
 import pytest
+import safetensors.torch
 import torch
-from hypothesis import strategies as st
+from hypothesis import settings, strategies as st
 
 import equine as eq
+
+# Every run draws the same examples; EQUINE_HYPOTHESIS_PROFILE=thorough draws random
+# ones, 1000 for each test that does not set its own max_examples (100 by default).
+settings.register_profile(
+    "thorough", max_examples=1000, deadline=None, derandomize=False
+)
+settings.register_profile("default", max_examples=100, deadline=None, derandomize=True)
+settings.load_profile(os.environ.get("EQUINE_HYPOTHESIS_PROFILE", "default"))
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -28,42 +34,61 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "device: parametrized over available_devices() (informational)",
     )
+    config.addinivalue_line(
+        "markers",
+        "contracts: expects an icontract or beartype error (skipped under python -O)",
+    )
+
+
+CONTRACTS_SKIP_REASON = "icontract and beartype are off under python -O"
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    if __debug__:
+        return
+    skip = pytest.mark.skip(reason=CONTRACTS_SKIP_REASON)
+    for item in items:
+        if item.get_closest_marker("contracts") is not None:
+            item.add_marker(skip)
+
+
+def _saves_uint16() -> bool:
+    """Whether ``safetensors.torch.save`` writes a uint16 tensor."""
+    try:
+        safetensors.torch.save({"x": torch.zeros(1, dtype=torch.uint16)})
+    except KeyError:
+        return False
+    return True
+
+
+NEEDS_UINT16_SAVE = pytest.mark.skipif(
+    not _saves_uint16(), reason="needs a safetensors.torch.save that writes uint16"
+)
 
 
 def script_module(module: torch.nn.Module) -> torch.jit.ScriptModule:
-    """``torch.jit.script`` for the tests' TorchScript embeddings.
-
-    On Python 3.14+ each submodule gets its class annotations copied onto the instance
-    before scripting.
-    """
-    if sys.version_info >= (3, 14):
-        for submodule in module.modules():
-            if "__annotations__" not in submodule.__dict__:
-                submodule.__dict__["__annotations__"] = dict(
-                    type(submodule).__annotations__
-                )
+    """``torch.jit.script`` for the tests' TorchScript embeddings."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", FutureWarning)  # torch's TorchScript notice
         return torch.jit.script(module)
 
 
-def archive_tensor(module: torch.nn.Module) -> torch.Tensor:
-    """A scripted copy of ``module`` as the ``uint8`` tensor a file stores."""
+def archive_buffer(module: torch.nn.Module) -> io.BytesIO:
+    """A scripted copy of ``module`` as the ``io.BytesIO`` an EQUINE 0.1.x file stores."""
     buffer = io.BytesIO()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", FutureWarning)
         torch.jit.save(script_module(module), buffer)
-    return torch.frombuffer(bytearray(buffer.getvalue()), dtype=torch.uint8)
+    return buffer
 
 
-def _rewrite_zip(src: str, dst: str, edit) -> None:
-    """Copy a torch archive entry by entry (uncompressed) through ``edit(name, data)``."""
-    with (
-        zipfile.ZipFile(src) as zin,
-        zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_STORED) as zout,
-    ):
-        for info in zin.infolist():
-            zout.writestr(info, edit(info.filename, zin.read(info.filename)))
+def archive_tensor(module: torch.nn.Module) -> torch.Tensor:
+    """A scripted copy of ``module`` as a ``uint8`` tensor."""
+    return torch.frombuffer(
+        bytearray(archive_buffer(module).getvalue()), dtype=torch.uint8
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -88,32 +113,30 @@ def _isolated_registry(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _restore_torch_rng_state():
-    """Restore the torch RNG state after each test, undoing any reseeding
-    done by ``random_dataset``.
+    """Restore the torch RNG states of the CPU and of the accelerator after
+    each test, undoing any reseeding done by ``random_dataset``.
 
     Runs once per test *function*, not once per Hypothesis example inside a
     ``@given``-decorated test.
     """
-    state = torch.get_rng_state()
-    yield
-    torch.set_rng_state(state)
+    with torch.random.fork_rng(devices=range(torch.accelerator.device_count())):
+        yield
 
 
 @pytest.fixture(scope="session", autouse=True)
 def _no_stray_model_files_in_cwd():
-    """The test session must not leave ``*.eq`` files in cwd.
+    """The test session must not leave ``*.eq`` files in the directory it started in.
 
     Snapshots the ``*.eq`` files in the working directory when the session
-    starts and, at session teardown, fails if any new ones appeared. Under
-    xdist this runs on every worker at that worker's end and covers every
-    writer, wherever it was collected.
+    starts and, at session teardown, fails if any new ones appeared in that
+    directory. Under xdist this runs on every worker at that worker's end and
+    covers every writer, wherever it was collected.
     """
-    before = sorted(glob.glob("*.eq"))
+    directory = os.getcwd()
+    before = set(glob.glob("*.eq", root_dir=directory))
     yield
-    new_files = sorted(set(glob.glob("*.eq")) - set(before))
-    assert new_files == [], (
-        f"tests wrote model files into the working directory: {new_files}"
-    )
+    new_files = sorted(set(glob.glob("*.eq", root_dir=directory)) - before)
+    assert new_files == [], f"tests wrote model files into {directory}: {new_files}"
 
 
 @eq.embedding_architecture("equine.tests.basic")
@@ -198,14 +221,14 @@ def random_dataset(draw):
     cols = draw(st.integers(min_value=1, max_value=64))
     dataset_x = torch.rand(rows, cols)
     dataset_y = torch.arange(num_classes).repeat_interleave(rows_per_class).float()
-    dataset = torch.utils.data.TensorDataset(dataset_x, dataset_y)  # type: ignore
+    dataset = torch.utils.data.TensorDataset(dataset_x, dataset_y)
 
     # Each class keeps at least per_class_train rows after train_model holds out
     # round(calib_frac * r) of them; the sizes below fit within that.
     calib_frac = 0.2
     per_class_train = int(rows_per_class * (1 - calib_frac))
     way = min(3, num_classes)
-    support_size = min(10, per_class_train - 5)
+    support_size = 10
     episode_size = min(50, way * (per_class_train - support_size))
     train_kwargs = {
         "calib_frac": calib_frac,
@@ -233,7 +256,8 @@ def assert_valid_prediction(
     assert torch.isfinite(out.ood_scores).all()
     assert torch.all(out.classes >= 0) and torch.all(out.classes <= 1)
     row_sums = out.classes.sum(dim=1)
-    assert torch.allclose(row_sums, torch.ones_like(row_sums), atol=1e-5)
+    atol = max(1e-5, 4 * torch.finfo(row_sums.dtype).eps)
+    assert torch.allclose(row_sums, torch.ones_like(row_sums), atol=atol)
     assert torch.all(out.ood_scores >= 0) and torch.all(out.ood_scores <= 1)
 
 
@@ -277,6 +301,62 @@ def stored_tensors(model: eq.Equine) -> dict[str, torch.Tensor]:
     return found
 
 
+def model_state(model: eq.Equine) -> dict[str, object]:
+    """A copy of what a refused call must leave as it was.
+
+    Every tensor in ``stored_tensors(model)`` (cloned), each submodule's training
+    flag, the temperature's ``requires_grad``, the Laplace head's training
+    parameters, ``_seen_count`` and its input example's shape and dtype, floating
+    dtypes as one (EquineGP), the feature and label names, the training summary,
+    and the outlier-score KDE objects (EquineProtonet).
+    """
+    state: dict[str, object] = {
+        name: t.detach().clone() for name, t in stored_tensors(model).items()
+    }
+    for name, module in model.named_modules():
+        state[f"training[{name}]"] = module.training
+    state["temperature.requires_grad"] = model.temperature.requires_grad
+    for attr in ("num_data", "train_batch_size"):
+        if hasattr(model.model, attr):
+            state[f"model.{attr}"] = getattr(model.model, attr)
+    if hasattr(model.model, "_seen_count"):
+        state["model._seen_count"] = model.model._seen_count
+    if (example := getattr(model.model, "_input_example", None)) is not None:
+        kind = example.is_floating_point() or example.dtype
+        state["model._input_example"] = (example.shape, kind)
+    state["feature_names"] = model.feature_names
+    state["label_names"] = model.label_names
+    state["train_summary"] = copy.deepcopy(getattr(model, "train_summary", None))
+    state["outlier_score_kde"] = list(getattr(model, "outlier_score_kde", {}).items())
+    return state
+
+
+def assert_model_unchanged(model: eq.Equine, before: dict[str, object]) -> None:
+    """Fail, naming what changed, unless ``model_state(model)`` equals ``before``."""
+    after = model_state(model)
+
+    def same(a: object, b: object) -> bool:
+        if torch.is_tensor(a) and torch.is_tensor(b):
+            return a.dtype == b.dtype and torch.equal(a, b)
+        if (
+            isinstance(a, list)
+            and isinstance(b, list)
+            and a
+            and isinstance(a[0], tuple)
+        ):
+            return len(a) == len(b) and all(
+                ka == kb and va is vb for (ka, va), (kb, vb) in zip(a, b)
+            )
+        return a == b
+
+    changed = sorted(
+        key
+        for key in before.keys() | after.keys()
+        if key not in before or key not in after or not same(before[key], after[key])
+    )
+    assert changed == [], f"the refusal changed the model: {changed}"
+
+
 def assert_on_device(model: eq.Equine, device: str) -> None:
     """Fail unless every tensor in ``stored_tensors(model)`` is on ``device``."""
     wrong = {
@@ -287,31 +367,79 @@ def assert_on_device(model: eq.Equine, device: str) -> None:
     assert wrong == {}, f"tensors not on {device}: {wrong}"
 
 
-def use_save_load_model_tests(model, X, tmp_filename: str = "tmp.eq"):
+def assert_predictions_close(
+    expected: eq.EquineOutput, actual: eq.EquineOutput
+) -> None:
+    """Fail unless ``actual``'s classes and OOD scores are within 1e-5 of ``expected``'s,
+    compared on the CPU."""
+    for a, e in (
+        (actual.classes, expected.classes),
+        (actual.ood_scores, expected.ood_scores),
+    ):
+        torch.testing.assert_close(a.cpu(), e.cpu(), atol=1e-5, rtol=0)
+
+
+def use_save_load_model_tests(model, X):
     """Save, reload through load_equine_model, and assert predictions are unchanged.
 
     Writes into a temporary directory that is removed on return.
     """
     old_output = model.predict(X[1:10])
     with tempfile.TemporaryDirectory() as tmp_dir:
-        path = os.path.join(tmp_dir, tmp_filename)
+        path = os.path.join(tmp_dir, "model.eq")
         model.save(path)
         new_model = eq.load_equine_model(path)
     new_output = new_model.predict(X[1:10])
-    assert (
-        torch.nn.functional.mse_loss(old_output.classes, new_output.classes) <= 1e-7
-    ), "Class predictions changed on reload"
-    assert (
-        torch.nn.functional.mse_loss(old_output.ood_scores, new_output.ood_scores)
-        <= 1e-7
-    ), "OOD predictions changed on reload"
+    assert torch.equal(old_output.classes, new_output.classes), (
+        "Class predictions changed on reload"
+    )
+    assert torch.equal(old_output.ood_scores, new_output.ood_scores), (
+        "OOD predictions changed on reload"
+    )
     return new_model
 
 
-# return a list of random strings
-# based off https://stackoverflow.com/a/34485032
-def generate_random_string_list(list_length: int, str_length: int = 3):
-    chars = ascii_lowercase + digits
-    return [
-        "".join(choice(chars) for _ in range(str_length)) for _ in range(list_length)
-    ]
+LABEL_KINDS = ["fraction", "merged", "infinite", "nan", "column"]
+
+
+def labels_of_kind(y: torch.Tensor, kind: str) -> tuple[torch.Tensor, str]:
+    """Labels 0, 1 and 2 turned into labels of ``kind``, and the refusal's words."""
+    if kind == "fraction":
+        return y.float() + 0.5, "must be whole numbers, got 0.5"
+    if kind == "merged":
+        return y.float() / 2, "must be whole numbers, got 0.5"
+    if kind == "infinite":
+        return torch.where(
+            y == 2, torch.inf, y.float()
+        ), "must be whole numbers, got inf"
+    if kind == "nan":
+        return torch.where(
+            y == 2, torch.nan, y.float()
+        ), "must be whole numbers, got nan"
+    return y.float()[:, None], r"must be 1-D, got shape \(\d+, 1\)"
+
+
+def positive_int_message(name: str, shown: str) -> str:
+    """The refusal of a ``name`` that is not a positive int; ``shown`` names the value."""
+    return f"{name} must be a positive integer (an int >= 1, not a bool); got {shown}."
+
+
+def calib_frac_message(value: object) -> str:
+    """The refusal of a ``calib_frac`` of ``value``."""
+    return f"calib_frac must be a number strictly between 0 and 1; got {value!r}."
+
+
+def epochs_message(shown: str) -> str:
+    """The refusal of a ``num_calibration_epochs`` that ``shown`` names."""
+    return (
+        "num_calibration_epochs must be a non-negative integer (an int >= 0, not a "
+        f"bool; 0 leaves the temperature unchanged); got {shown}."
+    )
+
+
+def lr_message(value: object) -> str:
+    """The refusal of a ``calibration_lr`` of ``value``."""
+    return (
+        "calibration_lr must be a finite float above 0 (not an int or a bool), such as "
+        f"0.01 or 1.0; got {value!r}."
+    )

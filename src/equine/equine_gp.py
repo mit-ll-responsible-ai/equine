@@ -3,26 +3,37 @@
 # SPDX-License-Identifier: MIT
 
 import math
-import sys
-import warnings
+import os
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Sized
+from collections.abc import Callable, Iterable, Mapping, Sequence, Sized
 from datetime import datetime
-from typing import Any, Self, cast
+from typing import Any, NoReturn, Self
 
 import icontract
 import torch
 from beartype import beartype
-from torch.utils.data import DataLoader, Dataset, TensorDataset
+from torch.utils.data import (
+    BatchSampler,
+    DataLoader,
+    Dataset,
+    RandomSampler,
+    SequentialSampler,
+    TensorDataset,
+)
 from torchmetrics.metric import Metric
 from tqdm import tqdm
 
-from .equine import Equine, EquineOutput, _eval_mode
+from . import _model_file
+from .equine import MIN_TEMPERATURE, Equine, EquineOutput, _eval_mode
 from .registry import _describe_error, _positive_int, _truncate
 from .utils import (
+    _FILE_REPAIR,
+    _LOSS_EXAMPLE,
     EQUINE_FORMAT_VERSION,
     _adopt_stored_dtypes,
     _checked_settings,
+    _checked_temperature,
+    _embed,
     _embedding_checkpoint,
     _get_shuffle_idxs_by_class,
     _input_to_model,
@@ -30,19 +41,29 @@ from .utils import (
     _plain_names,
     _plain_train_summary,
     _rebuild_embedding,
-    _refuse_torchscript,
+    _require_calibration_settings,
+    _require_class_indices,
     _require_device,
+    _require_emb_out_dim,
     _require_entries,
     _require_examples,
     _require_finite_embeddings,
+    _require_finite_parameters,
+    _require_finite_weights,
+    _require_init_arguments,
+    _require_instance,
     _require_matching_weights,
     _require_names,
+    _require_path,
+    _require_same_length,
+    _require_support,
+    _require_whole_number_labels,
     _support_from_file,
-    generate_support,
+    _train_summary_from_file,
+    _unembedded_support,
     generate_train_summary,
 )
 
-BatchType = tuple[torch.Tensor, ...]
 # -------------------------------------------------------------------------------
 # Note that the below code for
 # * `_random_ortho`,
@@ -108,10 +129,13 @@ def _random_ortho(n: int, m: int) -> torch.Tensor:
      Returns
      -------
      torch.Tensor
-         The random orthonormal matrix.
+         The random orthonormal matrix, in the default dtype; it is drawn and
+         factored in the dtype that the default dtype and float32 promote to.
     """
-    q, _ = torch.linalg.qr(torch.randn(n, m))
-    return q
+    default = torch.get_default_dtype()
+    wide = torch.promote_types(default, torch.float32)
+    q, _ = torch.linalg.qr(torch.randn(n, m, dtype=wide))
+    return q.to(default)
 
 
 @beartype
@@ -125,7 +149,7 @@ class _RandomFourierFeatures(torch.nn.Module):
     feature_scale: torch.Tensor
 
     def __init__(
-        self, in_dim: int, num_random_features: int, feature_scale: float | None
+        self, in_dim: int, num_random_features: int, feature_scale: float
     ) -> None:
         """
         Initialize the _RandomFourierFeatures module, which generates random Fourier features
@@ -137,13 +161,10 @@ class _RandomFourierFeatures(torch.nn.Module):
             The input dimensionality.
         num_random_features : int
             The number of random Fourier features to generate.
-        feature_scale : float | None
-            The scaling factor for the random Fourier features. If None, defaults to sqrt(num_random_features / 2).
+        feature_scale : float
+            The scaling factor for the random Fourier features.
         """
         super().__init__()
-        if feature_scale is None:
-            feature_scale = math.sqrt(num_random_features / 2)
-
         self.register_buffer("feature_scale", torch.tensor(feature_scale))
 
         if num_random_features <= in_dim:
@@ -194,12 +215,35 @@ def _inverse_via_cholesky(a: torch.Tensor) -> torch.Tensor:
     Raises
     ------
     torch.linalg.LinAlgError
-        If ``a`` is not positive definite.
+        If ``a`` holds a NaN or infinite value, or is not positive definite.
     """
+    if not bool(torch.isfinite(a).all()):
+        raise torch.linalg.LinAlgError(  # type: ignore
+            "Precision matrix inversion failed: the matrix holds NaN or "
+            "infinite values."
+        )
     u, info = torch.linalg.cholesky_ex(a)
     if not bool((info == 0).all()):
         raise torch.linalg.LinAlgError("Precision matrix inversion failed!")  # type: ignore
     return torch.cholesky_inverse(u)
+
+
+def _covariance_from(precision: torch.Tensor) -> torch.Tensor:
+    """
+    The inverse of ``precision`` plus a diagonal jitter of 1e-7, in the dtype that
+    ``precision``'s dtype and float32 promote to.
+
+    Raises
+    ------
+    torch.linalg.LinAlgError
+        As ``_inverse_via_cholesky`` does.
+    """
+    jitter = 1e-7 * torch.eye(
+        precision.shape[1],
+        dtype=torch.promote_types(precision.dtype, torch.float32),
+        device=precision.device,
+    )
+    return _inverse_via_cholesky(precision + jitter)
 
 
 def _sync_seen_count(module: "_Laplace", incompatible_keys: Any) -> None:
@@ -213,17 +257,22 @@ class _Laplace(torch.nn.Module):
     """
 
     random_matrix: torch.Tensor
+    covariance: torch.Tensor
+    # The tensor _set_covariance last copied into the covariance buffer.
+    _unrounded: torch.Tensor | None = None
+    # Zero rows of the shape and dtype of the batches train_model last trained on,
+    # or the input_example of the model file it was loaded from.
+    _input_example: torch.Tensor | None = None
 
     def __init__(
         self,
         feature_extractor: torch.nn.Module,
         num_deep_features: int,
         num_gp_features: int,
-        normalize_gp_features: bool,
         num_random_features: int,
         num_outputs: int,
-        feature_scale: float | None,
-        mean_field_factor: float | None,  # required for classification problems
+        feature_scale: float,
+        mean_field_factor: float,
         ridge_penalty: float = 1.0,
     ) -> None:
         """
@@ -237,17 +286,14 @@ class _Laplace(torch.nn.Module):
             The number of features output by the feature extractor.
         num_gp_features : int
             The number of features to use in the Gaussian process.
-        normalize_gp_features : bool
-            Whether to normalize the GP features.
         num_random_features : int
             The number of random Fourier features to use.
         num_outputs : int
             The number of outputs of the model.
-        feature_scale : float | None
+        feature_scale : float
             The scaling factor for the random Fourier features.
-        mean_field_factor : float | None
+        mean_field_factor : float
             The mean-field factor for the Gaussian-Softmax approximation.
-            Required for classification problems.
         ridge_penalty : float, optional
             The ridge penalty for the Laplace approximation.
         """
@@ -255,28 +301,20 @@ class _Laplace(torch.nn.Module):
         self.feature_extractor = feature_extractor
         self.mean_field_factor = mean_field_factor
         self.ridge_penalty = ridge_penalty
-        self.train_batch_size = 0  # to be set later
+        self.train_batch_size = 0
 
-        if num_gp_features > 0:
-            self.num_gp_features = num_gp_features
-            random_matrix: torch.Tensor = torch.normal(
-                0, 0.05, (num_gp_features, num_deep_features)
-            )
-            self.register_buffer("random_matrix", random_matrix)
-        else:
-            self.num_gp_features: int = num_deep_features
-        self._has_projection: bool = num_gp_features > 0
-
-        self.normalize_gp_features = normalize_gp_features
-        if normalize_gp_features:
-            self.normalize: torch.nn.LayerNorm = torch.nn.LayerNorm(num_gp_features)
+        random_matrix: torch.Tensor = torch.normal(
+            0, 0.05, (num_gp_features, num_deep_features)
+        )
+        self.register_buffer("random_matrix", random_matrix)
+        self.normalize: torch.nn.LayerNorm = torch.nn.LayerNorm(num_gp_features)
 
         self.rff: _RandomFourierFeatures = _RandomFourierFeatures(
             num_gp_features, num_random_features, feature_scale
         )
         self.beta: torch.nn.Linear = torch.nn.Linear(num_random_features, num_outputs)
 
-        self.num_data = 0  # to be set later
+        self.num_data = 0
         self.register_buffer("seen_data", torch.tensor(0))
         # A Python mirror of seen_data, read back from the buffer after load_state_dict.
         self._seen_count: int = 0
@@ -287,7 +325,6 @@ class _Laplace(torch.nn.Module):
 
         self.recompute_covariance = True
         self.register_buffer("covariance", torch.eye(num_random_features))
-        self.training_parameters_set = False
 
     def jl(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -296,32 +333,79 @@ class _Laplace(torch.nn.Module):
         Parameters
         ----------
         x : torch.Tensor
-            The feature-extractor output.
+            The feature-extractor output, cast to ``random_matrix``'s dtype.
 
         Returns
         -------
         torch.Tensor
-            The projected features, or ``x`` unchanged when no
-            projection was built.
+            The projected features.
+
+        Raises
+        ------
+        ValueError
+            If ``x`` is 0-d or its last dimension is not the ``emb_out_dim`` the
+            model was built with.
         """
-        if self._has_projection:
-            return torch.nn.functional.linear(x, self.random_matrix)
-        return x
+        _require_emb_out_dim(x, self.random_matrix.shape[1])
+        return torch.nn.functional.linear(
+            x.to(self.random_matrix.dtype), self.random_matrix
+        )
 
     def reset_precision_matrix(self) -> None:
         """
-        Reset the precision matrix to the identity matrix times the ridge penalty.
+        Reset the precision matrix to the identity matrix times the ridge penalty,
+        in the dtype that the ``beta`` weights' dtype, the default dtype and float32
+        promote to.
         """
-        identity = torch.eye(self.precision.shape[0], device=self.precision.device)
+        dtype = torch.promote_types(self.beta.weight.dtype, torch.get_default_dtype())
+        dtype = torch.promote_types(dtype, torch.float32)
+        identity = torch.eye(
+            self.precision.shape[0], dtype=dtype, device=self.precision.device
+        )
         self.precision: torch.Tensor = identity * self.ridge_penalty
         self.seen_data: torch.Tensor = torch.tensor(0, device=self.precision.device)
         self._seen_count = 0
         self.recompute_covariance = True
 
-    @icontract.require(lambda num_data: num_data > 0)
-    @icontract.require(
-        lambda num_data, batch_size: (0 < batch_size) & (batch_size <= num_data)
-    )
+    def _refresh_covariance(self) -> None:
+        """``_set_covariance(_covariance_from(precision))``."""
+        self._set_covariance(_covariance_from(self.precision))
+
+    def _set_covariance(self, unrounded: torch.Tensor) -> None:
+        """
+        Copy ``unrounded`` into the ``covariance`` buffer, cast to the buffer's dtype,
+        keep it for ``_unrounded_covariance`` (the buffer itself when the dtypes are
+        equal), and set ``recompute_covariance`` to False.
+        """
+        covariance = self.covariance
+        with torch.no_grad():
+            covariance.copy_(unrounded)
+        self._unrounded = (
+            covariance if covariance.dtype == unrounded.dtype else unrounded
+        )
+        self.recompute_covariance: bool = False
+
+    def _unrounded_covariance(self) -> torch.Tensor:
+        """
+        The covariance the next prediction uses, before it is cast to the
+        ``covariance`` buffer's dtype: ``_covariance_from(precision)`` when
+        ``recompute_covariance`` is True; otherwise the tensor ``_set_covariance``
+        kept, if it casts to the buffer exactly, or else the buffer. The module is
+        not changed.
+
+        Raises
+        ------
+        torch.linalg.LinAlgError
+            As ``_covariance_from`` does.
+        """
+        covariance = self.covariance
+        if self.recompute_covariance:
+            return _covariance_from(self.precision)
+        kept = self._unrounded
+        if kept is not None and torch.equal(kept.to(covariance), covariance):
+            return kept
+        return covariance
+
     def set_training_params(self, num_data: int, batch_size: int) -> None:
         """
         Set the training parameters for the Laplace approximation.
@@ -335,9 +419,15 @@ class _Laplace(torch.nn.Module):
         """
         self.num_data: int = num_data
         self.train_batch_size: int = batch_size
-        self.training_parameters_set: bool = True
 
-    @icontract.require(lambda mean_field_factor: mean_field_factor is not None)
+    def clear_training_params(self) -> None:
+        """
+        Set ``num_data`` and the training batch size to 0, as in a newly built
+        ``_Laplace``.
+        """
+        self.num_data = 0
+        self.train_batch_size = 0
+
     def mean_field_logits(
         self, logits: torch.Tensor, pred_var: torch.Tensor, mean_field_factor: float
     ) -> torch.Tensor:
@@ -363,14 +453,14 @@ class _Laplace(torch.nn.Module):
         # Based on: https://arxiv.org/abs/2006.07584
 
         logits_scale = torch.sqrt(1.0 + pred_var * mean_field_factor)
-        if mean_field_factor > 0:
-            logits = logits / logits_scale.unsqueeze(-1)
-
-        return logits
+        return logits / logits_scale.unsqueeze(-1)
 
     def forward(
-        self, x: torch.Tensor
-    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        self,
+        x: torch.Tensor,
+        support: Mapping[Any, torch.Tensor] | None = None,
+        name: str = "X",
+    ) -> torch.Tensor:
         """
         Compute the forward pass of the Laplace approximation to the Gaussian Process.
 
@@ -380,43 +470,55 @@ class _Laplace(torch.nn.Module):
         ----------
         x : torch.Tensor
             The input tensor of shape (batch_size, num_features).
+        support : Mapping[Any, torch.Tensor] | None
+            The support of the model, whose examples name the expected shape when
+            the feature extractor raises and ``_input_example`` is None (see
+            ``utils._embed``).
+        name : str
+            What ``x`` is, named when the feature extractor cannot read it.
 
         Returns
         -------
-        torch.Tensor | tuple[torch.Tensor, torch.Tensor]
+        torch.Tensor
             The logits of shape (batch_size, num_outputs). In training mode
             they are the raw GP mean; in evaluation mode they are mean-field
-            adjusted with the predictive covariance when ``mean_field_factor``
-            is set (always, in equine). Only when ``mean_field_factor`` is
-            ``None`` does evaluation mode return the tuple ``(mean, pred_cov)``
-            instead, with ``pred_cov`` of shape (batch_size, batch_size).
+            adjusted with the predictive variance.
         """
-        return self._forward_with_features(x)[0]
+        return self._forward_with_features(x, support, name)[0]
 
-    @icontract.require(lambda self: self.training_parameters_set)
     def _forward_with_features(
-        self, x: torch.Tensor
-    ) -> tuple[torch.Tensor | tuple[torch.Tensor, torch.Tensor], torch.Tensor]:
+        self,
+        x: torch.Tensor,
+        support: Mapping[Any, torch.Tensor] | None = None,
+        name: str = "X",
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         ``forward`` that also returns the random Fourier features it computed.
 
         The features are the output of ``rff`` (feature_extractor -> jl -> normalize ->
         rff), the same tensor ``EquineGP.compute_embeddings`` returns, except that a
-        single unbatched example gets a batch dimension of one here. The
-        ``training_parameters_set`` precondition is checked here, before anything is
-        computed or the precision/seen_data buffers are touched.
+        single unbatched example gets a batch dimension of one here. Requires
+        ``set_training_params`` to have been called; ``EquineGP.forward``,
+        ``predict`` and ``calibrate_model`` check that before they call it. In
+        training mode the rows of ``x`` (one for a 0-d or 1-D ``x``) are checked
+        against ``num_data`` before the feature extractor runs.
 
         Returns
         -------
-        tuple
-            The value ``forward(x)`` would return (the logits, or
-            ``(logits, pred_cov)`` when ``mean_field_factor`` is ``None``)
-            and the post-``rff`` features.
+        tuple[torch.Tensor, torch.Tensor]
+            The logits ``forward(x)`` returns and the post-``rff`` features.
         """
-        f = self.feature_extractor(x)
-        f_reduc = self.jl(f)
-        if self.normalize_gp_features:
-            f_reduc = self.normalize(f_reduc)
+        rows = x.shape[0] if x.dim() > 1 else 1
+        if self.training and self._seen_count + rows > self.num_data:
+            raise RuntimeError(
+                "Did not reset precision matrix at start of epoch: it holds "
+                f"{self._seen_count} of the training set's {self.num_data} rows "
+                f"and this training-mode batch has {rows} more. Call "
+                "model.eval() to predict or calibrate, and train with "
+                "EquineGP.train_model."
+            )
+        f = _embed(self.feature_extractor, x, support or {}, name, self._input_example)
+        f_reduc = self.normalize(self.jl(f))
         if f_reduc.dim() == 1:
             # A single unbatched example: give it a batch dimension of one.
             f_reduc = f_reduc.unsqueeze(0)
@@ -427,52 +529,121 @@ class _Laplace(torch.nn.Module):
 
         if self.training:
             # Detached: the stored precision carries no autograd graph.
-            k_detached = k.detach()
-            precision_minibatch = k_detached.t() @ k_detached
-            self.precision += precision_minibatch
+            k_detached = k.detach().to(self.precision.dtype)
+            if k_detached.device.type == "cpu":
+                with torch.autocast("cpu", enabled=False):
+                    self.precision += k_detached.t().contiguous() @ k_detached
+            else:
+                self.precision.addmm_(k_detached.t(), k_detached)
             # Marks any covariance cached since the last reset as stale.
             self.recompute_covariance = True
-            self.seen_data += k.shape[0]
-            self._seen_count += k.shape[0]
-
-            if self._seen_count > self.num_data:
-                raise RuntimeError("Did not reset precision matrix at start of epoch")
+            self.seen_data += rows
+            self._seen_count += rows
         else:
             if self._seen_count <= self.num_data - self.train_batch_size:
                 raise RuntimeError("Not seen sufficient data for precision matrix")
 
             if self.recompute_covariance:
-                with torch.no_grad():
-                    eps = 1e-7
-                    jitter = eps * torch.eye(
-                        self.precision.shape[1],
-                        device=self.precision.device,
-                    )
-                    covariance = cast(torch.Tensor, self.covariance)
-                    covariance.copy_(_inverse_via_cholesky(self.precision + jitter))
+                self._refresh_covariance()
 
-                self.recompute_covariance: bool = False
-
-            if self.mean_field_factor is None:
-                with torch.no_grad():
-                    pred_cov = k @ ((self.covariance @ k.t()) * self.ridge_penalty)
-                return (pred, pred_cov), k
-            else:
-                with torch.no_grad():
-                    # The diagonal of k @ covariance @ k.T * ridge_penalty.
-                    pred_var = ((k @ self.covariance) * k).sum(-1) * self.ridge_penalty
-                pred = self.mean_field_logits(pred, pred_var, self.mean_field_factor)
+            with torch.no_grad():
+                # The diagonal of k @ covariance @ k.T * ridge_penalty.
+                pred_var = ((k @ self.covariance) * k).sum(-1) * self.ridge_penalty
+            pred = self.mean_field_logits(pred, pred_var, self.mean_field_factor)
 
         return pred, k
 
 
-_DEFAULT_NUM_RANDOM_FEATURES = 1024
-
-_DEVICE_TYPE_DEPRECATION = (
-    "EquineGP.device_type is deprecated and will be removed in the next release: "
-    "read EquineGP.device (a str) instead; to move the model, call "
-    "model.to(value)."
+_BATCH_DTYPES = frozenset(
+    {
+        torch.uint8,
+        torch.int8,
+        torch.int16,
+        torch.int32,
+        torch.int64,
+        torch.float16,
+        torch.bfloat16,
+        torch.float32,
+        torch.float64,
+        torch.complex64,
+        torch.complex128,
+    }
 )
+
+
+def _row_major_batch(batch: Sequence[torch.Tensor]) -> list[torch.Tensor]:
+    """The tensors of ``batch``, each contiguous, with row-major strides."""
+    return [tensor.contiguous().view(-1).view(tensor.shape) for tensor in batch]
+
+
+def _batch_loader(
+    dataset: Dataset[Any],
+    batch_size: int,
+    shuffle: bool,
+    generator: torch.Generator | None = None,
+) -> DataLoader:
+    """
+    ``DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, drop_last=False,
+    generator=generator)``.
+
+    A ``TensorDataset``, not a subclass, of strided, non-nested tensors with at most 4
+    dimensions and a dtype in ``_BATCH_DTYPES`` is read with one ``dataset[indices]``
+    per batch, with row-major strides; the batches and the random draws are those of
+    that ``DataLoader``. Each iteration draws one number from ``generator``, or from
+    the global generator when it is ``None``, and a shuffled loader draws its order
+    from the same generator.
+    """
+    if type(dataset) is TensorDataset and all(
+        tensor.layout == torch.strided
+        and not tensor.is_nested
+        and tensor.dim() <= 4
+        and tensor.dtype in _BATCH_DTYPES
+        for tensor in dataset.tensors
+    ):
+        sampler = (
+            RandomSampler(dataset, generator=generator)
+            if shuffle
+            else SequentialSampler(dataset)
+        )
+        return DataLoader(
+            dataset,
+            sampler=BatchSampler(sampler, batch_size, drop_last=False),
+            batch_size=None,
+            collate_fn=_row_major_batch,
+            generator=generator,
+        )
+    return DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=shuffle,
+        drop_last=False,
+        generator=generator,
+    )
+
+
+_DEFAULT_NUM_RANDOM_FEATURES = 1024
+_SINGLE_NUMBERS = (
+    "dataset's examples are single numbers; pass inputs of shape (examples, "
+    "features), such as TensorDataset(inputs.unsqueeze(1), labels)."
+)
+
+
+def _require_examples_in(dataset: object) -> int:
+    """
+    The number of examples in ``dataset``.
+
+    Raises
+    ------
+    ValueError
+        If ``dataset`` has no ``len()`` or holds no example.
+    """
+    if not isinstance(dataset, Sized) or len(dataset) == 0:
+        raise ValueError(
+            "dataset must be a dataset with a len() and at least one example, such "
+            f"as a TensorDataset; got {type(dataset).__name__}"
+            f"{' of length 0' if isinstance(dataset, Sized) else ''}."
+        )
+    return len(dataset)
 
 
 def _expected_laplace_state(settings: dict[str, Any]) -> dict[str, torch.Tensor]:
@@ -515,6 +686,75 @@ def _expected_laplace_state(settings: dict[str, Any]) -> dict[str, torch.Tensor]
         ) from err
 
 
+def _require_covariance(covariance: torch.Tensor, saving: bool = False) -> None:
+    """
+    Refuse a floating-point Laplace ``covariance`` unless it is finite, exactly
+    symmetric and, in the dtype it and float32 promote to, has a Cholesky factor:
+    with a ValueError for a model file's, or, with ``saving``, a
+    ``torch.linalg.LinAlgError`` for one about to be written. Whether it is the
+    inverse of the stored precision is not checked.
+    """
+    wide = covariance.to(torch.promote_types(covariance.dtype, torch.float32))
+    if (
+        bool(torch.isfinite(wide).all())
+        and torch.equal(wide, wide.mT)
+        and int(torch.linalg.cholesky_ex(wide).info) == 0
+    ):
+        return
+    if saving:
+        raise torch.linalg.LinAlgError(  # type: ignore
+            "The covariance is not a finite, symmetric, positive-definite matrix."
+        )
+    raise ValueError(
+        "Model file's laplace_model_save['covariance'] is not a finite, symmetric, "
+        "positive-definite matrix; " + _model_file._FILE_CHANGED
+    )
+
+
+def _require_trained_laplace(
+    checkpoint: Mapping[str, Any], saving: bool = False
+) -> None:
+    """
+    Refuse a checkpoint whose ``laplace_model_save`` tensors other than ``precision``
+    hold a NaN or infinite value, or whose ``seen_data`` is not above ``num_data``
+    minus ``train_batch_size``: with a ValueError whose repair is for a model file
+    or, with ``saving``, for the model being saved.
+    """
+    laplace = checkpoint["laplace_model_save"]
+    weights = {key: value for key, value in laplace.items() if key != "precision"}
+    _require_finite_weights(weights, "laplace_model_save", saving)
+    seen = int(laplace["seen_data"])
+    num_data, batch_size = checkpoint["num_data"], checkpoint["train_batch_size"]
+    if seen > num_data - batch_size:
+        return
+    retrain = "train the model again with train_model, then save."
+    owner, repair = (
+        ("Cannot save: ", retrain) if saving else ("Model file's ", _FILE_REPAIR)
+    )
+    raise ValueError(
+        f"{owner}laplace_model_save['seen_data'] ({seen}) is not above its num_data "
+        f"({num_data}) minus its train_batch_size ({batch_size}); {repair}"
+    )
+
+
+def _require_input_example(example: object, model: torch.nn.Module) -> None:
+    """Refuse a model file's ``input_example`` unless it is a tensor of shape
+    ``(0, ...)`` and of a dtype a model file stores, real unless the first parameter
+    of ``model`` is complex."""
+    if not (
+        isinstance(example, torch.Tensor)
+        and example.dim() > 0
+        and example.shape[0] == 0
+        and example.dtype in _model_file._DTYPES
+        and (not example.is_complex() or next(model.parameters()).is_complex())
+    ):
+        raise ValueError(
+            "Model file's input_example is not a tensor of shape (0, ...) and of a "
+            "dtype a model file stores, real unless the model's parameters are "
+            "complex; " + _FILE_REPAIR
+        )
+
+
 # -------------------------------------------------------------------------------
 # EquineGP, below, demonstrates how to adapt that approach in EQUINE
 @beartype
@@ -528,7 +768,12 @@ class EquineGP(Equine):
     -----
     Although this model build upon the approach in SNGP, it does not enforce the spectral normalization
     and ResNet architecture required for SNGP. Instead, it is a simple wrapper around
-    any pytorch embedding neural network. Your mileage may vary.
+    any pytorch embedding neural network. Your mileage may vary. ``SpectralResidualMLP``
+    provides SNGP's residual blocks under spectral normalization. Once torch's
+    power-iteration estimate has converged, each block keeps the distance between two
+    hidden states within bounds. Its input projection and output map have no lower
+    bound, and the GP's variance is not guaranteed to track how far an input is from
+    the training data.
     """
 
     def __init__(
@@ -568,9 +813,18 @@ class EquineGP(Equine):
         Raises
         ------
         ValueError
-            If ``emb_out_dim``, ``num_classes`` or ``num_random_features`` is
-            not a positive integer, or ``num_classes`` is 1.
+            If ``embedding_model`` is not a ``torch.nn.Module`` (beartype refuses it
+            first unless Python runs with ``-O``). If ``emb_out_dim``,
+            ``num_classes`` or ``num_random_features`` is not a positive integer, or
+            ``num_classes`` is 1. If ``init_temperature``
+            is not a float of at least ``MIN_TEMPERATURE`` (1e-3) that the default
+            dtype holds as a finite value, ``device`` is not a device this machine
+            has, or ``feature_names`` or ``label_names`` is not None or a list of
+            strings.
         """
+        _require_init_arguments(
+            embedding_model, init_temperature, device, feature_names, label_names
+        )
         _positive_int(emb_out_dim, "emb_out_dim")
         _positive_int(num_classes, "num_classes")
         if num_classes < 2:
@@ -601,7 +855,6 @@ class EquineGP(Equine):
             self.embedding_model,
             self.num_deep_features,
             self.num_gp_features,
-            self.normalize_gp_features,
             self.num_random_features,
             self.num_outputs,
             self.feature_scale,
@@ -612,30 +865,23 @@ class EquineGP(Equine):
         self.to(self.device)
 
     @property
-    def device_type(self) -> str:
-        """Deprecated alias of ``device``."""
-        warnings.warn(
-            _DEVICE_TYPE_DEPRECATION,
-            DeprecationWarning,
-            # Past the beartype wrapper (none under -O), to the caller's line.
-            stacklevel=2 + (0 if sys.flags.optimize else 1),
-        )
-        return self.device
+    def device_type(self) -> NoReturn:
+        """
+        Reading it raises ``AttributeError``; assigning it raises one that names
+        ``device`` and ``model.to(value)``.
+        """
+        raise AttributeError("device_type")
 
     @device_type.setter
-    def device_type(self, value: str) -> None:
+    def device_type(self, value: object) -> NoReturn:
         """
-        Deprecated: moves the model with ``model.to(value)``, then assigns ``device``.
+        Raises ``AttributeError`` naming ``device`` and ``model.to(value)``; the model
+        stays where it is.
         """
-        warnings.warn(
-            _DEVICE_TYPE_DEPRECATION,
-            DeprecationWarning,
-            # Past nn.Module.__setattr__ and the beartype wrapper (none under -O).
-            stacklevel=3 + (0 if sys.flags.optimize else 1),
+        raise AttributeError(
+            "EquineGP.device_type was removed: read EquineGP.device (a str) instead; "
+            "to move the model, call model.to(value)."
         )
-        # The module moves before ``device`` changes.
-        self.to(value)
-        self.device = value
 
     def train_model(
         self,
@@ -658,14 +904,13 @@ class EquineGP(Equine):
         dataset : Dataset
             The training data. ``dataset[:]`` must return the ``(inputs, labels)``
             tensors, as it does for a ``TensorDataset``, a ``Subset`` of one or a
-            part returned by ``random_split``. ``vis_support=True`` needs a
-            ``TensorDataset`` (``dataset.tensors``).
+            part returned by ``random_split``.
         loss_fn : Callable
             A pytorch loss function, e.g., torch.nn.CrossEntropyLoss().
         opt : torch.optim.Optimizer
             A pytorch optimizer, e.g., torch.optim.Adam().
         num_epochs : int
-            The desired number of epochs to use for training.
+            The number of epochs to train for, a positive integer.
         scheduler : torch.optim.lr_scheduler.LRScheduler, optional
             A pytorch scheduler, stepped once after each epoch's training pass.
         validation_dataset: Dataset
@@ -675,104 +920,270 @@ class EquineGP(Equine):
             epoch. Each one is moved to this model's device in place and reset
             before each epoch's validation pass.
         batch_size : int, optional
-            The number of samples to use per batch.
+            The number of samples to use per batch, a positive integer of at most
+            the number of examples in ``dataset``.
         vis_support : bool, optional
-            If True, calls ``update_support`` with the training tensors after the
-            last epoch. Requires a ``TensorDataset``.
+            If True, calls ``update_support`` after the last epoch with the inputs
+            and labels of ``dataset[:]``, read once before training.
         support_size : int, optional
             Maximum number of support examples per class that ``update_support``
-            keeps when ``vis_support`` is True.
+            keeps when ``vis_support`` is True; then a positive integer.
 
         Returns
         -------
         dict[str, Any]
-            ``{"train_summary": ...}`` (the dict ``generate_train_summary``
-            builds, also stored on ``self.train_summary``) plus, when a
+            ``{"train_summary": ..., "train_loss": ...}``: the dict
+            ``generate_train_summary`` builds, also stored on
+            ``self.train_summary``, and a list of floats holding, for each
+            epoch, the mean of that epoch's batch losses, summed on the loss's
+            device in float32 or wider. Plus, when a
             ``validation_dataset`` was given, ``"val_metrics"``: one list per
             metric in ``val_metrics`` holding what its ``compute()`` returned
             after each epoch, usually a tensor (``None`` when ``val_metrics``
             was not given). The entry for epoch ``n`` covers that epoch's
             validation pass only.
 
+        Raises
+        ------
+        ValueError
+            If ``num_epochs`` or ``batch_size`` is not a positive integer, or
+            ``vis_support`` is True and ``support_size`` is not; ``loss_fn`` is not
+            callable, ``opt`` is not a ``torch.optim.Optimizer``, ``scheduler`` is not
+            an ``LRScheduler`` or None, or ``val_metrics`` is not an iterable or None
+            (beartype refuses these first unless Python runs with ``-O``);
+            ``val_metrics`` is given without a ``validation_dataset``, or holds an
+            object that is not a torchmetrics ``Metric``;
+            ``inputs, labels = dataset[:]`` raises, or gives labels that are not a
+            tensor or, when ``vis_support`` is True, inputs that are not a tensor;
+            ``dataset`` holds no example, or its examples are single numbers; the
+            feature or label names do not match the data or the number of classes;
+            the labels of ``dataset``, or of ``validation_dataset`` when
+            ``val_metrics`` is given, are not 1-D, not whole numbers or not class
+            indices (0 to ``num_classes - 1``); or
+            ``batch_size`` is larger than the number of examples in ``dataset``. The
+            model is then unchanged. Also if an epoch's training pass made a parameter
+            NaN or infinite, or a batch of inputs of ``dataset`` or
+            ``validation_dataset`` is input the model cannot use (see ``Equine``);
+            the model is then untrained (see Notes).
+
         Notes
         -----
         Training and eval mode are toggled on this wrapper, which propagates to the
-        inner module. The model is left in eval mode afterwards, ready to predict.
+        inner module. The model is left in eval mode, ready to predict.
+
+        After the last epoch's training pass and before its validation pass, the
+        precision matrix is rebuilt with the final weights; the validation passes of
+        earlier epochs use the precision matrix of their own training pass. The
+        rebuild resets the precision matrix and passes every example of ``dataset``
+        through the model once, in dataset order and in batches of ``batch_size``,
+        under ``torch.no_grad()``. The embedding model runs in eval mode and only the
+        Laplace head adds the features to the precision matrix. The rebuild's batch
+        loader draws no number from the global random number generator, nor does
+        the pass over the labels of ``validation_dataset`` before training.
+
+        The training parameters are set after the argument checks and after
+        ``val_metrics`` are moved to the device; an error before that leaves the
+        model unchanged. If anything raises after that (an epoch, the rebuild, a
+        validation pass, the scheduler, ``update_support`` or the train summary),
+        ``KeyboardInterrupt`` included, the error propagates and the model counts as
+        untrained: its training parameters are cleared, its precision matrix is
+        reset and every module is in eval mode. ``forward``, ``predict``,
+        ``calibrate_model`` and ``save`` then refuse it until ``train_model``
+        returns. The weights keep the optimizer steps taken before the error.
         """
-
-        self.validate_feature_label_names(dataset[0][0].shape[-1], self.num_outputs)
-
-        train_loader = DataLoader(
-            dataset, batch_size=batch_size, shuffle=True, drop_last=False
+        _positive_int(num_epochs, "num_epochs")
+        _positive_int(batch_size, "batch_size")
+        optim = torch.optim
+        _require_instance(loss_fn, Callable, "loss_fn", _LOSS_EXAMPLE)
+        _require_instance(opt, optim.Optimizer, "opt", "a torch.optim.Optimizer")
+        _require_instance(
+            scheduler,
+            (optim.lr_scheduler.LRScheduler, type(None)),
+            "scheduler",
+            "a torch.optim.lr_scheduler.LRScheduler or None",
         )
+        _require_instance(
+            val_metrics,
+            (Iterable, type(None)),
+            "val_metrics",
+            "an iterable of torchmetrics Metric objects, or None",
+        )
+        if vis_support:
+            _positive_int(support_size, "support_size")
+        if val_metrics is not None and validation_dataset is None:
+            raise ValueError(
+                "val_metrics are computed on validation_dataset, and none was given; "
+                "pass validation_dataset=..., or leave val_metrics out."
+            )
+        needs = (
+            "dataset[:] must return the (inputs, labels) tensors, as it does for a "
+            "TensorDataset or a Subset of one, but for this {}, {}; pass "
+            "TensorDataset(inputs, labels) holding the training data."
+        )
+        try:
+            support_x, train_y = dataset[:]
+        except Exception as err:
+            problem = (
+                "'inputs, labels = dataset[:]' raised "
+                f"{_truncate(_describe_error(err), 200)}"
+            )
+            raise ValueError(needs.format(type(dataset).__name__, problem)) from err
+        if not isinstance(train_y, torch.Tensor) or (
+            vis_support and not isinstance(support_x, torch.Tensor)
+        ):
+            problem = (
+                f"it returned a {type(support_x).__name__} and a "
+                f"{type(train_y).__name__}"
+            )
+            raise ValueError(needs.format(type(dataset).__name__, problem))
+        if not vis_support:
+            support_x = None
+        num_data = _require_examples_in(dataset)
+        example = dataset[0][0]
+        if getattr(example, "ndim", 1) == 0:
+            raise ValueError(_SINGLE_NUMBERS)
+        self.validate_feature_label_names(example.shape[-1], self.num_outputs)
+        _require_whole_number_labels(train_y, None, "dataset labels")
+        _require_class_indices(train_y, self.num_outputs, "dataset labels")
+        if batch_size > num_data:
+            raise ValueError(
+                f"batch_size ({batch_size}) is larger than the dataset ({num_data} "
+                f"rows); pass a batch_size of at most {num_data}."
+            )
+
+        train_loader = _batch_loader(dataset, batch_size, shuffle=True)
 
         val_loader: DataLoader | None = None
         if validation_dataset is not None:
-            val_loader = DataLoader(
-                validation_dataset,
-                batch_size=batch_size,
-                shuffle=False,
-                drop_last=False,
-            )
+            val_loader = _batch_loader(validation_dataset, batch_size, shuffle=False)
 
-        self.model.set_training_params(len(cast(Sized, dataset)), batch_size)
         val_metrics_outputs: list[list[Any]] | None = None
 
         if validation_dataset is not None and val_metrics is not None:
             val_metrics = list(val_metrics)
+            if not all(isinstance(metric, Metric) for metric in val_metrics):
+                raise ValueError(
+                    "val_metrics must hold torchmetrics Metric objects, such as "
+                    "MulticlassAccuracy(num_classes); got "
+                    f"{[type(metric).__name__ for metric in val_metrics][:5]}."
+                )
+            for _, labels_val in _batch_loader(
+                validation_dataset, batch_size, False, torch.Generator()
+            ):
+                _require_whole_number_labels(
+                    labels_val, None, "validation_dataset labels"
+                )
+                _require_class_indices(
+                    labels_val, self.num_outputs, "validation_dataset labels"
+                )
             for metric in val_metrics:
                 metric.to(self.device)
             val_metrics_outputs = [[] for _ in val_metrics]
 
-        for _ in tqdm(range(num_epochs)):
-            self.train()  # wrapper and inner module together
-            self.model.reset_precision_matrix()
-            epoch_loss = 0.0
-            for i, (xs, labels) in enumerate(train_loader):
-                opt.zero_grad()
-                xs = self._input_to_model(xs)
-                labels = labels.to(self.device)
-                yhats = self.model(xs)
-                loss = loss_fn(yhats, labels.to(torch.long))
-                loss.backward()
-                opt.step()
-                epoch_loss += loss.item()
-            if scheduler is not None:
-                scheduler.step()
-            self.eval()
-            # compute the validation metrics
-            if (
-                validation_dataset is not None
-                and val_loader is not None
-                and val_metrics is not None
-                and val_metrics_outputs is not None
-            ):
-                for metric in val_metrics:
-                    metric.reset()
-                for _, (xs_val, labels_val) in enumerate(val_loader):
-                    xs_val = self._input_to_model(xs_val)
-                    labels_val = labels_val.to(self.device)
-                    yhats_val = self.model(xs_val)
+        self.model.set_training_params(num_data, batch_size)
+        try:
+            train_loss: list[float] = []
+            for epoch in tqdm(range(num_epochs)):
+                self.train()  # wrapper and inner module together
+                self.model.reset_precision_matrix()
+                epoch_loss = torch.zeros((), dtype=torch.float32, device=self.device)
+                num_batches = 0
+                for xs, labels in train_loader:
+                    opt.zero_grad()
+                    xs = self._input_to_model(xs)
+                    labels = labels.to(self.device)
+                    yhats = self.model(xs, self.support, "dataset")
+                    if epoch == num_batches == 0:
+                        shape = (0, *xs.shape[1:])
+                        self.model._input_example = torch.empty(shape, dtype=xs.dtype)
+                    loss = loss_fn(yhats, labels.to(torch.long))
+                    loss.backward()
+                    opt.step()
+                    value = loss.detach().reshape(())
+                    if value.dtype != torch.float64:
+                        value = value.float()
+                    epoch_loss = epoch_loss.to(value.device) + value
+                    num_batches += 1
+                train_loss.append(epoch_loss.item() / num_batches)
+                _require_finite_parameters(self, "EquineGP.train_model")
+                if scheduler is not None:
+                    scheduler.step()
+                self.eval()
+                if epoch == num_epochs - 1:
+                    self._rebuild_precision(dataset, batch_size)
+                # compute the validation metrics
+                if (
+                    validation_dataset is not None
+                    and val_loader is not None
+                    and val_metrics is not None
+                    and val_metrics_outputs is not None
+                ):
                     for metric in val_metrics:
-                        metric.update(yhats_val, labels_val)
-                for i, metric in enumerate(val_metrics):
-                    val_metrics_outputs[i].append(metric.compute())
-        if vis_support:
-            tensors = cast(TensorDataset, dataset).tensors
-            self.update_support(tensors[0], tensors[1], support_size=support_size)
+                        metric.reset()
+                    for xs_val, labels_val in val_loader:
+                        xs_val = self._input_to_model(xs_val)
+                        labels_val = labels_val.to(self.device)
+                        yhats_val = self.model(
+                            xs_val, self.support, "validation_dataset"
+                        )
+                        for metric in val_metrics:
+                            metric.update(yhats_val, labels_val)
+                    for i, metric in enumerate(val_metrics):
+                        val_metrics_outputs[i].append(metric.compute())
+            if support_x is not None:
+                self.update_support(support_x, train_y, support_size=support_size)
 
-        _, train_y = dataset[:]
-        date_trained = datetime.now().strftime("%m/%d/%Y, %H:%M:%S")
-        self.train_summary: dict[str, Any] = generate_train_summary(
-            self, train_y, date_trained
-        )
+            date_trained = datetime.now().strftime("%m/%d/%Y, %H:%M:%S")
+            self.train_summary: dict[str, Any] = generate_train_summary(
+                self, train_y, date_trained
+            )
 
-        return_dict: dict[str, Any] = dict()
-        return_dict["train_summary"] = self.train_summary
-        if validation_dataset is not None:
-            return_dict["val_metrics"] = val_metrics_outputs
+            return_dict: dict[str, Any] = dict()
+            return_dict["train_summary"] = self.train_summary
+            return_dict["train_loss"] = train_loss
+            if validation_dataset is not None:
+                return_dict["val_metrics"] = val_metrics_outputs
 
-        return return_dict
+            return return_dict
+        except BaseException:
+            self._mark_untrained()
+            raise
+
+    def _mark_untrained(self) -> None:
+        """
+        Clear the training parameters, put every module in eval mode and reset the
+        precision matrix. ``forward``, ``predict``, ``calibrate_model`` and ``save``
+        then refuse the model until ``train_model`` returns.
+        """
+        self.model.clear_training_params()
+        self.eval()
+        self.model.reset_precision_matrix()
+
+    def _rebuild_precision(self, dataset: Dataset[Any], batch_size: int) -> None:
+        """
+        Reset the precision matrix and add to it the features of every example of
+        ``dataset``, computed with the current weights.
+
+        The examples pass through the model once, in dataset order and in batches of
+        ``batch_size``, under ``torch.no_grad()``. The whole model is in eval mode
+        except the Laplace head's own training flag, with which the head adds each
+        batch's features to the precision matrix: the embedding model's BatchNorm
+        statistics are not updated and its dropout is off. The batch loader draws
+        from a generator of its own, not from the global one. The head is back in
+        eval mode afterwards, also when the pass raises.
+        """
+        self.eval()
+        self.model.reset_precision_matrix()
+        self.model.training = True
+        try:
+            loader = _batch_loader(
+                dataset, batch_size, shuffle=False, generator=torch.Generator()
+            )
+            with torch.no_grad():
+                for xs, _ in loader:
+                    self.model(self._input_to_model(xs), self.support, "dataset")
+        finally:
+            self.model.training = False
 
     def update_support(
         self,
@@ -794,10 +1205,11 @@ class EquineGP(Equine):
         support_y : torch.Tensor
             Tensor containing the label of each example in ``support_x``.
         *args : Any
-            Deprecated: ``support_size`` passed by position. Emits a
-            ``DeprecationWarning`` and is then handled as the keyword.
+            Options passed by position are refused with a ``TypeError``; pass them
+            by keyword.
         support_size : int
-            Maximum number of support examples to keep per class. Required,
+            Maximum number of support examples to keep per class, a positive
+            integer; a class with fewer examples keeps all of them. Required,
             keyword-only.
 
         Returns
@@ -807,74 +1219,60 @@ class EquineGP(Equine):
         Raises
         ------
         TypeError
-            If ``support_size`` is missing, is passed both by position and by
-            keyword, or more than one option is passed by position.
+            If ``support_size`` is missing or an option is passed by position.
         ValueError
-            If ``support_x`` and ``support_y`` hold different numbers of examples.
+            If ``support_size`` is not a positive integer; ``support_x`` is not a
+            tensor, or ``support_y`` not a real-valued one; either has no row
+            dimension; ``support_x`` and ``support_y`` hold different numbers of
+            examples, or none;
+            ``support_y`` is not 1-D or holds a label that is not a whole number
+            or not a class index (0 to ``num_classes - 1``); or ``support_x`` is
+            input the model cannot use (see ``Equine``). The model is then
+            unchanged, as it is when an embedding pass raises.
         """
-        if len(args) > 1:
-            raise TypeError(
-                "EquineGP.update_support() takes at most 1 option by position "
-                f"(support_size) but {len(args)} were given"
-            )
         if args:
-            if support_size is not None:
-                raise TypeError(
-                    "EquineGP.update_support() got multiple values for argument "
-                    "'support_size'"
-                )
-            warnings.warn(
-                "Passing support_size to EquineGP.update_support by position is "
-                "deprecated and will stop working in the next release: pass "
-                "support_size=... by keyword.",
-                DeprecationWarning,
-                # Past the beartype wrapper (none under -O), to the caller's line.
-                stacklevel=2 + (0 if sys.flags.optimize else 1),
+            raise TypeError(
+                "EquineGP.update_support() takes support_size by keyword only, but "
+                f"{len(args)} option(s) were given by position: call "
+                "update_support(support_x, support_y, support_size=...)."
             )
-            EquineGP.update_support(self, support_x, support_y, support_size=args[0])
-            return
         if support_size is None:
             raise TypeError(
                 "EquineGP.update_support() missing required keyword argument: "
                 "'support_size'"
             )
+        _positive_int(support_size, "support_size")
+        _require_same_length(support_x, support_y, "support_x", "support_y")
+        if support_y.shape[0] == 0:
+            raise ValueError(
+                "support_x and support_y hold no examples; give at least one example "
+                "and its label."
+            )
         with _eval_mode(self):
-            if support_x.shape[0] != support_y.shape[0]:
-                raise ValueError(
-                    f"support_x has {support_x.shape[0]} examples but support_y has "
-                    f"{support_y.shape[0]} labels; they must match."
-                )
-            labels, counts = torch.unique(support_y, return_counts=True)
+            labels = torch.unique(support_y)
+            _require_whole_number_labels(support_y, labels.tolist(), "support_y")
+            _require_class_indices(support_y, self.num_outputs, "support_y")
             shuffled_idxs = _get_shuffle_idxs_by_class(support_y, labels.tolist())
-            support = OrderedDict()
-            for label, count in list(zip(labels.tolist(), counts.tolist())):
-                class_support = generate_support(
-                    support_x,
-                    support_y,
-                    support_size=min(count, support_size),
-                    selected_labels=[label],
-                    shuffled_indexes={label: shuffled_idxs[label]},
-                )
-                support.update(class_support)
+            support = OrderedDict(
+                (int(label), support_x[idxs[:support_size]])
+                for label, idxs in shuffled_idxs.items()
+            )
 
             # Through the model boundary: on the device and, for floating support, in
             # the model's dtype.
-            self.support = OrderedDict(
-                (label, self._input_to_model(x)) for label, x in support.items()
+            support = OrderedDict(
+                (label, self._input_to_model(x).detach())
+                for label, x in support.items()
             )
 
             # Embedded without autograd: the result carries no graph.
             with torch.no_grad():
-                support_embeddings = OrderedDict().fromkeys(
-                    self.support.keys(), torch.Tensor()
+                embeddings = OrderedDict(
+                    (label, self._embeddings(x, "support_x"))
+                    for label, x in support.items()
                 )
-                for label in self.support:
-                    support_embeddings[label] = self.compute_embeddings(
-                        self.support[label]
-                    )
-
-                self.support_embeddings = support_embeddings
-                self.prototypes = self._prototypes_from_embeddings()
+            self.support, self.support_embeddings = support, embeddings
+            self.prototypes = self._prototypes_from_embeddings()
 
     def compute_embeddings(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -890,15 +1288,16 @@ class EquineGP(Equine):
         torch.Tensor
             Output embeddings .
         """
+        return self._embeddings(x)
+
+    def _embeddings(self, x: torch.Tensor, name: str = "X") -> torch.Tensor:
+        """``compute_embeddings(x)``, an error of the feature extractor naming ``x``
+        as ``name`` (see ``utils._embed``)."""
         x = self._input_to_model(x)
-        f = self.model.feature_extractor(x)
-        f_reduc = self.model.jl(f)
-        if self.model.normalize_gp_features:
-            f_reduc = self.model.normalize(f_reduc)
+        example = self.model._input_example
+        f = _embed(self.model.feature_extractor, x, self.support, name, example)
+        return self.model.rff(self.model.normalize(self.model.jl(f)))
 
-        return self.model.rff(f_reduc)
-
-    @icontract.require(lambda self: len(self.support) > 0)
     def compute_prototypes(self) -> torch.Tensor:
         """
         Method for computing class prototypes based on given support examples.
@@ -913,23 +1312,20 @@ class EquineGP(Equine):
         -------
         torch.Tensor
             Tensors of prototypes for each of the given classes in the support.
+
+        Raises
+        ------
+        ValueError
+            If the model has no support.
         """
+        self._require_support_for("compute_prototypes")
         embeddings = [self.compute_embeddings(x) for x in self.support.values()]
         return torch.stack([torch.mean(e, dim=0) for e in embeddings])
 
-    @icontract.require(lambda self: len(self.support_embeddings) > 0)
     def _prototypes_from_embeddings(self) -> torch.Tensor:
         """Mean of ``self.support_embeddings`` per class, in support order; embeds nothing."""
-        proto_list = []
-        for label in self.support_embeddings:  # look at doing functorch
-            class_prototype = torch.mean(self.support_embeddings[label], dim=0)
-            proto_list.append(class_prototype)
+        return torch.stack([e.mean(dim=0) for e in self.support_embeddings.values()])
 
-        prototypes = torch.stack(proto_list)
-
-        return prototypes
-
-    @icontract.require(lambda self: len(self.support) > 0)
     def get_support(self) -> OrderedDict[int, torch.Tensor]:
         """
         Method for returning support examples used in training.
@@ -938,10 +1334,15 @@ class EquineGP(Equine):
         -------
         OrderedDict[int, torch.Tensor]
             Dictionary containing support examples for each class.
+
+        Raises
+        ------
+        ValueError
+            If the model has no support.
         """
+        self._require_support_for("get_support")
         return self.support
 
-    @icontract.require(lambda self: len(self.prototypes) > 0)
     def get_prototypes(self) -> torch.Tensor:
         """
         Method for returning class prototypes.
@@ -950,11 +1351,45 @@ class EquineGP(Equine):
         -------
         torch.Tensor
             Tensors of prototypes for each of the given classes in the support.
+
+        Raises
+        ------
+        ValueError
+            If the model has no support.
         """
+        self._require_support_for("get_prototypes")
         return self.prototypes
 
-    @icontract.require(lambda num_calibration_epochs: 0 < num_calibration_epochs)
-    @icontract.require(lambda calibration_lr: calibration_lr > 0.0)
+    def _require_support_for(self, method: str) -> None:
+        """
+        Refuse a call to ``method`` on a model without a support.
+
+        Raises
+        ------
+        ValueError
+            If the model has no support.
+        """
+        _require_support(
+            self.support,
+            f"EquineGP.{method}",
+            "train_model (with vis_support=True)",
+        )
+
+    def _require_trained_for(self, method: str) -> None:
+        """
+        Refuse a call to ``method`` on a model whose training parameters are not set.
+
+        Raises
+        ------
+        ValueError
+            If neither ``train_model`` nor ``load`` has set the training parameters.
+        """
+        if self.model.num_data == 0:
+            raise ValueError(
+                f"EquineGP.{method} needs a trained model, and this model has not "
+                "been trained; call train_model first."
+            )
+
     def calibrate_model(
         self,
         dataset: Dataset[Any],
@@ -963,12 +1398,13 @@ class EquineGP(Equine):
         calibration_batch_size: int = 256,
     ) -> None:
         """
-        Fine-tune the temperature on ``dataset``.
+        Fine-tune the temperature on ``dataset``. After each optimizer step the
+        temperature is clamped to at least ``MIN_TEMPERATURE`` (1e-3).
 
-        Computes in eval mode and leaves the model in the mode the caller had it in (via
-        ``train()``/``eval()``), so calibration does not touch the Laplace precision
-        matrix or BatchNorm/Dropout state. ``train_model`` does not call this method;
-        ``temperature`` stays at ``init_temperature`` until it is called.
+        ``train_model`` does not call this method; ``temperature`` stays at
+        ``init_temperature`` until it is called.
+
+        Calibration uses evaluation mode and restores the previous training modes.
 
         Parameters
         ----------
@@ -976,37 +1412,79 @@ class EquineGP(Equine):
             A map-style pytorch ``Dataset`` (with ``__len__``) of
             ``(input, label)`` pairs.
         num_calibration_epochs : int, optional
-            Number of epochs to tune temperature.
+            Number of epochs to tune temperature, at least 0; 0 leaves the
+            temperature unchanged.
         calibration_lr : float, optional
-            Learning rate for temperature optimization.
+            Learning rate for temperature optimization, a finite float above 0.
         calibration_batch_size : int, optional
-            Batch size of the calibration data loader.
-        """
+            Batch size of the calibration data loader, a positive integer.
 
-        calibration_loader = DataLoader(
-            dataset,
-            batch_size=calibration_batch_size,
-            shuffle=True,
-            drop_last=False,
+        Raises
+        ------
+        ValueError
+            If ``num_calibration_epochs`` is not an int of at least 0 (a bool is
+            refused), ``calibration_lr`` is not a finite float above 0 or is too large
+            for the temperature's dtype (see ``utils._require_calibration_settings``),
+            ``calibration_batch_size`` is not a positive integer, ``dataset`` holds no
+            example, or the model has not been trained, before anything changes; or if
+            the labels of a batch are not 1-D or hold a label that is not a whole number
+            or not a class index (0 to ``num_classes - 1``), a batch of inputs is
+            input the model cannot use (see ``Equine``) or of one number per example,
+            or an epoch made the temperature NaN or infinite, and the temperature is
+            then restored. An ``int`` or bool ``calibration_lr`` raises it under
+            ``python -O`` only.
+        beartype.roar.BeartypeCallHintParamViolation
+            If ``num_calibration_epochs`` is not an int, or ``calibration_lr`` is
+            not a float (an ``int`` or bool included), while contracts are on.
+        """
+        _require_calibration_settings(
+            num_calibration_epochs, calibration_lr, self.temperature.dtype
+        )
+        _positive_int(calibration_batch_size, "calibration_batch_size")
+        _require_examples_in(dataset)
+        self._require_trained_for("calibrate_model")
+
+        calibration_loader = _batch_loader(
+            dataset, calibration_batch_size, shuffle=True
         )
 
-        temperature = cast(torch.Tensor, self.temperature)
+        temperature = self.temperature
+        # Restored if calibration raises.
+        initial_temperature = temperature.detach().clone()
         loss_fn = torch.nn.functional.cross_entropy
         with _eval_mode(self):
-            temperature.requires_grad = True
             try:
+                temperature.requires_grad = True
                 optimizer = torch.optim.Adam([temperature], lr=calibration_lr)
                 for _ in range(num_calibration_epochs):
                     for xs, labels in calibration_loader:
+                        _require_whole_number_labels(labels, None, "dataset labels")
+                        _require_class_indices(labels, self.num_outputs, "dataset labels")
                         optimizer.zero_grad()
                         xs = self._input_to_model(xs)
+                        if xs.dim() < 2:
+                            raise ValueError(_SINGLE_NUMBERS)
                         labels = labels.to(self.device)
                         with torch.no_grad():
-                            logits = self.model(xs)
+                            logits = self.model(xs, self.support, "dataset")
                         logits = logits / temperature
                         loss = loss_fn(logits, labels.to(torch.long))
                         loss.backward()
                         optimizer.step()
+                        with torch.no_grad():
+                            temperature.clamp_(min=MIN_TEMPERATURE)
+                    if not bool(torch.isfinite(temperature).all()):
+                        raise ValueError(
+                            "The temperature became NaN or infinite: the logits of a "
+                            "batch of dataset hold NaN or infinite values, or "
+                            f"calibration_lr ({calibration_lr}) is too large. Pass "
+                            "inputs without NaN or infinite values, scaled to a "
+                            "smaller range, or a smaller calibration_lr, such as 0.01."
+                        )
+            except BaseException:
+                with torch.no_grad():
+                    temperature.copy_(initial_temperature)
+                raise
             finally:
                 temperature.requires_grad = False
 
@@ -1036,8 +1514,24 @@ class EquineGP(Equine):
         -------
         torch.Tensor
             Logits divided by ``temperature``, shape (examples, classes).
+
+        Raises
+        ------
+        ValueError
+            If ``X`` is empty or the model has not been trained; the Laplace
+            buffers are then unchanged. Also if the embeddings of ``X`` hold a NaN
+            or infinite value, or ``X`` is input the model cannot use (see
+            ``Equine``).
+        RuntimeError
+            In training mode, if the batch would take the rows in the Laplace
+            precision matrix above the training set's size (every batch does after
+            ``train_model``), before the embedding model runs; the model is then
+            unchanged.
         """
-        logits, _ = self._forward_with_embeddings(X)
+        _require_examples(X, "forward")
+        self._require_trained_for("forward")
+        logits, embeddings = self._forward_with_embeddings(X)
+        _require_finite_embeddings(embeddings)
         return logits
 
     def _forward_with_embeddings(
@@ -1050,13 +1544,11 @@ class EquineGP(Equine):
         example given a batch dimension of one.
         """
         X = self._input_to_model(X)
-        logits, embeddings = self.model._forward_with_features(X)
-        logits = cast(torch.Tensor, logits)  # mean_field_factor is always set
-        temperature = cast(torch.Tensor, self.temperature)  # registered buffer
-        return logits / temperature, embeddings
+        logits, embeddings = self.model._forward_with_features(X, self.support)
+        return logits / self.temperature, embeddings
 
     @icontract.ensure(
-        lambda result: all((0 <= result.ood_scores) & (result.ood_scores <= 1.0))
+        lambda result: torch.all((0 <= result.ood_scores) & (result.ood_scores <= 1.0))
     )
     def predict(self, X: torch.Tensor) -> EquineOutput:
         """
@@ -1083,19 +1575,32 @@ class EquineGP(Equine):
         Raises
         ------
         ValueError
-            If ``X`` is empty, or its embeddings hold a NaN or infinite value.
+            If ``X`` is empty, the model has not been trained, or the embeddings of
+            ``X`` hold a NaN or infinite value; or if ``X`` is input the model cannot
+            use (see ``Equine``).
         """
-        _require_examples(X)
+        _require_examples(X, "predict")
+        self._require_trained_for("predict")
         # One embedding pass, under no_grad.
         with _eval_mode(self), torch.no_grad():
             logits, embeddings = self._forward_with_embeddings(X)
             _require_finite_embeddings(embeddings)
             preds = torch.softmax(logits, dim=1)
+            # The OOD score is computed in float32 or wider, clamped to [0, 1], and
+            # takes the predictions' dtype.
+            score_dtype = torch.promote_types(preds.dtype, torch.float32)
+            probs = (
+                preds
+                if preds.dtype == score_dtype
+                else torch.softmax(logits.to(score_dtype), dim=1)
+            )
             equiprobable = (
-                torch.ones(self.num_outputs, device=logits.device) / self.num_outputs
+                torch.ones(self.num_outputs, dtype=score_dtype, device=logits.device)
+                / self.num_outputs
             )
             max_entropy = torch.sum(torch.special.entr(equiprobable))
-            ood_score = torch.sum(torch.special.entr(preds), dim=1) / max_entropy
+            entropy = torch.sum(torch.special.entr(probs), dim=1)
+            ood_score = (entropy / max_entropy).clamp(0, 1).to(preds.dtype)
         eq_out = EquineOutput(
             classes=preds, ood_scores=ood_score, embeddings=embeddings
         )
@@ -1104,7 +1609,7 @@ class EquineGP(Equine):
 
         return eq_out
 
-    def save(self, path: str) -> None:
+    def save(self, path: str | os.PathLike[str]) -> None:
         """
         Save all model parameters to a file.
 
@@ -1114,29 +1619,50 @@ class EquineGP(Equine):
 
         Parameters
         ----------
-        path : str
+        path : str | os.PathLike[str]
             Filename to write the model.
 
         Raises
         ------
         ValueError
-            If the embedding model is not a registered architecture.
+            If the embedding model is not a registered architecture, the model
+            holds a value a model file does not store (see ``equine._model_file``),
+            its ``train_summary`` is not a dictionary with a string ``modelType``,
+            its temperature is not a finite value above 0, a tensor of its
+            ``_Laplace`` other than the precision matrix holds a NaN or infinite
+            value, or its ``seen_data`` is not above ``num_data`` minus
+            ``train_batch_size`` (as after ``model.model.reset_precision_matrix()``).
+            Nothing is written.
         RuntimeError
             If the model has not been trained with ``train_model``.
+        torch.linalg.LinAlgError
+            If the covariance to store is not a finite, symmetric, positive-definite
+            matrix, or, when the model has not predicted since training, its
+            precision matrix cannot be inverted (it holds NaN or infinite values, or
+            is not positive definite). Nothing is written.
         """
+        _require_path(path, "path")
         if self.model.num_data == 0:
             raise RuntimeError(
                 "The model has not been trained; call train_model before save."
             )
-        torch.save(self._to_checkpoint(), path)
+        checkpoint = self._to_checkpoint()
+        _checked_temperature(checkpoint, saving=True)
+        _require_trained_laplace(checkpoint, saving=True)
+        _model_file.write(path, checkpoint)
 
     def _to_checkpoint(self) -> dict[str, Any]:
-        """Build the checkpoint dictionary that ``save`` writes and ``_from_checkpoint`` reads."""
+        """
+        Build the checkpoint dictionary that ``save`` writes and ``_from_checkpoint``
+        reads. Its Laplace covariance is ``_Laplace._unrounded_covariance()``: the
+        covariance of the next prediction before it is cast to the ``covariance``
+        buffer's dtype. The model is not changed.
+        """
         model_settings = {
             "emb_out_dim": self.num_deep_features,
             "num_classes": self.num_outputs,
             "num_random_features": self.num_random_features,
-            "init_temperature": cast(torch.Tensor, self.temperature).item(),
+            "init_temperature": float(self.init_temperature),
             "device": self.device,
         }
         # The feature extractor is the embedding model, stored separately.
@@ -1145,7 +1671,16 @@ class EquineGP(Equine):
             for key, value in self.model.state_dict().items()
             if "feature_extractor" not in key
         }
-        # Plain values only, so load_checkpoint can read it with weights_only=True.
+        try:
+            laplace_sd["covariance"] = self.model._unrounded_covariance()
+            _require_covariance(laplace_sd["covariance"], saving=True)
+        except torch.linalg.LinAlgError as err:  # type: ignore
+            raise torch.linalg.LinAlgError(  # type: ignore
+                "Cannot save: the precision matrix cannot be inverted (it holds NaN or "
+                "infinite values, or is not positive definite), or the covariance to "
+                "store is not a finite, symmetric, positive-definite matrix; train the "
+                "model again with train_model, then save."
+            ) from err
         save_data: dict[str, Any] = {
             "equine_format_version": EQUINE_FORMAT_VERSION,
             **_embedding_checkpoint(self.embedding_model),
@@ -1157,15 +1692,19 @@ class EquineGP(Equine):
             "support": {
                 int(label): x.detach().clone() for label, x in self.support.items()
             },
+            "temperature": self.temperature,
             "train_batch_size": self.model.train_batch_size,
             "train_summary": _plain_train_summary(self.train_summary),
         }
+        example = self.model._input_example
+        if example is not None and example.dtype in _model_file._DTYPES:
+            save_data["input_example"] = self._input_to_model(example)
         return save_data
 
     @classmethod
     def load(
         cls,
-        path: str,
+        path: str | os.PathLike[str],
         device: str | None = None,
         *,
         embedding_model: torch.nn.Module | None = None,
@@ -1173,13 +1712,13 @@ class EquineGP(Equine):
         """
         Load a previously saved EquineGP model.
 
-        Loading runs no code from the file: it is read with
-        ``torch.load(weights_only=True)`` and the embedding model is rebuilt from its
-        recipe through the architecture registry.
+        Loading runs no code from the file: it is a safetensors file (see
+        ``utils.load_checkpoint``) and the embedding model is rebuilt from its recipe
+        through the architecture registry.
 
         Parameters
         ----------
-        path : str
+        path : str | os.PathLike[str]
             Input filename.
         device : str | None
             The device to load the model onto. Overrides the device recorded
@@ -1197,17 +1736,32 @@ class EquineGP(Equine):
 
         Raises
         ------
+        LegacyFormatError
+            If the file is a PyTorch archive or a pickle, as files saved by
+            EQUINE 0.1.x are (see ``equine.utils.load_checkpoint``); a
+            ``ValueError``. Rewrite a file from EQUINE 0.1.x once with
+            ``python -m equine.upgrade``.
         ValueError
-            If the file is not in the current EQUINE format or stores its
-            embedding model as TorchScript (both are rewritten once with
-            ``python -m equine.upgrade``), or names an unregistered
-            architecture. If ``device`` is unavailable here, names an index at
+            If the file is not in the current EQUINE format, holds a
+            TorchScript embedding (see ``equine.utils.load_checkpoint``), or
+            names an unregistered architecture.
+            If ``device`` is unavailable here, names an index at
             or above its device count, or lacks a dtype the file holds (float64
             on MPS: load such a file with ``device="cpu"``). If the file's
-            ``num_classes`` is 1.
+            ``num_classes`` is 1. If the file's ``temperature`` is missing, or is
+            not a floating-point tensor of shape (1,) holding a finite value above
+            0. If the file's Laplace covariance is not finite, not symmetric, or not
+            positive definite. If the file's ``train_summary`` is not a dictionary
+            with a string ``modelType``, a tensor of its ``laplace_model_save``
+            other than ``precision`` holds a NaN or infinite value, or its
+            ``seen_data`` is not above
+            ``num_data`` minus ``train_batch_size``. If ``cls`` is a subclass whose
+            ``__init__`` does not take a setting of the file that
+            ``EquineGP.__init__`` takes. If the file's ``input_example`` is not a
+            tensor of shape ``(0, ...)`` and of a dtype a model file stores, real
+            unless the model's parameters are complex.
         """
         model_save = _load_checkpoint_for_device(path, device)
-        _refuse_torchscript(model_save, path)
         return cls._from_checkpoint(model_save, device, embedding_model=embedding_model)
 
     @classmethod
@@ -1257,12 +1811,14 @@ class EquineGP(Equine):
         )
         if batch_size > num_data:
             raise ValueError(
-                "Model file's train_batch_size is larger than its num_data; the file "
-                "is inconsistent or was tampered with."
+                "Model file's train_batch_size is larger than its num_data; "
+                + _FILE_REPAIR
             )
         for key in ("feature_names", "label_names"):
-            _require_names(model_save.get(key), key)
-        settings = _checked_settings(cls, model_save["settings"])
+            _require_names(model_save.get(key), f"Model file's {key}")
+        temperature = _checked_temperature(model_save)
+        train_summary = _train_summary_from_file(model_save)
+        settings = _checked_settings(cls, model_save["settings"], EquineGP)
         # Allow the user to override the saved device state dynamically
         if device is not None:
             settings["device"] = device
@@ -1275,6 +1831,8 @@ class EquineGP(Equine):
             model_save.get("laplace_model_save"),
             "laplace_model_save",
         )
+        # The file's init_temperature is assigned after the build, unchecked.
+        init_temperature = settings.pop("init_temperature", None)
         try:
             eq_model = cls(embedding, **settings)
         except Exception as err:
@@ -1282,23 +1840,31 @@ class EquineGP(Equine):
                 f"Could not build {cls.__name__} from the model file's settings "
                 f"({_truncate(_describe_error(err), 200)})."
             ) from err
+        if init_temperature is not None:
+            eq_model.init_temperature = init_temperature
 
         eq_model.feature_names = model_save.get("feature_names")
         eq_model.label_names = model_save.get("label_names")
-        eq_model.train_summary = cast(dict[str, Any], model_save.get("train_summary"))
+        eq_model.train_summary = train_summary
+        eq_model.temperature = temperature.to(eq_model.device)
 
         _adopt_stored_dtypes(
             eq_model.model, model_save["laplace_model_save"], "laplace_model_save"
         )
-        laplace_save = cast(dict[str, Any], model_save.get("laplace_model_save"))
+        laplace_save = model_save["laplace_model_save"]
+        _require_covariance(laplace_save["covariance"])
+        _require_trained_laplace(model_save)
         eq_model.model.load_state_dict(laplace_save, strict=False)
-        # The load_state_dict post hook has already updated _seen_count.
-        eq_model.model.seen_data = cast(torch.Tensor, laplace_save.get("seen_data")).to(
-            eq_model.model.precision.device
-        )
+        # The covariance buffer gets beta.weight's dtype.
+        covariance = eq_model.model.covariance
+        covariance.data = covariance.data.to(eq_model.model.beta.weight.dtype)
+        eq_model.model._set_covariance(laplace_save["covariance"])
 
         eq_model.model.set_training_params(num_data, batch_size)
         eq_model.eval()
+        if "input_example" in model_save:
+            _require_input_example(model_save["input_example"], eq_model.model)
+            eq_model.model._input_example = model_save["input_example"]
 
         # load_checkpoint returns CPU tensors; the support goes to the model's device.
         try:
@@ -1314,10 +1880,6 @@ class EquineGP(Equine):
                     )
                     eq_model.prototypes = eq_model._prototypes_from_embeddings()
         except Exception as err:
-            raise ValueError(
-                "Model file's support could not be passed through its embedding "
-                f"model ({_truncate(_describe_error(err), 200)}); the "
-                "file is inconsistent or was tampered with."
-            ) from err
+            raise _unembedded_support(err, embedding_model is not None) from err
 
         return eq_model

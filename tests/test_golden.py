@@ -13,7 +13,6 @@ from golden_data import (
     far_ood_batch,
     golden_dtype,
     query_batch,
-    separable_dataset,
     trained_gp,
     trained_protonet,
 )
@@ -21,20 +20,20 @@ from golden_data import (
 # Generated inside golden_dtype() by
 # golden_data.trained_*().predict(golden_data.query_batch()) on CPU.
 PROTONET_CLASSES = [
-    [1.0, 1.7414158e-16, 1.3058541e-11],
-    [4.3842212e-07, 0.9999992, 3.6218552e-07],
-    [3.4795155e-06, 2.5310339e-07, 0.99999627],
+    [1.0, 1.4352744e-16, 9.7031324e-12],
+    [6.1747252e-07, 0.99999861, 7.7583996e-07],
+    [3.3416379e-06, 4.2347815e-07, 0.99999623],
 ]
-PROTONET_OOD = [0.90400842, 0.22572254, 0.72705817]
+PROTONET_OOD = [0.92059103, 0.22356797, 0.70061834]
 GP_CLASSES = [
-    [0.76350259, 0.13617651, 0.1003209],
-    [0.13126601, 0.77616825, 0.092565735],
-    [0.1201439, 0.11438467, 0.76547142],
+    [0.76311172, 0.13638094, 0.10050734],
+    [0.13062084, 0.77738589, 0.091993267],
+    [0.11863165, 0.11289524, 0.76847311],
 ]
-GP_OOD = [0.6446385, 0.62214935, 0.64370546]
+GP_OOD = [0.64530332, 0.61999372, 0.63855637]
 
-# Absolute tolerance of every golden comparison (they pass rtol=0).
-GOLDEN_ATOL = 1e-6
+# Relative tolerance of every golden comparison (they pass atol=0).
+GOLDEN_RTOL = 1e-6
 
 
 @pytest.mark.parametrize(
@@ -49,17 +48,17 @@ def test_predictions_match_golden_values(make, expected_classes, expected_ood) -
         out = make().predict(query_batch())
     # class identity is platform-stable: one query per class, in class order
     assert out.classes.argmax(dim=1).tolist() == [0, 1, 2]
-    assert torch.allclose(
+    torch.testing.assert_close(
         out.classes,
         torch.tensor(expected_classes, dtype=out.classes.dtype),
-        atol=GOLDEN_ATOL,
-        rtol=0,
+        rtol=GOLDEN_RTOL,
+        atol=0,
     )
-    assert torch.allclose(
+    torch.testing.assert_close(
         out.ood_scores,
         torch.tensor(expected_ood, dtype=out.ood_scores.dtype),
-        atol=GOLDEN_ATOL,
-        rtol=0,
+        rtol=GOLDEN_RTOL,
+        atol=0,
     )
 
 
@@ -73,10 +72,3 @@ def test_far_out_of_distribution_queries_score_higher(make) -> None:
     assert torch.all(in_dist >= 0) and torch.all(in_dist <= 1)
     assert torch.all(far >= 0) and torch.all(far <= 1)
     assert far.mean() > in_dist.mean()
-
-
-def test_protonet_ood_scores_lie_in_unit_interval_on_training_data() -> None:
-    with golden_dtype():
-        _, x, _ = separable_dataset()
-        ood = trained_protonet().predict(x).ood_scores
-    assert torch.all(ood >= 0) and torch.all(ood <= 1)

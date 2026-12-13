@@ -28,6 +28,7 @@ dependencies = [
         "beartype >= 0.23.0; python_version >= '3.15'",
         "icontract >= 2.6.2",
         "scipy >= 1.13.0",
+        "safetensors >= 0.5.0",
 ]
 license = "MIT"
 license-files = ["LICENSE.md"]
@@ -45,7 +46,7 @@ tests = [
     "pytest >= 7.3.2",
     "pytest-cov >= 4.0.0",
     "pytest-xdist >= 3.0.2",
-    "hypothesis >= 6.105.0, < 6.166.0",
+    "hypothesis >= 6.105.0",
 ]
 
 dev = [
@@ -72,7 +73,6 @@ docs = [
 
 [tool.setuptools_scm]
 version_file = "src/equine/_version.py"
-#version_scheme = "no-guess-dev"
 
 [tool.setuptools.package-data]
 equine = ["py.typed"]
@@ -87,23 +87,10 @@ extend-exclude = ["src/equine/_version.py"]
 # cleanup that autoflake handled is covered by F401/F841. UP (pyupgrade)
 # keeps the syntax at the Python version `requires-python` allows.
 select = ["E", "F", "W", "I", "UP"]
-# Mirror the rule exemptions from the previous .flake8 config. E501 (line
-# length) and E203 (whitespace before punctuation) are also handled by, or
-# conflict with, the formatter.
-ignore = ["E203", "E501", "E701", "E721", "F403", "F405", "F811"]
+ignore = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["equine", "tests"]
-known-third-party = [
-    "torch",
-    "torchmetrics",
-    "numpy",
-    "tqdm",
-    "beartype",
-    "icontract",
-    "scikit-learn",
-    "scipy",
-]
 combine-as-imports = true
 
 [tool.pytest.ini_options]
@@ -117,13 +104,7 @@ branch = true
 omit = ["src/equine/_version.py"]
 exclude_lines = [
        'pragma: no cover',
-       'def __repr__',
        '@(abc\.)?abstractmethod',
-       '@(typing\.)?overload',
-       'except ImportError:',
-       'except ModuleNotFoundError:',
-       'if (typing\.)?TYPE_CHECKING:',
-       'if sys\.version_info',
 ]
 
 [tool.pyright]
@@ -175,12 +156,20 @@ commands = pytest tests/ {posargs: -n auto --maxprocesses=4}
 [testenv:coverage]
 description = Runs test suite and measures test-coverage. Fails if coverage is 
               below 97 percent. Run `tox -e coverage -- -n 0` to disable parallelization.
-setenv = NUMBA_DISABLE_JIT=1
 usedevelop = true
 basepython = python3.11
 extras = tests
 deps = coverage[toml]
 commands = pytest --cov-report term-missing --cov-config=pyproject.toml --cov-fail-under=97 --cov=equine tests {posargs: -n auto --maxprocesses=4}
+
+
+[testenv:optimized]
+description = Runs the test suite with PYTHONOPTIMIZE=1, which turns off
+              icontract and beartype; tests marked `contracts` are skipped.
+basepython = python3.11
+setenv = PYTHONOPTIMIZE=1
+extras = tests
+commands = pytest tests/ {posargs: -n auto --maxprocesses=4}
 
 
 [testenv:floors]
@@ -210,26 +199,26 @@ commands = pyright src/ --level=error
 
 [testenv:format]
 description = Applies ruff's autofixes (e.g. removes unused imports) and formats
-              the source files and test suite in-place. Running this can help fix a
-              failing `enforce-format` run.
+              the source files, the test suite and docs/gen_ref_nav.py in-place.
+              Running this can help fix a failing `enforce-format` run.
 skip_install=true
 deps =
     # keep in sync with the ruff rev in .pre-commit-config.yaml
     ruff==0.16.9
 commands =
-    ruff check --fix src/ tests/
-    ruff format src/ tests/
+    ruff check --fix src/ tests/ docs/gen_ref_nav.py
+    ruff format src/ tests/ docs/gen_ref_nav.py
 
 [testenv:enforce-format]
-description = Ensures that the source code and test suite adhere to formatting
-              and code-quality standards.
+description = Ensures that the source code, the test suite and docs/gen_ref_nav.py
+              adhere to formatting and code-quality standards.
 skip_install=true
 basepython=python3.11
 deps={[testenv:format]deps}
      codespell==2.4.3
 commands=
-    ruff format src/ tests/ --diff --check
-    ruff check src/ tests/
+    ruff format src/ tests/ docs/gen_ref_nav.py --diff --check
+    ruff check src/ tests/ docs/gen_ref_nav.py
     codespell src/
 
 [testenv:docs]

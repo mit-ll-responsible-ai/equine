@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
-import sys
-import warnings
+import math
+import os
 from collections import OrderedDict
 from collections.abc import Callable
 from datetime import datetime
@@ -19,14 +19,29 @@ from scipy.stats import gaussian_kde
 from torch.utils.data import TensorDataset
 from tqdm import tqdm
 
-from .equine import Equine, EquineOutput, _apply_to_stored_tensors, _eval_mode
+from . import _model_file
+from .equine import (
+    MIN_TEMPERATURE,
+    Equine,
+    EquineOutput,
+    _apply_to_stored_tensors,
+    _eval_mode,
+)
 from .registry import _describe_error, _positive_int, _truncate
 from .utils import (
+    _FILE_REPAIR,
+    _LOSS_EXAMPLE,
     _OOD_DISTANCES,
     EQUINE_FORMAT_VERSION,
+    _adopt_stored_dtypes,
     _checked_settings,
+    _checked_temperature,
     _cholesky_with_jitter,
+    _dtype_kind_mismatch,
+    _embed,
     _embedding_checkpoint,
+    _EpisodeSampler,
+    _finite_float,
     _get_shuffle_idxs_by_class,
     _input_to_model,
     _label_text,
@@ -37,19 +52,37 @@ from .utils import (
     _plain_names,
     _plain_train_summary,
     _rebuild_embedding,
-    _refuse_torchscript,
+    _require_calibration_settings,
     _require_device,
+    _require_emb_out_dim,
     _require_entries,
     _require_examples,
-    _require_finite_embeddings,
-    _require_matching_weights,
+    _require_finite_parameters,
+    _require_finite_weights,
+    _require_fraction,
+    _require_init_arguments,
+    _require_instance,
     _require_names,
+    _require_path,
+    _require_rows,
+    _require_same_length,
+    _require_support,
+    _require_tensor,
+    _require_weights_dict,
+    _require_whole_number_labels,
     _shown,
+    _state_dict_mismatch,
     _support_from_file,
-    generate_episode,
+    _train_summary_from_file,
+    _unembedded_support,
     generate_support,
     generate_train_summary,
     stratified_train_test_split,
+)
+
+_ONE_CLASS = (
+    "The model's support holds one class; an EquineProtonet needs at least 2. Call "
+    "update_support or train_model with examples of at least 2 classes."
 )
 
 
@@ -67,17 +100,278 @@ class CovType(Enum):
 PRED_COV_TYPE = CovType.DIAGONAL
 OOD_COV_TYPE = CovType.DIAGONAL
 DEFAULT_EPSILON = 1e-5
+# OOD distances that span at most this many machine epsilons of the largest
+# distance they are computed from count as equal.
+_SPREAD_EPSILONS = 64
 
 
-def _kde_to_state(kde: gaussian_kde) -> dict[str, Any]:
-    """Reduce a fitted ``gaussian_kde`` to tensors/scalars for safe saving."""
+def _kde_to_state(kde: gaussian_kde, where: str) -> dict[str, Any]:
+    """
+    Reduce a fitted ``gaussian_kde``, named ``where``, to tensors/scalars for safe
+    saving.
+
+    Raises
+    ------
+    ValueError
+        If the KDE's weights are not all equal.
+    """
+    if np.ptp(kde.weights) != 0:
+        raise _model_file._cannot_save(
+            where,
+            "has unequal weights, which a model file does not store; refit the "
+            "outlier scores with update_support, or assign a gaussian_kde built "
+            "without weights",
+        )
     return {
         "dataset": torch.as_tensor(kde.dataset).clone(),
         "bw_factor": float(cast(float, kde.factor)),
     }
 
 
+def _upper_tail(z: torch.Tensor, weights: torch.Tensor, uniform: bool) -> torch.Tensor:
+    """
+    A KDE's mass above each row's distance, from the standardized differences
+    ``z`` (one row per distance, one column per KDE point): the mean of
+    ``1 - Phi(z)`` over the columns when ``uniform``, otherwise its
+    ``weights``-weighted sum clamped to [0, 1].
+    """
+    upper = 1.0 - torch.special.ndtr(z)
+    if uniform:
+        return upper.mean(dim=1)
+    return (upper @ weights).clamp(0.0, 1.0)
+
+
+def _equal_up_to_rounding(dists: torch.Tensor, magnitudes: torch.Tensor) -> bool:
+    """
+    Whether ``dists`` span (largest minus smallest) at most ``_SPREAD_EPSILONS``
+    times the machine epsilon of their dtype times the largest of ``magnitudes``.
+    """
+    eps = torch.finfo(dists.dtype).eps
+    tolerance = _SPREAD_EPSILONS * eps * float(magnitudes.max())
+    return float(dists.max() - dists.min()) <= tolerance
+
+
+class _OutlierGrid:
+    """
+    The CDF ``F(d) = sum_i w_i Phi((d - x_i) / h)`` of a one-dimensional KDE with
+    points ``x_i``, weights ``w_i`` and bandwidth ``h``, tabulated in float64.
+
+    ``F`` (1 minus ``_upper_tail``), ``F'`` and ``F''`` are tabulated at evenly
+    spaced nodes at most ``h / NODES_PER_BANDWIDTH`` apart over
+    ``[min x - REACH * h, max x + REACH * h]``. Between two nodes, ``F`` is the
+    quintic Hermite interpolant that matches the three values at both nodes,
+    clamped to [0, 1]. Below the first node it is 0, above ``max x + REACH * h``
+    1, and at NaN it is NaN.
+    """
+
+    NODES_PER_BANDWIDTH = 32
+    REACH = 9.0
+    MAX_NODES = 2**13
+    MAX_PAIRS = 2**27
+    MAX_NODES_PER_ROW = 8
+    WEIGHT_SUM_TOLERANCE = 1e-14
+
+    def __init__(
+        self, low: float, step: float, table: torch.Tensor, high: float
+    ) -> None:
+        self.low = low
+        self.step = step
+        self.high = high
+        # One row per node: F, step * F' and step**2 * F''.
+        self.table = table
+
+    @classmethod
+    def build(
+        cls, points: torch.Tensor, weights: torch.Tensor, bandwidth: float, rows: int
+    ) -> _OutlierGrid | None:
+        """
+        Tabulate the CDF of the KDE with these float64 ``points`` and ``weights``
+        and this ``bandwidth``, for a call that scores ``rows`` distances with it.
+
+        Returns
+        -------
+        _OutlierGrid | None
+            The grid; None when the KDE has no points, a point or weight is NaN
+            or infinite, a weight is negative, the weights are not all equal and
+            their sum differs from 1 by more than ``WEIGHT_SUM_TOLERANCE``, the
+            bandwidth is not a positive finite number, the grid would have zero
+            width or zero node spacing, or it would need more than ``MAX_NODES``
+            nodes, more than ``MAX_PAIRS`` (node, point) pairs or more than
+            ``MAX_NODES_PER_ROW`` nodes per row.
+        """
+        if len(points) == 0 or not bandwidth > 0.0:
+            return None
+        if not (bool(torch.isfinite(weights).all()) and bool((weights >= 0.0).all())):
+            return None
+        uniform = bool((weights == weights[0]).all())
+        if not uniform and abs(float(weights.sum()) - 1.0) > cls.WEIGHT_SUM_TOLERANCE:
+            return None
+        low = float(points.min()) - cls.REACH * bandwidth
+        high = float(points.max()) + cls.REACH * bandwidth
+        intervals = (high - low) / bandwidth * cls.NODES_PER_BANDWIDTH
+        if not 0.0 < intervals <= cls.MAX_NODES - 1:
+            return None
+        nodes = math.ceil(intervals) + 1
+        if nodes * len(points) > cls.MAX_PAIRS:
+            return None
+        if nodes > cls.MAX_NODES_PER_ROW * rows:
+            return None
+        step = (high - low) / (nodes - 1)
+        if not step > 0.0:
+            return None
+        ratio = step / bandwidth
+        offsets = points - low
+        table = torch.empty(nodes, 3, dtype=torch.float64)
+        # At most 2**22 (node, point) pairs at a time
+        size = max(1, 2**22 // len(points))
+        for start in range(0, nodes, size):
+            stop = min(start + size, nodes)
+            node_offsets = torch.arange(start, stop, dtype=torch.float64) * step
+            z = (node_offsets[:, None] - offsets) / bandwidth
+            density = torch.exp(-0.5 * z * z) / math.sqrt(2.0 * math.pi)
+            curvature = -z * density
+            if uniform:
+                density, curvature = density.mean(dim=1), curvature.mean(dim=1)
+            else:
+                density, curvature = density @ weights, curvature @ weights
+            table[start:stop, 0] = 1.0 - _upper_tail(z, weights, uniform)
+            table[start:stop, 1] = ratio * density
+            table[start:stop, 2] = ratio * ratio * curvature
+        return cls(low, step, table, high)
+
+    def __call__(self, distances: torch.Tensor) -> torch.Tensor:
+        """``F`` at each of the float64 ``distances``."""
+        last = len(self.table) - 1
+        position = (distances - self.low) / self.step
+        index = position.clamp(0.0, last - 1.0).nan_to_num().floor()
+        t = (position - index).clamp(0.0, 1.0)
+        start = self.table[index.long()]
+        end = self.table[index.long() + 1]
+        t2 = t * t
+        t3 = t2 * t
+        u = 1.0 - t
+        value = (
+            start[:, 0]
+            + t3 * (10.0 - 15.0 * t + 6.0 * t2) * (end[:, 0] - start[:, 0])
+            + (t - t3 * (6.0 - 8.0 * t + 3.0 * t2)) * start[:, 1]
+            - t3 * (4.0 - 7.0 * t + 3.0 * t2) * end[:, 1]
+            + 0.5 * t2 * u * u * u * start[:, 2]
+            + 0.5 * t3 * u * u * end[:, 2]
+        )
+        value = torch.where(position < 0.0, 0.0, value)
+        value = torch.where(distances > self.high, 1.0, value)
+        return value.clamp(0.0, 1.0)
+
+
 COV_REG_TYPE = "epsilon"
+_COV_REG_TYPES = ("epsilon", "shared")
+
+
+def _require_ood_distance(ood_distance: object) -> None:
+    """Raise ``ValueError`` unless ``ood_distance`` is one of ``_OOD_DISTANCES``."""
+    if ood_distance not in _OOD_DISTANCES:
+        raise ValueError(
+            f"ood_distance must be one of {list(_OOD_DISTANCES)}; got "
+            f"{_shown(ood_distance)}."
+        )
+
+
+def _require_cov_type(cov_type: object, name: str = "cov_type") -> None:
+    """Raise ``ValueError`` naming ``name`` unless ``cov_type`` is a ``CovType``."""
+    if not isinstance(cov_type, CovType):
+        members = ", ".join(f"CovType.{member.name}" for member in CovType)
+        values = ", ".join(repr(member.value) for member in CovType)
+        raise ValueError(
+            f"{name} must be one of {members}; got {_shown(cov_type)}. "
+            f"CovType(value) converts one of {values}."
+        )
+
+
+def _require_cov_reg_type(
+    cov_reg_type: object,
+    cov_type: object = None,
+    pred_cov_type: object = None,
+    *,
+    name: str = "cov_reg_type",
+    unknown_repair: str | None = None,
+    unknown_unit_repair: str | None = (
+        "pass cov_reg_type='epsilon', or 'shared' with a cov_type or pred_cov_type "
+        "of CovType.DIAGONAL or CovType.FULL."
+    ),
+    unit_repair: str = (
+        "pass a cov_type or pred_cov_type of CovType.DIAGONAL or CovType.FULL, or "
+        "cov_reg_type='epsilon'."
+    ),
+) -> None:
+    """
+    Raise ``ValueError`` unless ``cov_reg_type`` is one of ``_COV_REG_TYPES``, or
+    when it is ``"shared"`` and both ``cov_type`` and ``pred_cov_type`` are
+    ``CovType.UNIT``. ``name`` names ``cov_reg_type`` in the message. For a value
+    not in ``_COV_REG_TYPES`` the message ends with ``unknown_unit_repair`` when
+    both types are UNIT and with ``unknown_repair`` otherwise (each when given);
+    for ``"shared"`` with both types UNIT it ends with ``unit_repair``. The
+    defaults are the constructor's repairs.
+    """
+    both_unit = cov_type is CovType.UNIT and pred_cov_type is CovType.UNIT
+    if not (isinstance(cov_reg_type, str) and cov_reg_type in _COV_REG_TYPES):
+        repair = unknown_unit_repair if both_unit else unknown_repair
+        ending = "." if repair is None else f"; {repair}"
+        raise ValueError(
+            f"{name} must be one of {list(_COV_REG_TYPES)}; got "
+            f"{_shown(cov_reg_type)}{ending}"
+        )
+    if cov_reg_type == "shared" and both_unit:
+        raise ValueError(
+            f"{name} is 'shared', which pools DIAGONAL or FULL covariances, and "
+            f"cov_type and pred_cov_type are CovType.UNIT; {unit_repair}"
+        )
+
+
+class _LinearHead(torch.nn.Linear):
+    """
+    ``torch.nn.Linear`` that computes in the dtype of its input: ``forward`` casts
+    the weight and bias to that dtype. ``Protonet.create_model_head`` builds it.
+    """
+
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        """
+        ``input @ weight.T + bias``, in ``input``'s dtype.
+
+        Raises
+        ------
+        ValueError
+            If ``input`` is 0-d or its last dimension is not ``in_features``.
+        """
+        _require_emb_out_dim(input, self.in_features)
+        return torch.nn.functional.linear(
+            input, self.weight.to(input.dtype), self.bias.to(input.dtype)
+        )
+
+
+def _load_head_weights(head: torch.nn.Module, stored: dict[str, Any]) -> None:
+    """
+    Load a model file's ``model_head_save`` into ``head``; each floating-point
+    tensor of ``head`` takes the dtype stored for it.
+
+    Raises
+    ------
+    ValueError
+        If the stored names, shapes, dtype kinds or extra-state entries differ
+        from ``head``'s, a stored integer or bool tensor holds a value its dtype in
+        ``head`` cannot hold, or a stored tensor holds a NaN or infinite value.
+    """
+    owned = head.state_dict(keep_vars=True)
+    problem = _state_dict_mismatch(owned, stored) or _dtype_kind_mismatch(owned, stored)
+    if problem is None and set(owned) != set(stored):
+        problem = "an extra-state entry differs"
+    if problem is not None:
+        raise ValueError(
+            "Model file's model_head_save does not match the model head its "
+            f"settings build ({problem}); {_model_file._FILE_CHANGED}"
+        )
+    _require_finite_weights(stored, "model_head_save")
+    _adopt_stored_dtypes(head, stored, "model_head_save")
+    head.load_state_dict(stored)
 
 
 ###############################################
@@ -97,6 +391,8 @@ class Protonet(torch.nn.Module):
         cov_reg_type: str,
         epsilon: float,
         device: str = "cpu",
+        pred_cov_type: CovType | None = None,
+        ood_cov_type: CovType | None = None,
     ) -> None:
         """
         Protonet class constructor.
@@ -108,13 +404,20 @@ class Protonet(torch.nn.Module):
         emb_out_dim : int
             Dimension size of given embedding model's output.
         cov_type : CovType
-            Type of covariance to use when computing distances [unit, diag, full].
+            Covariance type of the class distances in training mode [unit, diag, full].
         cov_reg_type : str
             Type of regularization to use when generating the covariance matrix [epsilon, shared].
         epsilon : float
             Epsilon value to use for covariance regularization.
         device : str, optional
             The device to train the protonet model on (defaults to cpu).
+        pred_cov_type : CovType, optional
+            Covariance of the class distances in eval mode; None selects the module
+            default ``PRED_COV_TYPE`` (DIAGONAL).
+        ood_cov_type : CovType, optional
+            Covariance of the distance to the global mean in the relative
+            Mahalanobis OOD score; None selects the module default ``OOD_COV_TYPE``
+            (DIAGONAL).
         """
         super().__init__()
         self.embedding_model = embedding_model
@@ -122,6 +425,12 @@ class Protonet(torch.nn.Module):
         self.cov_reg_type = cov_reg_type
         self.epsilon = epsilon
         self.emb_out_dim = emb_out_dim
+        self.pred_cov_type: CovType = (
+            PRED_COV_TYPE if pred_cov_type is None else pred_cov_type
+        )
+        self.ood_cov_type: CovType = (
+            OOD_COV_TYPE if ood_cov_type is None else ood_cov_type
+        )
         self.to(device)
         self.device = device
 
@@ -129,6 +438,15 @@ class Protonet(torch.nn.Module):
         self.support_embeddings: OrderedDict[int, torch.Tensor] = OrderedDict()
         self.model_head: torch.nn.Module = self.create_model_head(emb_out_dim)
         self.model_head.to(device)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """
+        Restore a pickled Protonet; a pickle without ``pred_cov_type`` or
+        ``ood_cov_type`` uses the module default for it.
+        """
+        state.setdefault("pred_cov_type", PRED_COV_TYPE)
+        state.setdefault("ood_cov_type", OOD_COV_TYPE)
+        super().__setstate__(state)
 
     def _apply(
         self, fn: Callable[[torch.Tensor], torch.Tensor], recurse: bool = True
@@ -144,10 +462,16 @@ class Protonet(torch.nn.Module):
         _apply_to_stored_tensors(self, fn, recurse)
         return self
 
-    def create_model_head(self, emb_out_dim: int) -> torch.nn.Identity:
+    def create_model_head(self, emb_out_dim: int) -> torch.nn.Linear:
         """
-        Method for adding a PyTorch layer on top of the given embedding model. This layer
-        is intended to offer extra degrees of freedom for distance learning in the embedding space.
+        Build the model head, the layer between the embedding model's output and the
+        embeddings that the class distances are computed on: a
+        ``torch.nn.Linear(emb_out_dim, emb_out_dim)`` with weight ``I`` and bias 0,
+        built without drawing random numbers. ``train_model`` trains it with the
+        embedding model. It computes in the dtype of its input (its weight and bias
+        are cast to that dtype); until it is trained, it returns a finite input
+        unchanged. An input whose last dimension is not ``emb_out_dim`` raises
+        ``ValueError``.
 
         Parameters
         ----------
@@ -156,10 +480,18 @@ class Protonet(torch.nn.Module):
 
         Returns
         -------
-        torch.nn.Identity
-            The model head: an identity layer.
+        torch.nn.Linear
+            The model head, on the CPU in the default dtype; the constructor moves
+            it to the model's device.
         """
-        return torch.nn.Identity()  # (emb_out_dim, emb_out_dim)
+        head = cast(
+            _LinearHead, torch.nn.utils.skip_init(_LinearHead, emb_out_dim, emb_out_dim)
+        )
+        with torch.no_grad():
+            head.weight.zero_()
+            head.weight.diagonal().fill_(1)
+            head.bias.zero_()
+        return head
 
     def compute_embeddings(self, X: torch.Tensor) -> torch.Tensor:
         """
@@ -175,8 +507,13 @@ class Protonet(torch.nn.Module):
         torch.Tensor
             Fully computed embedding tensors for the given X tensor.
         """
+        return self._embeddings(X)
+
+    def _embeddings(self, X: torch.Tensor, name: str = "X") -> torch.Tensor:
+        """``compute_embeddings(X)``, an error of the embedding model naming ``X`` as
+        ``name`` (see ``utils._embed``)."""
         X = _input_to_model(X, self.embedding_model, self.device)
-        model_embeddings = self.embedding_model(X)
+        model_embeddings = _embed(self.embedding_model, X, self.support, name)
         head_embeddings = self.model_head(model_embeddings)
         return head_embeddings
 
@@ -191,15 +528,17 @@ class Protonet(torch.nn.Module):
         torch.Tensor
             Tensors of prototypes for each of the given classes in the support.
         """
-        # Compute prototype for each class
-        proto_list = []
-        for label in self.support_embeddings:  # look at doing functorch
-            class_prototype = torch.mean(self.support_embeddings[label], dim=0)
-            proto_list.append(class_prototype)
+        return torch.stack([e.mean(dim=0) for e in self.support_embeddings.values()])
 
-        prototypes = torch.stack(proto_list)
-
-        return prototypes
+    def _working_dtype(self) -> torch.dtype:
+        """
+        The dtype the covariances are built in: the one that the support embeddings'
+        dtype and float32 promote to, or the default dtype without a support.
+        """
+        embeddings = next(iter(self.support_embeddings.values()), None)
+        if embeddings is None:
+            return torch.get_default_dtype()
+        return torch.promote_types(embeddings.dtype, torch.float32)
 
     @icontract.require(lambda self: len(self.support_embeddings) > 0)
     def compute_covariance(self, cov_type: CovType) -> torch.Tensor:
@@ -217,21 +556,14 @@ class Protonet(torch.nn.Module):
         torch.Tensor
             Tensor containing the generated regularized covariance matrix.
         """
-        class_cov_dict = OrderedDict().fromkeys(
-            self.support_embeddings.keys(), torch.Tensor()
+        class_cov_dict = OrderedDict(
+            (label, self.compute_covariance_by_type(cov_type, embeddings))
+            for label, embeddings in self.support_embeddings.items()
         )
-        for label in self.support_embeddings.keys():
-            class_covariance = self.compute_covariance_by_type(
-                cov_type, self.support_embeddings[label]
-            )
-            class_cov_dict[label] = class_covariance
-
         reg_covariance_dict = self.regularize_covariance(
             class_cov_dict, cov_type, self.cov_reg_type
         )
-        reg_covariance = torch.stack(list(reg_covariance_dict.values()))
-
-        return reg_covariance  # TODO try putting everything on GPU with .to() and see if faster
+        return torch.stack(list(reg_covariance_dict.values()))
 
     def compute_covariance_by_type(
         self, cov_type: CovType, embedding: torch.Tensor
@@ -242,7 +574,8 @@ class Protonet(torch.nn.Module):
         Parameters
         ----------
         cov_type : CovType
-            Type of covariance to use. Options are ['unit', 'diag', 'full'].
+            Type of covariance to use: ``CovType.UNIT``, ``CovType.DIAGONAL`` or
+            ``CovType.FULL``.
         embedding : torch.Tensor
             Embedding tensor to use when generating the covariance matrix.
 
@@ -256,7 +589,11 @@ class Protonet(torch.nn.Module):
         ValueError
             If ``cov_type`` is ``FULL`` or ``DIAGONAL`` and ``embedding`` has
             fewer than 2 rows.
+        ValueError
+            If ``cov_type`` is not a ``CovType`` member; beartype refuses it
+            first unless Python runs with ``-O``.
         """
+        _require_cov_type(cov_type)
         if cov_type in (CovType.FULL, CovType.DIAGONAL) and embedding.shape[0] < 2:
             raise ValueError(
                 f"A {cov_type.value!r} covariance needs at least 2 examples per "
@@ -266,10 +603,10 @@ class Protonet(torch.nn.Module):
             class_covariance = torch.cov(embedding.T)
         elif cov_type == CovType.DIAGONAL:
             class_covariance = torch.var(embedding, dim=0)
-        elif cov_type == CovType.UNIT:
-            class_covariance = torch.ones(self.emb_out_dim, device=self.device)
         else:
-            raise ValueError
+            class_covariance = torch.ones(
+                self.emb_out_dim, dtype=self._working_dtype(), device=self.device
+            )
 
         return class_covariance
 
@@ -289,31 +626,35 @@ class Protonet(torch.nn.Module):
         cov_type : CovType
             Type of covariance to use [unit, diag, full].
         cov_reg_type : str
-            Regularization type: ``"epsilon"`` or ``"shared"``.
+            Regularization type: ``"epsilon"`` or ``"shared"``. ``"shared"``
+            applies to DIAGONAL and FULL covariances; a UNIT covariance is used as
+            is.
 
         Returns
         -------
         OrderedDict[int, torch.Tensor]
             Dictionary containing the regularized class covariance matrices.
-        """
 
+        Raises
+        ------
+        ValueError
+            If ``cov_type`` is not a ``CovType`` member, or ``cov_reg_type`` is not
+            ``"epsilon"`` or ``"shared"``; beartype refuses either first unless
+            Python runs with ``-O``.
+        """
+        _require_cov_type(cov_type)
+        like = {"dtype": self._working_dtype(), "device": self.device}
         if cov_type == CovType.FULL:
-            regularization = torch.diag(self.epsilon * torch.ones(self.emb_out_dim)).to(
-                self.device
+            regularization = torch.diag(
+                self.epsilon * torch.ones(self.emb_out_dim, **like)
             )
         elif cov_type == CovType.DIAGONAL:
-            regularization = self.epsilon * torch.ones(self.emb_out_dim).to(self.device)
-        elif cov_type == CovType.UNIT:
-            regularization = torch.zeros(self.emb_out_dim).to(self.device)
+            regularization = self.epsilon * torch.ones(self.emb_out_dim, **like)
+        else:
+            regularization = torch.zeros(self.emb_out_dim, **like)
 
         if cov_reg_type == "shared":
             if cov_type != CovType.FULL and cov_type != CovType.DIAGONAL:
-                for label in self.support_embeddings:
-                    class_cov_dict[label] = class_cov_dict[label] + regularization
-                warnings.warn(
-                    "Covariance type UNIT is incompatible with shared regularization, \
-                    reverting to epsilon regularization"
-                )
                 return class_cov_dict
 
             shared_covariance = self.compute_shared_covariance(class_cov_dict, cov_type)
@@ -333,6 +674,8 @@ class Protonet(torch.nn.Module):
                 class_cov_dict[label] = (
                     class_cov_dict[label].to(self.device) + regularization
                 )
+        else:
+            _require_cov_reg_type(cov_reg_type)
 
         return class_cov_dict
 
@@ -342,49 +685,95 @@ class Protonet(torch.nn.Module):
         """
         Method to calculate a shared covariance matrix.
 
-        The shared covariance matrix is calculated as the weighted average of the class covariance matrices,
-        where the weights are the number of support examples for each class. This is useful when the number of
-        support examples for each class is small.
+        The shared covariance is the within-class covariance pooled over the
+        classes, each class weighted by its degrees of freedom: the sum over the
+        classes of ``(n_k - 1) * C_k``, divided by ``N - K``. ``C_k`` is the
+        covariance of class ``k``, ``n_k`` its number of support embeddings, ``N``
+        the number of support embeddings of the classes in ``class_cov_dict``
+        and ``K`` the number of those classes.
 
         Parameters
         ----------
         class_cov_dict : OrderedDict[int, torch.Tensor]
-            A dictionary containing each class and the corresponding covariance matrix.
+            A dictionary containing each class and the corresponding covariance
+            matrix; every class must be in the support.
         cov_type : CovType
-            Type of covariance to use [unit, diag, full].
+            Type of the covariances: ``CovType.DIAGONAL`` or ``CovType.FULL``.
 
         Returns
         -------
         torch.Tensor
             Tensor containing the shared covariance matrix.
+
+        Raises
+        ------
+        ValueError
+            If ``cov_type`` is ``CovType.UNIT``.
+        ValueError
+            If ``cov_type`` is not a ``CovType`` member; beartype refuses it
+            first unless Python runs with ``-O``.
+        ValueError
+            If the model has no support embeddings.
+        ValueError
+            If a label in ``class_cov_dict`` has no support embeddings.
+        ValueError
+            If the classes in ``class_cov_dict`` have no more support embeddings
+            than there are classes (``N - K < 1``), as for an empty
+            ``class_cov_dict`` or classes of one support embedding each.
         """
-        total_support = sum([x.shape[0] for x in class_cov_dict.values()])
-
         if cov_type == CovType.FULL:
-            shared_covariance = torch.zeros(
-                (self.emb_out_dim, self.emb_out_dim), device=self.device
-            )
+            shape = (self.emb_out_dim, self.emb_out_dim)
         elif cov_type == CovType.DIAGONAL:
-            shared_covariance = torch.zeros(self.emb_out_dim, device=self.device)
+            shape = (self.emb_out_dim,)
         else:
+            shown = (
+                f"CovType.{cov_type.name}"
+                if isinstance(cov_type, CovType)
+                else _shown(cov_type)
+            )
             raise ValueError(
-                "Shared covariance can only be used with FULL or DIAGONAL (not UNIT) covariance types"
+                "compute_shared_covariance pools DIAGONAL or FULL covariances; got "
+                f"{shown}. Pass CovType.DIAGONAL or CovType.FULL."
             )
 
-        for label in class_cov_dict:
-            num_class_support = class_cov_dict[label].shape[0]
+        if not self.support_embeddings:
+            raise ValueError(
+                "compute_shared_covariance pools the covariances of the support "
+                "classes, and the model has no support; call update_support first."
+            )
+
+        missing = [
+            label for label in class_cov_dict if label not in self.support_embeddings
+        ]
+        if missing:
+            raise ValueError(
+                f"class_cov_dict has labels {missing}, which have no support "
+                "embeddings; pass the covariances of the support classes "
+                f"{list(self.support_embeddings)}."
+            )
+
+        shared_covariance = torch.zeros(
+            shape, dtype=self._working_dtype(), device=self.device
+        )
+        total_support = 0
+        for label, class_covariance in class_cov_dict.items():
+            num_class_support = self.support_embeddings[label].shape[0]
+            total_support += num_class_support
             shared_covariance = (
-                shared_covariance + (num_class_support - 1) * class_cov_dict[label]
-            )  # undo N-1 div from cov
+                shared_covariance + (num_class_support - 1) * class_covariance
+            )
 
-        shared_covariance = shared_covariance / (
-            total_support - 1
-        )  # redo N-1 div for shared cov
+        if total_support - len(class_cov_dict) < 1:
+            raise ValueError(
+                "compute_shared_covariance divides by the number of support examples "
+                f"minus the number of classes, {total_support} - {len(class_cov_dict)} "
+                "here; pooling needs more support examples than classes; pass the "
+                "covariances of classes with at least 2 support examples."
+            )
 
-        return shared_covariance
+        return shared_covariance / (total_support - len(class_cov_dict))
 
     @icontract.require(lambda X_embed, mu: X_embed.shape[-1] == mu.shape[-1])
-    @icontract.ensure(lambda result: torch.all(result >= 0))
     def compute_distance(
         self, X_embed: torch.Tensor, mu: torch.Tensor, cov: torch.Tensor
     ) -> torch.Tensor:
@@ -404,6 +793,12 @@ class Protonet(torch.nn.Module):
         -------
         torch.Tensor
             The calculated distances from each of the class prototypes for the given embeddings.
+
+        Raises
+        ------
+        ValueError
+            If a distance is NaN or infinite: the embeddings or the prototypes hold
+            a NaN or infinite value, or lie too far apart for the distances' dtype.
         """
         _queries = torch.unsqueeze(X_embed, 1)  # examples x 1 x dimension
         diff = torch.sub(mu, _queries)
@@ -420,6 +815,14 @@ class Protonet(torch.nn.Module):
             dist = _mahalanobis_from_factor(diff, _cholesky_with_jitter(cov))
             dist = torch.sqrt(dist.permute(1, 0) + self.epsilon)  # examples x classes
             dist = dist.squeeze(dim=1)
+        if not bool(torch.isfinite(dist).all()):
+            raise ValueError(
+                f"The {dist.dtype} distances from the embeddings to the prototypes "
+                "hold NaN or infinite values: the embeddings of X or of the support "
+                "hold NaN or infinite values or lie too far apart. Pass X and the "
+                "support without NaN or infinite values and scaled to a smaller "
+                "range, or cast the model and X to float64."
+            )
         return dist
 
     def compute_classes(self, distances: torch.Tensor) -> torch.Tensor:
@@ -439,7 +842,9 @@ class Protonet(torch.nn.Module):
         softmax = torch.nn.functional.softmax(torch.neg(distances), dim=-1)
         return softmax
 
-    def forward(self, X: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(
+        self, X: torch.Tensor, *, _name: str = "X"
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Protonet forward function, generates class probability predictions and distances from prototypes.
 
@@ -447,6 +852,9 @@ class Protonet(torch.nn.Module):
         ----------
         X : torch.Tensor
             Input tensor of queries for generating predictions.
+        _name : str, optional
+            Private, keyword-only. What ``X`` is, named when the embedding model
+            cannot read it or does not embed it to one row per example.
 
         Returns
         -------
@@ -456,17 +864,23 @@ class Protonet(torch.nn.Module):
         Raises
         ------
         ValueError
-            If the model has no support, or, in eval mode, the embeddings of
-            ``X`` hold a NaN or infinite value.
+            If the model's support holds fewer than 2 classes; ``X`` is not a tensor,
+            is complex while the embedding model's parameters are real, or makes the
+            embedding model raise (not ``torch.OutOfMemoryError``) while its
+            examples are shaped unlike the support examples or of another dtype; the
+            embedding model does not embed ``X`` to one row per example; or the
+            embeddings of ``X`` or their distances to the prototypes hold a NaN or
+            infinite value.
         """
-        classes, distances, _ = self._forward_with_embeddings(X)
+        classes, distances, _ = self._forward_with_embeddings(X, _name)
         return classes, distances
 
     def _forward_with_embeddings(
-        self, X: torch.Tensor
+        self, X: torch.Tensor, name: str = "X"
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
-        ``forward`` that also returns the embeddings it computed.
+        ``forward`` that also returns the embeddings it computed; its errors about
+        ``X`` name it as ``name`` (see ``utils._embed``).
 
         Returns
         -------
@@ -478,20 +892,36 @@ class Protonet(torch.nn.Module):
         Raises
         ------
         ValueError
-            If the model has no support, or, in eval mode, the embeddings of
-            ``X`` hold a NaN or infinite value.
+            If the model's support holds fewer than 2 classes; ``X`` is not a tensor,
+            is complex while the embedding model's parameters are real, or makes the
+            embedding model raise (not ``torch.OutOfMemoryError``) while its
+            examples are shaped unlike the support examples or of another dtype; the
+            embedding model does not embed ``X`` to one row per example; or the
+            embeddings of ``X`` or their distances to the prototypes hold a NaN or
+            infinite value.
         """
         if len(self.support) == 0 or len(self.support_embeddings) == 0:
             raise ValueError(
-                "No support examples found. Protonet Model requires model support to \
-                    be set with the 'update_support()' method before calling forward."
+                "No support examples found. Protonet Model requires model support to "
+                "be set with the 'update_support()' method before calling forward."
             )
+        if len(self.support) == 1:
+            raise ValueError(_ONE_CLASS)
 
-        X_embed = self.compute_embeddings(X)
+        X_embed = self._embeddings(X, name)
         if X_embed.shape == torch.Size([self.emb_out_dim]):
             X_embed = X_embed.unsqueeze(dim=0)  # handle single examples
-        if not self.training:
-            _require_finite_embeddings(X_embed)
+        if X_embed.dim() != 2:
+            support = next(iter(self.support.values()))
+            shape = X.shape[1:] if X.dim() >= support.dim() else X.shape
+            fix = f"pass {name} with examples"
+            if shape == support.shape[1:]:
+                fix = "make it output one row per example"
+            raise ValueError(
+                f"The embedding model outputs shape {tuple(X_embed.shape)} for {name}, "
+                f"whose examples have shape {tuple(shape)}, not one row per example; "
+                f"{fix} of shape {tuple(support.shape[1:])}."
+            )
         distances = self.compute_distance(X_embed, self.prototypes, self.covariance)
         classes = self.compute_classes(distances)
 
@@ -502,6 +932,7 @@ class Protonet(torch.nn.Module):
         support: OrderedDict[int, torch.Tensor],
         *,
         _global_moments: bool = True,
+        _name: str = "support_x",
     ) -> None:
         """
         Method to update the support examples, and all the calculations that rely on them.
@@ -509,7 +940,7 @@ class Protonet(torch.nn.Module):
         The global moments of the support embeddings (used for the OOD score)
         are computed whatever mode the caller left the model in (via
         ``train()``/``eval()``). The covariance type depends on the
-        mode: ``PRED_COV_TYPE`` in eval mode, ``cov_type`` in training mode.
+        mode: ``pred_cov_type`` in eval mode, ``cov_type`` in training mode.
 
         Parameters
         ----------
@@ -518,21 +949,25 @@ class Protonet(torch.nn.Module):
         _global_moments : bool, optional
             Private, keyword-only. False skips the global moments; only the episode loop
             of ``EquineProtonet.train_model`` passes it.
+        _name : str, optional
+            Private, keyword-only. What the support examples are, named when the
+            embedding model cannot read them.
         """
         # Through the model boundary: on the device and, for floating support, in the
-        # embedding's dtype.
-        self.support = OrderedDict(
-            (label, _input_to_model(x, self.embedding_model, self.device))
+        # embedding's dtype; embedded while the model holds its previous support.
+        moved = OrderedDict(
+            (
+                label,
+                _input_to_model(
+                    x, self.embedding_model, self.device, "support_x"
+                ).detach(),
+            )
             for label, x in support.items()
-        )  # TODO torch.nn.ParameterDict(support)
-
-        support_embs = OrderedDict().fromkeys(support.keys(), torch.Tensor())
-        for label in self.support:
-            support_embs[label] = self.compute_embeddings(self.support[label])
-
-        self.support_embeddings = (
-            support_embs  # TODO torch.nn.ParameterDict(support_embs)
         )
+        self.support_embeddings = OrderedDict(
+            (label, self._embeddings(x, _name)) for label, x in moved.items()
+        )
+        self.support = moved
 
         self.prototypes: torch.Tensor = self.compute_prototypes()
         if _global_moments:
@@ -540,7 +975,7 @@ class Protonet(torch.nn.Module):
 
         if self.training is False:
             self.covariance: torch.Tensor = self.compute_covariance(
-                cov_type=PRED_COV_TYPE
+                cov_type=self.pred_cov_type
             )
         else:
             self.covariance: torch.Tensor = self.compute_covariance(
@@ -552,32 +987,37 @@ class Protonet(torch.nn.Module):
         """Method to calculate the global moments of the support embeddings for use in OOD score generation"""
         embeddings = torch.cat(list(self.support_embeddings.values()))
         self.global_covariance = torch.unsqueeze(
-            self.compute_covariance_by_type(OOD_COV_TYPE, embeddings), dim=0
+            self.compute_covariance_by_type(self.ood_cov_type, embeddings), dim=0
         )
-        global_reg_input = OrderedDict().fromkeys([0], torch.Tensor())
-        global_reg_input[0] = self.global_covariance
         self.global_covariance: torch.Tensor = self.regularize_covariance(
-            global_reg_input, OOD_COV_TYPE, "epsilon"
+            OrderedDict({0: self.global_covariance}), self.ood_cov_type, "epsilon"
         )[0]
         self.global_mean: torch.Tensor = torch.mean(embeddings, dim=0)
 
 
 def _require_examples_per_class(
-    y: torch.Tensor, labels: list[int], part: str, minimum: int
+    y: torch.Tensor,
+    labels: list[int],
+    part: str,
+    minimum: int,
+    where: str = "after the calib_frac split",
 ) -> None:
     """
-    Refuse a ``calib_frac`` split that leaves a class with too few examples.
+    Refuse a class with too few examples on one side of a ``calib_frac`` split or
+    in an explicit calibration set.
 
     Parameters
     ----------
     y : torch.Tensor
-        Labels of one side of the split.
+        Labels of one side.
     labels : list[int]
         Every class the model is given.
     part : str
-        The side of the split, named in the message.
+        The side, named in the message.
     minimum : int
         The fewest examples each class needs on this side.
+    where : str, optional
+        Where the examples come from, named in the message.
 
     Raises
     ------
@@ -588,9 +1028,52 @@ def _require_examples_per_class(
         count = int((y == label).sum())
         if count < minimum:
             raise ValueError(
-                f"Class {_label_text(label)} has {count} {part} example(s) after the "
-                f"calib_frac split; it needs at least {minimum}."
+                f"Class {_label_text(label)} has {count} {part} example(s) {where}; "
+                f"it needs at least {minimum}."
             )
+
+
+def _require_calibration_set(
+    support_x: torch.Tensor,
+    labels: list[int],
+    calib_x: torch.Tensor,
+    calib_y: torch.Tensor,
+) -> None:
+    """
+    Refuse an explicit calibration set that does not match the support.
+
+    Raises
+    ------
+    ValueError
+        If ``calib_y`` is not 1-D or not whole numbers, ``calib_x`` is not a tensor
+        or has no row dimension, ``calib_x`` and ``calib_y`` differ in length,
+        ``calib_x``'s rows are shaped unlike ``support_x``'s, or ``calib_y`` holds a
+        label that is not in ``labels``.
+    """
+    _require_whole_number_labels(calib_y, None, "calib_y")
+    _require_same_length(calib_x, calib_y, "calib_x", "calib_y")
+    if calib_x.shape[1:] != support_x.shape[1:]:
+        raise ValueError(
+            f"calib_x's rows have shape {tuple(calib_x.shape[1:])} and support_x's "
+            f"{tuple(support_x.shape[1:])}; give calibration examples shaped like the "
+            "support."
+        )
+    unknown = sorted(set(torch.unique(calib_y).tolist()) - set(labels))
+    if unknown:
+        raise ValueError(
+            f"calib_y holds label {_label_text(unknown[0])}, which support_y does not; "
+            "give calibration examples of the support's classes only."
+        )
+
+
+def _embed_first_example(
+    embedding: torch.nn.Module, support: OrderedDict[int, torch.Tensor], device: str
+) -> torch.Tensor:
+    """``embedding`` of the first example of ``support`` on ``device``, in eval mode
+    and without autograd; every submodule's mode is restored (see ``_eval_mode``)."""
+    first = next(iter(support.values()))[:1]
+    with _eval_mode(embedding), torch.no_grad():
+        return embedding(_input_to_model(first, embedding, device))
 
 
 ###############################################
@@ -601,6 +1084,8 @@ class EquineProtonet(Equine):
     to generate OOD and model confidence scores. This wraps any pytorch embedding neural network
     and provides the `forward`, `predict`, `save`, and `load` methods required by Equine.
     """
+
+    temperature: torch.Tensor
 
     def __init__(
         self,
@@ -614,16 +1099,33 @@ class EquineProtonet(Equine):
         feature_names: list[str] | None = None,
         label_names: list[str] | None = None,
         ood_distance: str = "rmd_sq",
+        pred_cov_type: CovType | None = None,
+        ood_cov_type: CovType | None = None,
+        min_kde_samples: int | None = None,
+        cov_reg_type: str = COV_REG_TYPE,
     ) -> None:
         """
         EquineProtonet class constructor
+
+        After a fit (``train_model``, ``update_support`` or ``load``), assigning a new
+        value to ``relative_mahal``, to ``ood_distance`` with ``relative_mahal``, to
+        ``use_temperature`` with ``ood_distance="rmd_sqrt"``, or to the
+        ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` or (unless ``pred_cov_type``
+        is UNIT) ``cov_reg_type`` of ``model.model`` (which ``model.epsilon`` and
+        ``model.cov_reg_type`` set) makes ``forward``, ``predict``,
+        ``calibrate_temperature`` and ``save`` raise ``ValueError`` naming the
+        setting, until ``update_support`` or ``train_model`` refits the covariances
+        and outlier-score KDEs or the fitted value is assigned back.
 
         Parameters
         ----------
         embedding_model : torch.nn.Module
             Neural Network feature embedding model.
         emb_out_dim : int
-            The number of output features from the embedding model.
+            The number of output features from the embedding model, which the model
+            head (see ``Protonet.create_model_head``) maps to as many features. A
+            model whose embedding model outputs another number of features raises
+            ``ValueError`` when it first embeds.
         cov_type : CovType, optional
             The type of covariance to use when training the protonet [UNIT, DIAG, FULL], by default CovType.UNIT.
         relative_mahal : bool, optional
@@ -639,40 +1141,103 @@ class EquineProtonet(Equine):
         label_names : list[str], optional
             List of strings of the names of the labels (ex ["streaming", "voip", ...])
         ood_distance : str, optional
-            The OOD statistic used when ``relative_mahal`` is True, by default
-            ``"rmd_sq"``: the squared Mahalanobis distance to the predicted class
-            prototype minus the squared Mahalanobis distance to the mean of the
-            support embeddings, both computed without the temperature.
-            ``"rmd_sqrt"`` subtracts the distances themselves, and with
-            ``use_temperature`` divides the class distance by the temperature
-            first. A model file without this setting loads as ``"rmd_sqrt"``.
-            The outlier-score KDEs are fitted for the statistic in use: after
-            changing ``ood_distance``, refit them with ``update_support`` or
-            ``train_model``.
+            The OOD statistic, by default ``"rmd_sq"``. With ``relative_mahal``:
+            the squared Mahalanobis distance to the predicted class prototype
+            minus the squared Mahalanobis distance to the mean of the support
+            embeddings; without it, the Mahalanobis distance to the predicted
+            class prototype. Both are computed without the temperature.
+            ``"rmd_sqrt"``: with ``relative_mahal`` it subtracts the distances
+            themselves, and with ``use_temperature`` it divides the class
+            distance by the temperature first, in both modes. A model file
+            without this setting loads as ``"rmd_sqrt"``. With
+            ``relative_mahal``, the outlier-score KDEs are fitted for the
+            statistic in use: after changing ``ood_distance``, refit them with
+            ``update_support`` or ``train_model`` (see above). Without it, the
+            KDEs are the same for both values.
+        pred_cov_type : CovType, optional
+            Covariance of the class distances at prediction time; None selects the
+            module default ``PRED_COV_TYPE`` (DIAGONAL). UNIT uses Euclidean
+            distances and accepts classes with a single support example.
+        ood_cov_type : CovType, optional
+            Covariance of the distance to the global mean in the relative
+            Mahalanobis OOD score; None selects the module default ``OOD_COV_TYPE``
+            (DIAGONAL).
+        min_kde_samples : int, optional
+            None (the default) fits one outlier-score KDE per class and refuses a
+            class with fewer than 2 calibration examples or with OOD distances that
+            are equal up to rounding: that span (largest minus smallest) at most 64
+            times the machine epsilon of their dtype times the largest magnitude
+            among the distances they are computed from (with ``relative_mahal``,
+            the distance to the predicted class prototype and the distance to the
+            mean of the support embeddings, both squared for ``"rmd_sq"``; without
+            it, the distance to the predicted class prototype). An int pools
+            instead: a class with fewer than ``min_kde_samples`` calibration
+            examples, or whose distances are equal up to rounding (a single
+            example's always are), shares one KDE fitted on every calibration
+            example.
+        cov_reg_type : str, optional
+            How the class covariances are regularized, by default ``"epsilon"``.
+            ``"epsilon"`` adds ``DEFAULT_EPSILON`` to the variances of each
+            DIAGONAL or FULL class covariance. ``"shared"`` also blends each
+            DIAGONAL or FULL class covariance with the covariance pooled over the
+            classes, and uses a UNIT covariance as is; it needs a DIAGONAL or FULL
+            ``cov_type`` or ``pred_cov_type``.
 
         Raises
         ------
         ValueError
-            If ``ood_distance`` is not ``"rmd_sq"`` or ``"rmd_sqrt"``.
+            If ``embedding_model`` is not a ``torch.nn.Module``, ``init_temperature``
+            is not a float of at least ``MIN_TEMPERATURE`` (1e-3) that the default
+            dtype holds as a finite value, ``device`` is not a device this machine
+            has, ``feature_names`` or ``label_names`` is not None or a list of
+            strings, ``emb_out_dim`` is not a positive integer, ``relative_mahal`` or
+            ``use_temperature`` is not True or False,
+            or ``cov_type``, ``pred_cov_type`` or ``ood_cov_type`` is not a
+            ``CovType`` member (beartype refuses these first unless Python runs
+            with ``-O``). If ``ood_distance`` is not ``"rmd_sq"`` or ``"rmd_sqrt"``, or
+            ``min_kde_samples`` is not None or an int of at least 1 (a bool is
+            refused), the rule ``load`` applies to a model file. If
+            ``cov_reg_type`` is not ``"epsilon"`` or ``"shared"`` (beartype
+            refuses a non-string first unless Python runs with ``-O``), or is
+            ``"shared"`` with a UNIT ``cov_type`` and ``pred_cov_type``; ``load``
+            refuses a model file with such settings.
         """
-        if ood_distance not in _OOD_DISTANCES:
-            raise ValueError(
-                f"ood_distance must be one of {list(_OOD_DISTANCES)}; got "
-                f"{_shown(ood_distance)}."
-            )
+        _require_init_arguments(
+            embedding_model, init_temperature, device, feature_names, label_names
+        )
+        _positive_int(emb_out_dim, "emb_out_dim")
+        _require_instance(relative_mahal, bool, "relative_mahal", "True or False")
+        _require_instance(use_temperature, bool, "use_temperature", "True or False")
+        _require_cov_type(cov_type)
+        for value, name in (
+            (pred_cov_type, "pred_cov_type"),
+            (ood_cov_type, "ood_cov_type"),
+        ):
+            if value is not None:
+                _require_cov_type(value, name)
+        if min_kde_samples is not None:
+            _positive_int(min_kde_samples, "min_kde_samples")
+        _require_ood_distance(ood_distance)
+        _require_cov_reg_type(
+            cov_reg_type,
+            cov_type,
+            PRED_COV_TYPE if pred_cov_type is None else pred_cov_type,
+        )
         super().__init__(
             embedding_model,
             device=device,
             feature_names=feature_names,
             label_names=label_names,
         )
-        self.cov_type = cov_type
-        self.cov_reg_type = COV_REG_TYPE
         self.relative_mahal = relative_mahal
         self.ood_distance = ood_distance
+        self.min_kde_samples = min_kde_samples
         self.emb_out_dim = emb_out_dim
-        self.epsilon = DEFAULT_EPSILON
         self.outlier_score_kde: OrderedDict[int, gaussian_kde] = OrderedDict()
+        # Per label: the KDE's points, weights and bandwidth, and their grid.
+        self._outlier_grids: dict[
+            int, tuple[tuple[bytes, bytes, float], _OutlierGrid]
+        ] = {}
         self.model_summary: dict[str, Any] = dict()
         self.use_temperature = use_temperature
         self.init_temperature = init_temperature
@@ -683,13 +1248,79 @@ class EquineProtonet(Equine):
         self.model: Protonet = Protonet(
             embedding_model,
             self.emb_out_dim,
-            self.cov_type,
-            self.cov_reg_type,
-            self.epsilon,
+            cov_type,
+            cov_reg_type,
+            DEFAULT_EPSILON,
             device=device,
+            pred_cov_type=pred_cov_type,
+            ood_cov_type=ood_cov_type,
         )
         # Moves the temperature buffer onto the model's device.
         self.to(self.device)
+
+    @property
+    def pred_cov_type(self) -> CovType:
+        """The covariance of the class distances at prediction time. Read-only."""
+        return self.model.pred_cov_type
+
+    @property
+    def ood_cov_type(self) -> CovType:
+        """The covariance of the distance to the global mean in the OOD score. Read-only."""
+        return self.model.ood_cov_type
+
+    @property
+    def cov_type(self) -> CovType:
+        """
+        The covariance of the class distances in training, the model's
+        ``Protonet``'s; assigning one sets it there, for the next ``train_model``.
+        """
+        return self.model.cov_type
+
+    @cov_type.setter
+    def cov_type(self, value: CovType) -> None:
+        _require_cov_type(value)
+        self.model.cov_type = value
+
+    @property
+    def cov_reg_type(self) -> str:
+        """
+        How the class covariances are regularized, the model's ``Protonet``'s;
+        assigning one sets it there, and a fitted model then refuses to predict or
+        save until ``update_support`` or ``train_model`` refits it (see
+        ``__init__``).
+        """
+        return self.model.cov_reg_type
+
+    @cov_reg_type.setter
+    def cov_reg_type(self, value: str) -> None:
+        self.model.cov_reg_type = value
+
+    @property
+    def epsilon(self) -> float:
+        """
+        What is added to the variances and squared distances, the model's
+        ``Protonet``'s; assigning one sets it there, and a fitted model then
+        refuses to predict or save until ``update_support`` or ``train_model``
+        refits it (see ``__init__``).
+        """
+        return self.model.epsilon
+
+    @epsilon.setter
+    def epsilon(self, value: float) -> None:
+        self.model.epsilon = value
+
+    @property
+    def ood_distance(self) -> str:
+        """
+        The OOD statistic, ``"rmd_sq"`` or ``"rmd_sqrt"`` (see ``__init__``);
+        assigning another value raises ``ValueError``.
+        """
+        return vars(self)["ood_distance"]
+
+    @ood_distance.setter
+    def ood_distance(self, value: str) -> None:
+        _require_ood_distance(value)
+        vars(self)["ood_distance"] = value
 
     @property
     def support(self) -> OrderedDict[int, torch.Tensor]:
@@ -716,21 +1347,44 @@ class EquineProtonet(Equine):
         """
         return self.model.__dict__.get("prototypes", torch.Tensor())
 
+    def __getstate__(self) -> dict[str, Any]:
+        """
+        The state that pickling and ``copy.deepcopy`` copy: the instance dict
+        without the tabulated outlier scores.
+        """
+        state = super().__getstate__()
+        state.pop("_outlier_grids", None)
+        return state
+
     def __setstate__(self, state: dict[str, Any]) -> None:
         """
         Restore a pickled model; a pickle without ``ood_distance`` uses
-        ``"rmd_sqrt"``. ``support``, ``support_embeddings`` and ``prototypes``
-        entries in its instance dict are dropped: these names are read-only
-        properties.
+        ``"rmd_sqrt"``, and one without ``min_kde_samples`` uses None.
+        ``support``, ``support_embeddings``, ``prototypes``, ``cov_type``,
+        ``cov_reg_type`` and ``epsilon`` entries in its instance dict are dropped:
+        these names are properties that read the model's ``Protonet``. The model
+        starts with no tabulated outlier scores.
         """
         state.setdefault("ood_distance", "rmd_sqrt")
-        for name in ("support", "support_embeddings", "prototypes"):
+        state.setdefault("min_kde_samples", None)
+        for name in (
+            "support",
+            "support_embeddings",
+            "prototypes",
+            "cov_type",
+            "cov_reg_type",
+            "epsilon",
+        ):
             state.pop(name, None)
+        state["_outlier_grids"] = {}
         super().__setstate__(state)
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         """
         Generates class probabilities based on the input tensor.
+
+        Computes in the mode the caller left the model in (via
+        ``train()``/``eval()``), with autograd.
 
         Parameters
         ----------
@@ -741,18 +1395,26 @@ class EquineProtonet(Equine):
         -------
         torch.Tensor
             Class probabilities: the softmax of the negated distances to the
-            class prototypes.
+            class prototypes, with the distances divided by ``temperature``
+            first when ``use_temperature`` is True. In eval mode, equal to
+            ``predict(X).classes``.
 
         Raises
         ------
         ValueError
-            If the model has no support, or, in eval mode, the embeddings of
-            ``X`` hold a NaN or infinite value.
+            If ``X`` is empty, the model's support holds fewer than 2 classes, a
+            setting was assigned after the fit (see ``__init__``), or the embeddings
+            of ``X`` or their distances to the prototypes hold a NaN or infinite value.
+            If ``X`` is float64 on MPS and the embedding model has no parameters,
+            or is input the model cannot use (see ``Equine``).
         """
-        preds, _ = self.model(X)
+        _require_examples(X, "forward")
+        self._require_fitted_settings("forward")
+        preds, dists = self.model(X)
+        if self.use_temperature:
+            preds = torch.softmax(torch.negative(dists / self.temperature), dim=1)
         return preds
 
-    @icontract.require(lambda calib_frac: calib_frac > 0 and calib_frac < 1)
     def train_model(
         self,
         dataset: TensorDataset,
@@ -773,11 +1435,12 @@ class EquineProtonet(Equine):
         ----------
         dataset : TensorDataset
             Input pytorch TensorDataset of training data for model, with at least
-            2 classes.
+            2 classes, its inputs of shape (examples, features...).
         num_episodes : int
             The desired number of episodes to use for training.
         calib_frac : float, optional
-            Fraction of given training data to reserve for model calibration, by default 0.2.
+            Fraction of given training data to reserve for model calibration,
+            strictly between 0 and 1, by default 0.2.
         support_size : int, optional
             Number of support examples to generate for each class, by default 25.
         way : int, optional
@@ -792,9 +1455,11 @@ class EquineProtonet(Equine):
         opt_class : Callable, optional
             A pytorch optimizer, e.g., torch.optim.Adam, by default torch.optim.Adam.
         num_calibration_epochs : int, optional
-            The desired number of epochs to use for temperature scaling, by default 2.
+            The desired number of epochs to use for temperature scaling, at least 0
+            (0 leaves the temperature at ``init_temperature``), by default 2.
         calibration_lr : float, optional
-            Learning rate for temperature scaling, by default 0.01.
+            Learning rate for temperature scaling, a finite float above 0, by
+            default 0.01.
 
         Returns
         -------
@@ -802,42 +1467,96 @@ class EquineProtonet(Equine):
             ``"train_summary"``: the training summary (also kept as
             ``self.train_summary``); ``"calib_x"`` and ``"calib_y"``: the held
             out calibration data and labels as split from ``dataset`` (on its
-            device and in its dtypes; the copies moved to the model device are
-            internal).
+            device and in its dtypes, without autograd history; the copies moved
+            to the model device are internal).
 
         Raises
         ------
         ValueError
-            If ``support_size`` is below 2 or ``dataset`` has fewer than 2
-            classes; if ``num_episodes`` is positive and ``way`` is not between 2
-            and the number of classes, or
-            ``episode_size`` is below ``way``; or if the ``calib_frac`` split leaves a
-            class with fewer than 2 calibration examples or too few training
-            examples (more than ``support_size`` when ``num_episodes`` is
-            positive, ``support_size`` otherwise); the model is then unchanged. Also, after
-            training, if a calibration example's embedding or OOD distance holds
-            a NaN or infinite value, or a class's calibration examples all have
-            the same OOD distance; the model is then trained but its outlier
-            scores are not refitted.
+            If ``num_episodes`` is not an int (a bool is refused); ``support_size`` is
+            not an int of at least 2; ``calib_frac`` is not strictly between 0 and 1;
+            ``num_calibration_epochs`` is not an int of at least 0 (a bool is refused)
+            or ``calibration_lr`` is not a finite float above 0 or is too large for the
+            temperature's dtype (see ``calibrate_temperature``), whether or not
+            ``use_temperature`` is set; ``loss_fn`` or ``opt_class`` is not callable
+            (beartype refuses it first unless Python runs with ``-O``); ``dataset`` is
+            not a ``TensorDataset``; the inputs of ``dataset`` have fewer than 2
+            dimensions or are complex while the model's parameters are real;
+            ``dataset`` has fewer than 2 classes, or its labels are complex, not 1-D or
+            not whole numbers; if ``num_episodes`` is positive and ``way`` is not an
+            int between 2 and the number of classes, or ``episode_size`` is not an int
+            of at least ``way``; or if the ``calib_frac`` split leaves a class with
+            fewer than 2 calibration examples (with ``min_kde_samples`` None; otherwise
+            such a class shares the pooled KDE) or too few training examples (more than
+            ``support_size`` when ``num_episodes`` is positive, ``support_size``
+            otherwise); the model is then unchanged. An ``int`` ``calib_frac``, or an
+            ``int`` or bool ``calibration_lr``, raises it under ``python -O`` only.
+            Also, if the inputs of ``dataset`` are input the model cannot use in
+            another way (see ``Equine``), training made a parameter NaN or infinite,
+            a distance from an embedding to a prototype is NaN or infinite, a
+            calibration example's embedding or OOD distance holds a NaN or infinite
+            value, or a class's calibration examples all have the same OOD distance up
+            to rounding (see ``min_kde_samples``); the model is then untrained (see
+            Notes).
+            If ``dataset``'s inputs are float64 on MPS and the embedding model has
+            no parameters; the model is then unchanged.
+        beartype.roar.BeartypeCallHintParamViolation
+            If ``calib_frac`` or ``calibration_lr`` is not a float (an ``int``
+            included, and a bool ``calibration_lr``), or ``num_calibration_epochs``
+            is not an int, while contracts are on.
+
+        Notes
+        -----
+        If anything raises after the argument checks (an episode, the support
+        update, the outlier-score fit, the temperature calibration or the train
+        summary), ``KeyboardInterrupt`` included, the error propagates and the model
+        is untrained: it has no support and no outlier-score KDEs, and every module
+        is in eval mode. ``forward``, ``predict``, ``calibrate_temperature`` and
+        ``save`` then refuse it until ``update_support`` or a ``train_model`` call
+        returns. The weights keep the optimizer steps taken before the error.
         """
-        if support_size < 2:
+        if type(num_episodes) is not int:
+            raise ValueError(
+                "num_episodes must be an int (not a bool), 0 to fit only the support; "
+                f"got {type(num_episodes).__name__}."
+            )
+        if _positive_int(support_size, "support_size") < 2:
             raise ValueError(
                 f"support_size must be at least 2, got {support_size}: the support's "
                 "diagonal covariance needs 2 examples per class."
             )
+        _require_fraction(calib_frac, "calib_frac")
+        _require_calibration_settings(
+            num_calibration_epochs, calibration_lr, self.temperature.dtype
+        )
+        _require_instance(loss_fn, Callable, "loss_fn", _LOSS_EXAMPLE)
+        _require_instance(
+            opt_class,
+            Callable,
+            "opt_class",
+            "an optimizer class or factory, such as torch.optim.Adam",
+        )
+        if not isinstance(dataset, TensorDataset):
+            raise ValueError(
+                "dataset must be a TensorDataset(inputs, labels); got "
+                f"{type(dataset).__name__}."
+            )
         X, Y = dataset[:]
+        _require_rows(X, "dataset inputs")
+        _require_tensor(Y, "dataset labels", real=True)
         labels = torch.unique(Y).tolist()
         if len(labels) < 2:
             raise ValueError(
                 f"dataset must hold at least 2 classes, got {len(labels)}."
             )
+        _require_whole_number_labels(Y, labels, "dataset labels")
         if num_episodes > 0:
-            if not 2 <= way <= len(labels):
+            if type(way) is not int or not 2 <= way <= len(labels):
                 raise ValueError(
                     f"way must be between 2 and the number of classes ({len(labels)}) "
                     f"when num_episodes is positive, got {way}."
                 )
-            if episode_size < way:
+            if type(episode_size) is not int or episode_size < way:
                 raise ValueError(
                     f"episode_size must be at least way ({way}) when num_episodes "
                     f"is positive, got {episode_size}."
@@ -846,83 +1565,150 @@ class EquineProtonet(Equine):
         self.validate_feature_label_names(X.shape[-1], len(labels))
 
         train_x, calib_x, train_y, calib_y = stratified_train_test_split(
-            X, Y, test_size=calib_frac
+            X.detach(), Y, test_size=calib_frac
         )
         episode_queries = 1 if num_episodes > 0 else 0
         _require_examples_per_class(
             train_y, labels, "training", support_size + episode_queries
         )
-        _require_examples_per_class(calib_y, labels, "calibration", 2)
-
-        self.train()
-
-        if self.use_temperature:
-            # Rounded through the default dtype, then widened to the buffer's dtype.
-            self.temperature: torch.Tensor = torch.full(
-                (1,), self.init_temperature, device=self.temperature.device
-            ).to(self.temperature.dtype)
-
-        optimizer = opt_class(self.parameters())
+        if self.min_kde_samples is None:
+            _require_examples_per_class(calib_y, labels, "calibration", 2)
 
         # Episodes and the support are sampled from train_x/train_y on the
         # dataset's device and cross to self.device at the model boundary. The
         # model uses the calibration split on self.device; the caller's is returned.
-        model_calib_x = _input_to_model(calib_x, self.embedding_model, self.device)
+        model_calib_x = _input_to_model(
+            calib_x, self.embedding_model, self.device, "dataset"
+        )
         model_calib_y = calib_y.to(self.device)
 
-        for i in tqdm(range(num_episodes)):
-            optimizer.zero_grad()
+        try:
+            self.train()
 
-            support, episode_x, episode_y = generate_episode(
-                train_x, train_y, support_size, way, episode_size
+            if self.use_temperature:
+                # Rounded through the default dtype, then widened to the buffer's dtype.
+                self.temperature = torch.full(
+                    (1,), self.init_temperature, device=self.temperature.device
+                ).to(self.temperature.dtype)
+
+            optimizer = opt_class(self.parameters())
+
+            sampler = _EpisodeSampler(train_x, train_y)
+            for _ in tqdm(range(num_episodes)):
+                optimizer.zero_grad()
+
+                support, episode_x, episode_y = sampler.sample(
+                    support_size, way, episode_size
+                )
+                # Episodes read only the prototypes and the covariance; the
+                # global moments are computed by the full-support update below.
+                self.model.update_support(
+                    support, _global_moments=False, _name="dataset"
+                )
+
+                try:
+                    _, dists = self.model(episode_x, _name="dataset")
+                except (ValueError, torch.linalg.LinAlgError):  # type: ignore
+                    # A non-finite parameter raises ValueError here, naming it.
+                    _require_finite_parameters(self, "EquineProtonet.train_model")
+                    raise
+                loss_value = loss_fn(
+                    torch.neg(dists).to(self.device), episode_y.to(self.device)
+                )
+                loss_value.backward()
+                optimizer.step()
+            _require_finite_parameters(self, "EquineProtonet.train_model")
+
+            self.eval()
+            full_support = generate_support(
+                train_x,
+                train_y,
+                support_size,
+                selected_labels=labels,
             )
-            # Episodes read only the prototypes and the covariance; the
-            # global moments are computed by the full-support update below.
-            self.model.update_support(support, _global_moments=False)
 
-            _, dists = self.model(episode_x)
-            loss_value = loss_fn(
-                torch.neg(dists).to(self.device), episode_y.to(self.device)
+            # Embedded without autograd: the result carries no graph.
+            with torch.no_grad():
+                self.model.update_support(
+                    full_support, _name="dataset"
+                )  # update support with final selected examples
+
+            # The OOD-calibration pass records no autograd graph.
+            with torch.no_grad():
+                pred_probs, dists, X_embed = self.model._forward_with_embeddings(
+                    model_calib_x, "dataset"
+                )
+                ood_dists, magnitudes = self._ood_dist_and_magnitude(
+                    X_embed, pred_probs, dists
+                )
+                self._fit_outlier_scores(ood_dists, model_calib_y, magnitudes)
+
+            if self.use_temperature:
+                self.calibrate_temperature(
+                    model_calib_x, model_calib_y, num_calibration_epochs, calibration_lr
+                )
+
+            date_trained = datetime.now().strftime("%m/%d/%Y, %H:%M:%S")
+            self.train_summary: dict[str, Any] = generate_train_summary(
+                self, train_y, date_trained
             )
-            loss_value.backward()
-            optimizer.step()
+            return_dict: dict[str, Any] = dict()
+            return_dict["train_summary"] = self.train_summary
+            return_dict["calib_x"] = calib_x
+            return_dict["calib_y"] = calib_y
+            return return_dict
+        except BaseException:
+            self.eval()
+            self.model.support = OrderedDict()
+            self.model.support_embeddings = OrderedDict()
+            fitted = ("prototypes", "covariance", "global_mean", "global_covariance")
+            for name in fitted:
+                self.model.__dict__.pop(name, None)
+            self.outlier_score_kde, self._outlier_grids = OrderedDict(), {}
+            raise
 
-        self.eval()
-        full_support = generate_support(
-            train_x,
-            train_y,
-            support_size,
-            selected_labels=torch.unique(train_y).tolist(),
-        )
+    def _fit_settings(self) -> dict[str, tuple[Any, Any]]:
+        """
+        Each setting the covariances and outlier-score KDEs depend on, by name, as its
+        value and the part of it the fit uses: ``relative_mahal``, ``ood_distance``
+        with it, ``use_temperature`` when it scales the ``"rmd_sqrt"`` statistic, and
+        the ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` and (unless
+        ``pred_cov_type`` is UNIT) ``cov_reg_type`` of the model's ``Protonet``.
+        """
+        model, mahal = self.model, self.relative_mahal
+        unit = model.pred_cov_type == CovType.UNIT
+        sqrt = self.ood_distance == "rmd_sqrt"
+        return {
+            "relative_mahal": (mahal, mahal),
+            "ood_distance": (self.ood_distance, mahal and self.ood_distance),
+            "use_temperature": (self.use_temperature, self.use_temperature and sqrt),
+            "model.model.pred_cov_type": (model.pred_cov_type, model.pred_cov_type),
+            "model.model.ood_cov_type": (model.ood_cov_type, model.ood_cov_type),
+            "model.model.cov_reg_type": (
+                model.cov_reg_type,
+                "epsilon" if unit else model.cov_reg_type,
+            ),
+            "model.model.epsilon": (model.epsilon, model.epsilon),
+        }
 
-        # Embedded without autograd: the result carries no graph.
-        with torch.no_grad():
-            self.model.update_support(
-                full_support
-            )  # update support with final selected examples
-
-        # The OOD-calibration pass records no autograd graph.
-        with torch.no_grad():
-            pred_probs, dists, X_embed = self.model._forward_with_embeddings(
-                model_calib_x
+    def _require_fitted_settings(self, method: str) -> None:
+        """
+        Raise ``ValueError`` when the part the fit uses of a setting of
+        ``_fit_settings()`` differs from that part when the outlier-score KDEs were
+        last fitted, naming each setting whose value differs; a model whose KDEs were
+        never fitted passes.
+        """
+        now = self._fit_settings()
+        fitted = vars(self).get("_fitted_settings", now)
+        if any(fitted[name][1] != used for name, (_, used) in now.items()):
+            changed = [
+                name for name, (value, _) in now.items() if fitted[name][0] != value
+            ]
+            raise ValueError(
+                f"EquineProtonet.{method}: {', '.join(changed)} changed after the "
+                "covariances and outlier scores were fitted; refit them with "
+                "update_support or train_model, or assign the value each had then."
             )
-            ood_dists = self._compute_ood_dist(X_embed, pred_probs, dists)
-            self._fit_outlier_scores(ood_dists, model_calib_y)
-
-        if self.use_temperature:
-            self.calibrate_temperature(
-                model_calib_x, model_calib_y, num_calibration_epochs, calibration_lr
-            )
-
-        date_trained = datetime.now().strftime("%m/%d/%Y, %H:%M:%S")
-        self.train_summary: dict[str, Any] = generate_train_summary(
-            self, train_y, date_trained
-        )
-        return_dict: dict[str, Any] = dict()
-        return_dict["train_summary"] = self.train_summary
-        return_dict["calib_x"] = calib_x
-        return_dict["calib_y"] = calib_y
-        return return_dict
 
     def calibrate_temperature(
         self,
@@ -932,11 +1718,12 @@ class EquineProtonet(Equine):
         calibration_lr: float = 0.01,
     ) -> None:
         """
-        Fine-tune the temperature on the given examples. ``train_model`` calls this
-        method when ``use_temperature`` is True.
+        Fine-tune the temperature on the given examples. After each optimizer step
+        the temperature is clamped to at least ``MIN_TEMPERATURE`` (1e-3). A call
+        that raises, ``KeyboardInterrupt`` included, leaves the temperature as it
+        was. ``train_model`` calls this method when ``use_temperature`` is True.
 
-        Computes in eval mode and leaves the model in the mode the caller had it in
-        (via ``train()``/``eval()``).
+        Calibration uses evaluation mode and restores the previous training modes.
 
         Parameters
         ----------
@@ -946,9 +1733,11 @@ class EquineProtonet(Equine):
             Class labels corresponding to `calib_x`, each one of the support's
             labels.
         num_calibration_epochs : int, optional
-            Number of epochs to tune temperature, by default 1.
+            Number of epochs to tune temperature, at least 0 (0 leaves the
+            temperature unchanged), by default 1.
         calibration_lr : float, optional
-            Learning rate for temperature optimization, by default 0.01.
+            Learning rate for temperature optimization, a finite float above 0,
+            by default 0.01.
 
         Returns
         -------
@@ -957,42 +1746,73 @@ class EquineProtonet(Equine):
         Raises
         ------
         ValueError
-            If the model has no support, `calib_y` holds a label that is not in
-            the support, or the embeddings of ``calib_x`` hold a NaN or infinite
-            value.
+            If ``num_calibration_epochs`` is not an int of at least 0 (a bool is
+            refused) or ``calibration_lr`` is not a finite float above 0 (an
+            ``int`` or bool ``calibration_lr`` raises it under ``python -O``
+            only) or is too large for the temperature's dtype (see
+            ``utils._require_calibration_settings``), ``calib_x`` is not a tensor,
+            ``calib_y`` is not a real-valued one, they hold different numbers of
+            rows, the model has no support, or a setting was assigned after the fit
+            (see ``__init__``), before anything changes; or if ``calib_x`` is
+            otherwise input the model cannot use (see ``Equine``),
+            `calib_y` holds a label that is not in the support, or the embeddings
+            of ``calib_x`` or their distances to the prototypes hold a NaN or
+            infinite value.
+            If ``calib_x`` is float64 on MPS and the embedding model has no
+            parameters.
+        beartype.roar.BeartypeCallHintParamViolation
+            If ``num_calibration_epochs`` is not an int, or ``calibration_lr`` is
+            not a float (an ``int`` or bool included), while contracts are on.
         """
+        _require_calibration_settings(
+            num_calibration_epochs, calibration_lr, self.temperature.dtype
+        )
+        _require_same_length(calib_x, calib_y, "calib_x", "calib_y")
         if len(self.model.support) == 0:
             raise ValueError(
                 "No support examples found; call train_model or update_support "
                 "before calibrate_temperature."
             )
+        self._require_fitted_settings("calibrate_temperature")
+        calib_x = _input_to_model(calib_x, self.embedding_model, self.device, "calib_x")
         targets = _labels_to_columns(calib_y, self._label_order()).to(self.device)
+        # Restored if calibration raises.
+        initial_temperature = self.temperature.detach().clone()
         with _eval_mode(self):
             self.temperature.requires_grad = True
             try:
                 optimizer = torch.optim.Adam([self.temperature], lr=calibration_lr)
-                for t in range(num_calibration_epochs):
+                for _ in range(num_calibration_epochs):
                     optimizer.zero_grad()
                     with torch.no_grad():
-                        pred_probs, dists = self.model(calib_x)
+                        _, dists = self.model(calib_x, _name="calib_x")
                     dists = dists.to(self.device) / self.temperature.to(self.device)
                     loss = torch.nn.functional.cross_entropy(
                         torch.neg(dists).to(self.device), targets
                     )
                     loss.backward()
                     optimizer.step()
+                    with torch.no_grad():
+                        self.temperature.clamp_(min=MIN_TEMPERATURE)
+            except BaseException:
+                with torch.no_grad():
+                    self.temperature.copy_(initial_temperature)
+                raise
             finally:
                 self.temperature.requires_grad = False
 
-    @icontract.ensure(lambda self: len(self.model.support_embeddings) > 0)
     def _fit_outlier_scores(
-        self, ood_dists: torch.Tensor, calib_y: torch.Tensor
+        self,
+        ood_dists: torch.Tensor,
+        calib_y: torch.Tensor,
+        ood_magnitudes: torch.Tensor,
     ) -> None:
         """
         Private function to fit outlier scores with a kernel density estimate (KDE).
 
         Replaces ``outlier_score_kde`` with one KDE per support label, keyed
-        by label, in support order.
+        by label, in support order. With ``min_kde_samples`` None it also drops
+        the tabulated outlier scores.
 
         Parameters
         ----------
@@ -1000,7 +1820,10 @@ class EquineProtonet(Equine):
             Tensor of computed OOD distances.
         calib_y : torch.Tensor
             Tensor of class labels for `ood_dists` examples. Every class needs
-            at least 2 examples.
+            at least 2 examples when ``min_kde_samples`` is None.
+        ood_magnitudes : torch.Tensor
+            Per example of `ood_dists`, the largest magnitude among the distances
+            its OOD distance is computed from (``_ood_dist_and_magnitude``).
 
         Returns
         -------
@@ -1009,9 +1832,14 @@ class EquineProtonet(Equine):
         Raises
         ------
         ValueError
-            If a class's OOD distances include a NaN or infinite value or are all
-            equal, or fitting a KDE fails; no KDE is changed then.
+            If a class's OOD distances include a NaN or infinite value or are equal
+            up to rounding (``_equal_up_to_rounding`` with the class's
+            ``ood_magnitudes``; with ``min_kde_samples`` None), or fitting a KDE
+            fails; no KDE is changed then.
         """
+        if self.min_kde_samples is not None:
+            self._fit_pooled_outlier_scores(ood_dists, calib_y, ood_magnitudes)
+            return
         class_ood_dists = OrderedDict(
             (label, ood_dists[calib_y == int(label)])
             for label in self.model.support_embeddings.keys()
@@ -1022,25 +1850,84 @@ class EquineProtonet(Equine):
                     f"A calibration example of class {label} has a NaN or infinite "
                     "OOD distance; fitting its outlier score needs finite values."
                 )
-            if bool((dists == dists[0]).all()):
+            if _equal_up_to_rounding(dists, ood_magnitudes[calib_y == int(label)]):
                 raise ValueError(
                     f"Every calibration example of class {label} has the same OOD "
-                    f"distance ({dists[0].item()}); fitting its outlier score needs "
-                    "at least 2 distinct values."
+                    f"distance up to rounding ({float(dists.min())} to "
+                    f"{float(dists.max())}); fitting its outlier score needs "
+                    f"distances that differ by more. Give class {label} calibration "
+                    "examples with different OOD distances (calib_x and calib_y, or a "
+                    "larger calib_frac), or build the model with min_kde_samples to "
+                    "share the pooled KDE."
                 )
-        # TODO convert to torch func
         fitted = OrderedDict(
             (label, gaussian_kde(dists.cpu().detach().numpy()))
             for label, dists in class_ood_dists.items()
         )
         self.outlier_score_kde = fitted
+        self._fitted_settings = self._fit_settings()
+        self._outlier_grids = {}
+
+    def _fit_pooled_outlier_scores(
+        self,
+        ood_dists: torch.Tensor,
+        calib_y: torch.Tensor,
+        ood_magnitudes: torch.Tensor,
+    ) -> None:
+        """
+        Fit one KDE per class with at least ``min_kde_samples`` calibration
+        examples whose OOD distances are not equal up to rounding
+        (``_equal_up_to_rounding`` with the class's ``ood_magnitudes``), and share
+        one KDE fitted on every calibration example among the rest.
+
+        Raises
+        ------
+        ValueError
+            If an OOD distance is NaN or infinite, or there are fewer than 2
+            calibration examples or all their OOD distances are equal up to
+            rounding (with all of ``ood_magnitudes``); no KDE is changed then.
+        """
+        if not bool(torch.isfinite(ood_dists).all()):
+            raise ValueError(
+                "A calibration example has a NaN or infinite OOD distance; fitting "
+                "the outlier scores needs finite values. Check the embedding model's "
+                "output for the calibration examples."
+            )
+        if len(ood_dists) < 2 or _equal_up_to_rounding(ood_dists, ood_magnitudes):
+            raise ValueError(
+                "The pooled outlier-score KDE needs at least 2 calibration OOD "
+                "distances that differ by more than rounding; give more calibration "
+                "examples with different OOD distances (calib_x and calib_y, or a "
+                "larger calib_frac)."
+            )
+        assert self.min_kde_samples is not None
+        pooled = gaussian_kde(ood_dists.cpu().detach().numpy())
+        fitted: OrderedDict[int, gaussian_kde] = OrderedDict()
+        for label in self.model.support_embeddings.keys():
+            rows = calib_y == int(label)
+            dists = ood_dists[rows]
+            if len(dists) >= self.min_kde_samples and not _equal_up_to_rounding(
+                dists, ood_magnitudes[rows]
+            ):
+                fitted[label] = gaussian_kde(dists.cpu().detach().numpy())
+            else:
+                fitted[label] = pooled
+        self.outlier_score_kde = fitted
+        self._fitted_settings = self._fit_settings()
 
     def _compute_outlier_scores(self, ood_dists, predictions) -> torch.Tensor:
         """
         Private function to compute OOD scores using the calculated kernel density estimate (KDE).
 
         Each example is scored with the KDE of its predicted label: column
-        ``j`` of ``predictions`` is the ``j``-th support label.
+        ``j`` of ``predictions`` is the ``j``-th support label. The score is the
+        KDE's CDF at the example's distance, computed in float64 on the CPU and
+        cast to the dtype and device of ``ood_dists``. A label's KDE is read
+        from the grid kept for the label when that grid was built from the KDE's
+        current points, weights and bandwidth. Otherwise ``_OutlierGrid.build``
+        is given the number of examples predicted as the label: the grid it
+        returns is kept and read, and when it returns None the KDE is summed
+        directly.
 
         Parameters
         ----------
@@ -1069,7 +1956,7 @@ class EquineProtonet(Equine):
                 f"No outlier-score KDE for support labels {missing}; refit the "
                 "outlier scores with EquineProtonet.update_support."
             )
-        dists = ood_dists.detach().cpu()
+        dists = ood_dists.detach().cpu().double()
         columns = torch.argmax(predictions, dim=1).cpu()
         ood_scores = torch.zeros(len(dists), dtype=torch.float64)
         for column, label in enumerate(label_order):
@@ -1082,51 +1969,65 @@ class EquineProtonet(Equine):
                     f"The outlier-score KDE of support label {label} has {kde.d} "
                     "dimensions; it must have one."
                 )
-            data = torch.from_numpy(kde.dataset[0])
-            weights = torch.from_numpy(kde.weights)
-            uniform = bool((weights == weights[0]).all())
+            data = torch.from_numpy(kde.dataset[0]).double()
+            weights = torch.from_numpy(kde.weights).double()
             bandwidth = float(np.sqrt(kde.covariance[0, 0]))
+            grid = self._outlier_grid(label, data, weights, bandwidth, len(rows))
+            if grid is not None:
+                ood_scores[rows] = grid(dists[rows])
+                continue
+            uniform = bool((weights == weights[0]).all())
             # 1 minus the KDE's mass above each distance, for at most 2**22
             # (distance, KDE point) pairs at a time
             for chunk in rows.split(max(1, 2**22 // len(data))):
-                z = (dists[chunk, None] - data).double() / bandwidth
-                upper = 1.0 - torch.special.ndtr(z)
-                if uniform:
-                    tail = upper.mean(dim=1)
-                else:
-                    tail = (upper @ weights).clamp(0.0, 1.0)
-                ood_scores[chunk] = 1.0 - tail
+                z = (dists[chunk, None] - data) / bandwidth
+                ood_scores[chunk] = 1.0 - _upper_tail(z, weights, uniform)
 
         return ood_scores.to(dtype=ood_dists.dtype, device=ood_dists.device)
 
-    @icontract.ensure(lambda result: len(result) > 0)
-    def _compute_ood_dist(
+    def _outlier_grid(
+        self,
+        label: int,
+        points: torch.Tensor,
+        weights: torch.Tensor,
+        bandwidth: float,
+        rows: int,
+    ) -> _OutlierGrid | None:
+        """
+        The tabulated CDF of the outlier-score KDE of ``label``, which has these
+        float64 ``points`` and ``weights`` and this ``bandwidth``.
+
+        Returns the grid kept for ``label`` when it was built from the same
+        values; otherwise builds one with ``_OutlierGrid.build`` for ``rows``
+        distances and keeps it.
+        Returns None, and keeps nothing for ``label``, when ``build`` returns
+        None.
+        """
+        grids = self._outlier_grids
+        key = (points.numpy().tobytes(), weights.numpy().tobytes(), bandwidth)
+        kept = grids.get(label)
+        if kept is not None and kept[0] == key:
+            return kept[1]
+        grid = _OutlierGrid.build(points, weights, bandwidth, rows)
+        if grid is None:
+            grids.pop(label, None)
+        else:
+            grids[label] = (key, grid)
+        return grid
+
+    def _ood_dist_and_magnitude(
         self,
         X_embeddings: torch.Tensor,
         predictions: torch.Tensor,
         distances: torch.Tensor,
-    ) -> torch.Tensor:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """
-        Private function to compute OOD distances using a distance function.
-
-        With ``relative_mahal``, the distance to the predicted class minus the
-        distance to the global mean (``ood_distance="rmd_sqrt"``) or the
-        difference of their squares (``"rmd_sq"``); otherwise the distance to
-        the predicted class.
-
-        Parameters
-        ----------
-        X_embeddings : torch.Tensor
-            Tensor of example embeddings.
-        predictions : torch.Tensor
-            Tensor of model protonet predictions for the given embeddings.
-        distances : torch.Tensor
-            Tensor of calculated protonet distances for the given embeddings.
-
-        Returns
-        -------
-        torch.Tensor
-            Tensor of OOD distances for the given embeddings.
+        Per example, the OOD distance and the largest magnitude among the distances
+        it is computed from. With ``relative_mahal``, the OOD distance is the
+        distance to the predicted class minus the distance to the global mean
+        (``ood_distance="rmd_sqrt"``), or the difference of their squares
+        (``"rmd_sq"``, whose magnitudes are those of the squares); otherwise it is
+        the distance to the predicted class.
         """
         preds = torch.argmax(predictions, dim=1)
         preds = preds.unsqueeze(dim=-1)
@@ -1138,14 +2039,14 @@ class EquineProtonet(Equine):
             null_distance = null_distance.unsqueeze(dim=-1)
             class_distance = distances.gather(1, preds)
             if self.ood_distance == "rmd_sq":
-                ood_dist = class_distance**2 - null_distance**2
-            else:
-                ood_dist = class_distance - null_distance
+                class_distance, null_distance = class_distance**2, null_distance**2
+            ood_dist = class_distance - null_distance
+            magnitude = torch.maximum(class_distance.abs(), null_distance.abs())
         else:
             ood_dist = distances.gather(1, preds)
+            magnitude = ood_dist.abs()
 
-        ood_dist = torch.reshape(ood_dist, (-1,))
-        return ood_dist
+        return torch.reshape(ood_dist, (-1,)), torch.reshape(magnitude, (-1,))
 
     def predict(self, X: torch.Tensor) -> EquineOutput:
         """Predict function for EquineProtonet, inherited and implemented from Equine.
@@ -1154,6 +2055,23 @@ class EquineProtonet(Equine):
         ``train()``/``eval()``); a prediction is the same whatever mode the caller left
         the model in. Every submodule's mode is restored; an embedding frozen with
         ``model.embedding_model.eval()`` during fine-tuning stays frozen.
+
+        The OOD scores are read from a table of the CDF of each predicted class's
+        outlier-score KDE. Every call reads a class's table while the class's KDE
+        keeps the points, weights and bandwidth the table was built from; a table
+        is not read after the class's KDE in ``outlier_score_kde`` changes. A
+        call that predicts a class with no table for those values builds one when
+        it predicts the class for at least one eighth as many examples as the
+        table has nodes (1,024 examples always suffice), and that call takes
+        longer than later calls; a call with fewer examples of the class sums its
+        KDE over its points. An example's score can differ by up to 1e-13
+        depending on whether an earlier call built its class's table. A KDE is
+        summed over its points on every call instead when its table would need
+        more than 8,192 nodes or more than 2**27 (node, point) pairs (more than
+        16,384 points at 8,192 nodes), when it has a NaN or infinite point or
+        weight, a negative weight, unequal weights that do not sum to 1, or a
+        bandwidth that is not a positive finite number, or when its points are
+        all equal and its bandwidth is too small to separate two nodes.
 
         Parameters
         ----------
@@ -1174,32 +2092,32 @@ class EquineProtonet(Equine):
         Raises
         ------
         ValueError
-            If ``X`` is empty, its embeddings hold a NaN or infinite value, or a
+            If ``X`` is empty, the model's support holds fewer than 2 classes, a
+            setting was assigned after the fit (see ``__init__``), its embeddings or
+            their distances to the prototypes hold a NaN or infinite value, or a
             support label has no outlier-score KDE.
+            If ``X`` is float64 on MPS and the embedding model has no parameters,
+            or is input the model cannot use (see ``Equine``).
         """
-        _require_examples(X)
+        _require_examples(X, "predict")
+        self._require_fitted_settings("predict")
         # One embedding pass, under no_grad.
         with _eval_mode(self), torch.no_grad():
             preds, dists, X_embed = self.model._forward_with_embeddings(X)
             if self.use_temperature:
                 scaled = dists / self.temperature
                 preds = torch.softmax(torch.negative(scaled), dim=1)
-                # The relative "rmd_sq" statistic reads the unscaled distances;
-                # the other statistics read the scaled ones.
-                if not (self.relative_mahal and self.ood_distance == "rmd_sq"):
+                # "rmd_sq" reads the unscaled distances; "rmd_sqrt" reads the
+                # scaled ones.
+                if self.ood_distance == "rmd_sqrt":
                     dists = scaled
-            ood_dist = self._compute_ood_dist(X_embed, preds, dists)
+            ood_dist = self._ood_dist_and_magnitude(X_embed, preds, dists)[0]
             ood_scores = self._compute_outlier_scores(ood_dist, preds)
 
         self.validate_feature_label_names(X.shape[-1], preds.shape[-1])
 
         return EquineOutput(classes=preds, ood_scores=ood_scores, embeddings=X_embed)
 
-    @icontract.require(
-        lambda calib_frac: (
-            not isinstance(calib_frac, (int, float)) or 0 < calib_frac < 1
-        )
-    )
     def update_support(
         self,
         support_x: torch.Tensor,
@@ -1207,6 +2125,8 @@ class EquineProtonet(Equine):
         *args: Any,
         calib_frac: float | None = None,
         label_names: list[str] | None = None,
+        calib_x: torch.Tensor | None = None,
+        calib_y: torch.Tensor | None = None,
     ) -> None:
         """Function to update protonet support examples with given examples.
 
@@ -1223,107 +2143,126 @@ class EquineProtonet(Equine):
             Tensor containing labels for given support examples, of at least 2
             classes.
         *args : Any
-            Deprecated: ``calib_frac`` and ``label_names`` passed by position, in
-            that order. Emits a ``DeprecationWarning`` and is then handled as the
-            keywords.
+            Options passed by position are refused with a ``TypeError``; pass them
+            by keyword.
         calib_frac : float
-            Fraction of given support data to use for OOD calibration. Required,
-            keyword-only.
+            Fraction of given support data to use for OOD calibration, strictly
+            between 0 and 1. Required, keyword-only, unless ``calib_x`` is given.
         label_names : list[str], optional
             List of strings of the names of the labels (ex ["streaming", "voip", ...]).
             Keyword-only.
+        calib_x : torch.Tensor, optional
+            An explicit calibration set for the OOD densities, keyword-only. When
+            given, all of ``support_x`` is the support and no ``calib_frac`` split is
+            made.
+        calib_y : torch.Tensor, optional
+            Labels of ``calib_x``; given exactly when ``calib_x`` is.
 
         Raises
         ------
         TypeError
-            If ``calib_frac`` is missing, an option is passed both by position and
-            by keyword, or more than two options are passed by position.
+            If ``calib_frac`` is missing (and no ``calib_x`` is given), or an option
+            is passed by position.
         ValueError
-            If ``support_y`` has fewer than 2 classes, the ``calib_frac`` split
-            leaves a class with fewer than 2 support or 2 calibration examples, a
-            calibration example's embedding or OOD distance holds a NaN or
-            infinite value, or a class's calibration examples all have the same
-            OOD distance. A failed update leaves the model as it was.
+            If ``calib_frac`` is given and not strictly between 0 and 1 (an
+            ``int`` ``calib_frac`` raises it under ``python -O`` only); if
+            ``label_names`` is not None or a list of strings; if ``support_x`` is
+            not a tensor or ``support_y`` not a real-valued one, either has no row
+            dimension, or ``support_y`` does not hold one label per row of
+            ``support_x``; if ``support_y`` has
+            fewer than 2 classes, is not 1-D or holds a label that is not a whole
+            number; if only one of ``calib_x`` and ``calib_y`` is given; if
+            ``calib_y`` is not 1-D, not whole numbers, not
+            one label per ``calib_x`` row or holds a label ``support_y`` does not,
+            or ``calib_x``'s rows are shaped unlike ``support_x``'s; if a class has
+            fewer than 2 support examples (1 with a UNIT ``pred_cov_type``) or, with
+            ``min_kde_samples`` None, fewer than 2 calibration examples; or if
+            ``support_x`` or ``calib_x`` is input the model cannot use (see
+            ``Equine``), a calibration example's embedding, distance to a prototype or
+            OOD distance holds a NaN or infinite value, or a class's calibration
+            examples all have the same OOD distance up to rounding (see
+            ``min_kde_samples``). A failed update leaves the model as it was.
+            If ``support_x`` or ``calib_x`` is float64 on MPS and the embedding
+            model has no parameters.
+        beartype.roar.BeartypeCallHintParamViolation
+            If ``calib_frac`` is not a float or None (an ``int`` included), while
+            contracts are on.
         """
-        if len(args) > 2:
-            raise TypeError(
-                "EquineProtonet.update_support() takes at most 2 options by "
-                f"position (calib_frac, label_names) but {len(args)} were given"
-            )
         if args:
-            if calib_frac is not None or (len(args) == 2 and label_names is not None):
-                name = "calib_frac" if calib_frac is not None else "label_names"
-                raise TypeError(
-                    "EquineProtonet.update_support() got multiple values for "
-                    f"argument '{name}'"
-                )
-            warnings.warn(
-                "Passing calib_frac or label_names to EquineProtonet.update_support "
-                "by position is deprecated and will stop working in the next "
-                "release: pass calib_frac=... and label_names=... by keyword.",
-                DeprecationWarning,
-                # Past the icontract and beartype wrappers (none under -O), to the
-                # caller's line.
-                stacklevel=2 + (0 if sys.flags.optimize else 2),
+            raise TypeError(
+                "EquineProtonet.update_support() takes calib_frac and label_names by "
+                f"keyword only, but {len(args)} option(s) were given by position: "
+                "call update_support(support_x, support_y, calib_frac=...), adding "
+                "label_names=... by keyword."
             )
-            EquineProtonet.update_support(
-                self,
-                support_x,
-                support_y,
-                calib_frac=args[0],
-                label_names=args[1] if len(args) == 2 else label_names,
-            )
-            return
-        if calib_frac is None:
+        if (calib_x is None) != (calib_y is None):
+            raise ValueError("Give both calib_x and calib_y, or neither.")
+        if calib_frac is None and calib_x is None:
             raise TypeError(
                 "EquineProtonet.update_support() missing required keyword argument: "
                 "'calib_frac'"
             )
+        if calib_frac is not None:
+            _require_fraction(calib_frac, "calib_frac")
+        _require_names(label_names, "label_names")
+        _require_same_length(support_x, support_y, "support_x", "support_y")
         with _eval_mode(self):
             all_labels = torch.unique(support_y).tolist()
             if len(all_labels) < 2:
                 raise ValueError(
                     f"support_y must hold at least 2 classes, got {len(all_labels)}."
                 )
-            support_x, calib_x, support_y, calib_y = stratified_train_test_split(
-                support_x, support_y, test_size=calib_frac
+            _require_whole_number_labels(support_y, all_labels, "support_y")
+            if calib_x is None or calib_y is None:
+                assert calib_frac is not None
+                support_x, calib_x, support_y, calib_y = stratified_train_test_split(
+                    support_x, support_y, test_size=calib_frac
+                )
+                where, name = ("after the calib_frac split",) * 2, "support_x"
+            else:
+                _require_calibration_set(support_x, all_labels, calib_x, calib_y)
+                where, name = ("in support_y", "in calib_y"), "calib_x"
+            min_support = 1 if self.model.pred_cov_type == CovType.UNIT else 2
+            _require_examples_per_class(
+                support_y, all_labels, "support", min_support, where[0]
             )
-            _require_examples_per_class(support_y, all_labels, "support", 2)
-            _require_examples_per_class(calib_y, all_labels, "calibration", 2)
+            if self.min_kde_samples is None:
+                _require_examples_per_class(
+                    calib_y, all_labels, "calibration", 2, where[1]
+                )
             # Restored if a later step raises.
             state, model_state = dict(vars(self)), dict(vars(self.model))
             try:
-                labels, counts = torch.unique(support_y, return_counts=True)
                 if label_names is not None:
                     self.label_names = label_names
-                self.validate_feature_label_names(support_x.shape[-1], labels.shape[0])
+                self.validate_feature_label_names(support_x.shape[-1], len(all_labels))
 
-                shuffled_idxs = _get_shuffle_idxs_by_class(support_y, labels.tolist())
-                support = OrderedDict()
-                for label, count in list(zip(labels.tolist(), counts.tolist())):
-                    class_support = generate_support(
-                        support_x,
-                        support_y,
-                        support_size=count,
-                        selected_labels=[label],
-                        shuffled_indexes={label: shuffled_idxs[label]},
-                    )
-                    support.update(class_support)
+                shuffled_idxs = _get_shuffle_idxs_by_class(support_y, all_labels)
+                support = OrderedDict(
+                    (int(label), support_x[idxs])
+                    for label, idxs in shuffled_idxs.items()
+                )
 
                 # The support and the calibration pass record no autograd graph.
                 with torch.no_grad():
                     self.model.update_support(support)
-                    preds, dists, X_embed = self.model._forward_with_embeddings(calib_x)
-                    ood_dists = self._compute_ood_dist(X_embed, preds, dists)
-                    self._fit_outlier_scores(ood_dists, calib_y)
-            except Exception:
+                    calib_x = _input_to_model(
+                        calib_x, self.embedding_model, self.device, name
+                    )
+                    preds, dists, X_embed = self.model._forward_with_embeddings(
+                        calib_x, name
+                    )
+                    ood_dists, magnitudes = self._ood_dist_and_magnitude(
+                        X_embed, preds, dists
+                    )
+                    self._fit_outlier_scores(ood_dists, calib_y, magnitudes)
+            except BaseException:
                 vars(self).clear()
                 vars(self).update(state)
                 vars(self.model).clear()
                 vars(self.model).update(model_state)
                 raise
 
-    @icontract.require(lambda self: len(self.model.support) > 0)
     def get_support(self) -> OrderedDict[int, torch.Tensor]:
         """
         Get the support examples for the model.
@@ -1332,7 +2271,15 @@ class EquineProtonet(Equine):
         -------
         OrderedDict[int, torch.Tensor]
             The support examples for the model.
+
+        Raises
+        ------
+        ValueError
+            If the model has no support.
         """
+        _require_support(
+            self.model.support, "EquineProtonet.get_support", "train_model"
+        )
         return self.model.support
 
     def _label_order(self) -> list[int]:
@@ -1347,7 +2294,6 @@ class EquineProtonet(Equine):
         """
         return list(self.model.support_embeddings)
 
-    @icontract.require(lambda self: len(self.model.prototypes) > 0)
     def get_prototypes(self) -> torch.Tensor:
         """
         Get the prototypes for the model (the class means of the support embeddings).
@@ -1356,10 +2302,18 @@ class EquineProtonet(Equine):
         -------
         torch.Tensor
             The prototpes for the model.
+
+        Raises
+        ------
+        ValueError
+            If the model has no support.
         """
+        _require_support(
+            self.model.support, "EquineProtonet.get_prototypes", "train_model"
+        )
         return self.model.prototypes
 
-    def save(self, path: str) -> None:
+    def save(self, path: str | os.PathLike[str]) -> None:
         """
         Save all model parameters to a file.
 
@@ -1369,23 +2323,85 @@ class EquineProtonet(Equine):
 
         Parameters
         ----------
-        path : str
+        path : str | os.PathLike[str]
             Filename to write the model.
 
         Raises
         ------
         ValueError
-            If the embedding model is not a registered architecture.
+            If the support holds one class; ``model.model.cov_reg_type``, set after
+            construction, is not ``"epsilon"`` or ``"shared"``, or is ``"shared"``
+            while ``cov_type`` and ``pred_cov_type`` are both UNIT;
+            ``relative_mahal`` or ``use_temperature`` is not True or False; a setting
+            was assigned after the fit (see ``__init__``); the support holds a class
+            with fewer examples than ``pred_cov_type`` needs (2, or 1 when it is
+            UNIT); the embedding model raises on the first example of the support;
+            the outlier-score KDEs and the support hold different labels; the
+            embedding model is not a registered architecture; an outlier-score KDE
+            has unequal weights; its ``train_summary`` is not a dictionary with a
+            string ``modelType``; its temperature is not a finite value above 0; a
+            tensor of the model head holds a NaN or infinite value; or the model
+            holds a value a model file does not store (see ``equine._model_file``).
+            Nothing is written.
         RuntimeError
             If the model has no support examples (neither ``train_model`` nor
             ``update_support`` has run).
         """
+        _require_path(path, "path")
         if len(self.model.support) == 0:
             raise RuntimeError(
                 "The model has no support examples to save; call train_model or "
                 "update_support first."
             )
-        torch.save(self._to_checkpoint(), path)
+        if len(self.model.support) == 1:
+            raise ValueError(_ONE_CLASS)
+        _require_cov_reg_type(
+            self.model.cov_reg_type,
+            self.cov_type,
+            self.model.pred_cov_type,
+            name="model.model.cov_reg_type",
+            unknown_repair="set it to 'epsilon' or 'shared', then save.",
+            unknown_unit_repair="set model.model.cov_reg_type to 'epsilon', then save.",
+            unit_repair="set model.model.cov_reg_type to 'epsilon', then save.",
+        )
+        for flag in ("relative_mahal", "use_temperature"):
+            if not isinstance(getattr(self, flag), bool):
+                raise _model_file._cannot_save(
+                    f"model.{flag}",
+                    f"is not True or False; set model.{flag} to True or False, then "
+                    "save",
+                )
+        self._require_fitted_settings("save")
+        need = 1 if self.model.pred_cov_type == CovType.UNIT else 2
+        for label, rows in self.model.support.items():
+            if len(rows) < need:
+                raise _model_file._cannot_save(
+                    "the support",
+                    f"holds {len(rows)} example(s) of class {label}; pred_cov_type "
+                    f"needs at least {need} per "
+                    "class; refit it with EquineProtonet.update_support",
+                )
+        try:
+            _embed_first_example(self.embedding_model, self.model.support, self.device)
+        except Exception as err:
+            raise _model_file._cannot_save(
+                "the embedding model",
+                "raised on the first example of the support "
+                f"({_truncate(_describe_error(err), 200)}); save once it embeds the "
+                "support, refitting a support it cannot read with "
+                "EquineProtonet.update_support",
+            ) from err
+        if set(self.outlier_score_kde) != set(self.model.support):
+            raise _model_file._cannot_save(
+                "outlier_score_kde",
+                f"has labels {_truncate(str(sorted(self.outlier_score_kde)), 80)} and "
+                f"the support {_truncate(str(sorted(self.model.support)), 80)}; refit "
+                "the outlier scores with EquineProtonet.update_support",
+            )
+        checkpoint = self._to_checkpoint()
+        _checked_temperature(checkpoint, saving=True)
+        _require_finite_weights(checkpoint["model_head_save"], "model_head_save", True)
+        _model_file.write(path, checkpoint)
 
     def _to_checkpoint(self) -> dict[str, Any]:
         """Build the checkpoint dictionary that ``save`` writes and ``_from_checkpoint`` reads."""
@@ -1393,12 +2409,23 @@ class EquineProtonet(Equine):
             "cov_type": self.cov_type.value,
             "emb_out_dim": self.emb_out_dim,
             "use_temperature": self.use_temperature,
-            "init_temperature": self.temperature.item(),
+            "init_temperature": float(self.init_temperature),
             "relative_mahal": self.relative_mahal,
             "ood_distance": self.ood_distance,
             "device": self.device,
         }
-        # Plain values only, so load_checkpoint can read it with weights_only=True.
+        # pred_cov_type, ood_cov_type, cov_reg_type and epsilon are written only
+        # when not the default.
+        if self.model.pred_cov_type != PRED_COV_TYPE:
+            model_settings["pred_cov_type"] = self.model.pred_cov_type.value
+        if self.model.ood_cov_type != OOD_COV_TYPE:
+            model_settings["ood_cov_type"] = self.model.ood_cov_type.value
+        if self.model.cov_reg_type != COV_REG_TYPE:
+            model_settings["cov_reg_type"] = self.model.cov_reg_type
+        if self.model.epsilon != DEFAULT_EPSILON:
+            model_settings["epsilon"] = float(self.model.epsilon)
+        if self.min_kde_samples is not None:
+            model_settings["min_kde_samples"] = self.min_kde_samples
         save_data: dict[str, Any] = {
             "equine_format_version": EQUINE_FORMAT_VERSION,
             **_embedding_checkpoint(self.model.embedding_model),
@@ -1406,7 +2433,7 @@ class EquineProtonet(Equine):
             "label_names": _plain_names(self.label_names),
             "model_head_save": self.model.model_head.state_dict(),
             "outlier_kde": {
-                int(label): _kde_to_state(kde)
+                int(label): _kde_to_state(kde, f"outlier_score_kde[{label}]")
                 for label, kde in self.outlier_score_kde.items()
             },
             "settings": model_settings,
@@ -1414,6 +2441,7 @@ class EquineProtonet(Equine):
                 int(label): x.detach().clone()
                 for label, x in self.model.support.items()
             },
+            "temperature": self.temperature,
             "train_summary": _plain_train_summary(self.train_summary),
         }
         return save_data
@@ -1421,7 +2449,7 @@ class EquineProtonet(Equine):
     @classmethod
     def load(
         cls,
-        path: str,
+        path: str | os.PathLike[str],
         device: str | None = None,
         *,
         embedding_model: torch.nn.Module | None = None,
@@ -1429,13 +2457,15 @@ class EquineProtonet(Equine):
         """
         Load a previously saved EquineProtonet model.
 
-        Loading runs no code from the file: it is read with
-        ``torch.load(weights_only=True)`` and the embedding model is rebuilt from its
-        recipe through the architecture registry.
+        Loading runs no code from the file: it is a safetensors file (see
+        ``utils.load_checkpoint``) and the embedding model is rebuilt from its recipe
+        through the architecture registry. The model head takes the weights in the
+        file's ``model_head_save``, in their stored dtypes; when it is empty, the head
+        stays as ``Protonet.create_model_head`` builds it (the identity).
 
         Parameters
         ----------
-        path : str
+        path : str | os.PathLike[str]
             The filename of the saved model.
         device : str | None
             The device to load the model onto. Overrides the device recorded
@@ -1453,17 +2483,25 @@ class EquineProtonet(Equine):
 
         Raises
         ------
+        LegacyFormatError
+            As ``EquineGP.load`` raises it.
         ValueError
-            If the file is not in the current EQUINE format or stores its
-            embedding model as TorchScript (both are rewritten once with
-            ``python -m equine.upgrade``), or names an unregistered
-            architecture. If ``device`` is unavailable here, names an index at
-            or above its device count, or lacks a dtype the file holds (float64
-            on MPS: load such a file with ``device="cpu"``). If the file's
-            support holds one class.
+            As ``EquineGP.load`` raises it for the file's format, TorchScript,
+            architecture, ``device``, ``temperature`` and ``train_summary``, and
+            for a subclass's ``__init__``. If the file's support holds one class.
+            If the file's ``cov_reg_type`` is not
+            ``"epsilon"`` or ``"shared"``, or is ``"shared"`` with a UNIT
+            ``cov_type`` and ``pred_cov_type`` (a file without ``cov_reg_type``
+            loads as ``"epsilon"``). If the file's ``settings['emb_out_dim']`` is
+            not the number of features its embedding model outputs, or its
+            ``model_head_save`` differs from the model head's weights in names,
+            shapes or dtype kinds, or holds an integer or bool value the head's dtype
+            for it cannot hold. If the file's ``settings['epsilon']`` is not a
+            finite number. If a tensor of the file's ``model_head_save`` holds a
+            NaN or infinite value, or its ``outlier_kde`` and ``support`` hold
+            different labels.
         """
         model_save = _load_checkpoint_for_device(path, device)
-        _refuse_torchscript(model_save, path)
         return cls._from_checkpoint(model_save, device, embedding_model=embedding_model)
 
     @classmethod
@@ -1508,26 +2546,47 @@ class EquineProtonet(Equine):
         if len(support) == 1:
             raise ValueError(
                 "Model file's support holds one class; an EquineProtonet needs at "
-                "least 2."
+                "least 2. Save a model whose support holds 2 classes or more."
             )
+        file_settings = model_save["settings"]
+        epsilon: float | None = DEFAULT_EPSILON
+        if isinstance(file_settings, dict):
+            file_settings = dict(file_settings)
+            epsilon = _finite_float(file_settings.pop("epsilon", DEFAULT_EPSILON))
+        if epsilon is None:
+            raise ValueError(
+                "Model file's settings['epsilon'] is not a finite number; "
+                + _model_file._FILE_CHANGED
+            )
+        pred_cov_type = (
+            file_settings.get("pred_cov_type", PRED_COV_TYPE.value)
+            if isinstance(file_settings, dict)
+            else PRED_COV_TYPE.value
+        )
+        min_support = 1 if pred_cov_type == CovType.UNIT.value else 2
         for label, rows in support.items():
-            if rows.shape[0] < 2:
+            if rows.shape[0] < min_support:
                 raise ValueError(
                     f"Model file's support holds {rows.shape[0]} example(s) of class "
-                    f"{label}; an EquineProtonet needs at least 2 per class."
+                    f"{label}; an EquineProtonet with pred_cov_type "
+                    f"{_shown(pred_cov_type)} needs at least {min_support} per class. "
+                    "Save the model again, or upgrade the original file again with "
+                    "`python -m equine.upgrade`."
                 )
         outlier_kde = _outlier_kde_from_file(model_save["outlier_kde"])
-        for key in ("feature_names", "label_names"):
-            _require_names(model_save.get(key), key)
-        head_save = model_save["model_head_save"]
-        if isinstance(head_save, dict) and set(head_save) == {"weight", "bias"}:
+        if set(outlier_kde) != set(support):
             raise ValueError(
-                "Model file's model_head_save holds the weights of a Linear head, "
-                "which EQUINE <= 0.1.6 saved; the head is now an Identity. Rewrite "
-                "the file with `python -m equine.upgrade`, which drops those weights."
+                "Model file's outlier_kde has labels "
+                f"{_truncate(str(sorted(outlier_kde)), 80)} and its support "
+                f"{_truncate(str(sorted(support)), 80)}; {_FILE_REPAIR}"
             )
+        for key in ("feature_names", "label_names"):
+            _require_names(model_save.get(key), f"Model file's {key}")
+        head_save = model_save["model_head_save"]
+        temperature = _checked_temperature(model_save)
+        train_summary = _train_summary_from_file(model_save)
 
-        settings = _checked_settings(cls, model_save["settings"])
+        settings = _checked_settings(cls, file_settings, EquineProtonet)
         # The model is built from the file's settings and then gets the file's
         # ood_distance, or "rmd_sqrt" for a file without it.
         ood_distance = settings.get("ood_distance", "rmd_sqrt")
@@ -1535,23 +2594,65 @@ class EquineProtonet(Equine):
         _positive_int(
             settings.get("emb_out_dim"), "Model file's settings['emb_out_dim']"
         )
-        if "cov_type" in settings:
-            cov_type = settings["cov_type"]
+        for key in ("cov_type", "pred_cov_type", "ood_cov_type"):
+            if key not in settings:
+                continue
+            cov_type = settings[key]
             try:
-                settings["cov_type"] = CovType(cov_type)
+                settings[key] = CovType(cov_type)
             except (ValueError, TypeError) as err:
                 raise ValueError(
-                    f"Model file's settings['cov_type'] ({_shown(cov_type)}) is not "
-                    f"one of {[member.value for member in CovType]}."
+                    f"Model file's settings['{key}'] ({_shown(cov_type)}) is not "
+                    f"one of {[member.value for member in CovType]}; "
+                    + _model_file._FILE_CHANGED
                 ) from err
+        if settings.get("min_kde_samples") is not None:
+            try:
+                _positive_int(
+                    settings["min_kde_samples"],
+                    "Model file's settings['min_kde_samples']",
+                )
+            except ValueError as err:
+                raise ValueError(
+                    f"{err} Save the model again, or upgrade the original file again "
+                    "with `python -m equine.upgrade`."
+                ) from err
+        if "cov_reg_type" in settings:
+            file_repair = _model_file._FILE_CHANGED
+            _require_cov_reg_type(
+                settings["cov_reg_type"],
+                settings.get("cov_type", CovType.UNIT),
+                settings.get("pred_cov_type", PRED_COV_TYPE),
+                name="Model file's settings['cov_reg_type']",
+                unknown_repair=file_repair,
+                unknown_unit_repair=file_repair,
+                unit_repair=file_repair,
+            )
         # Allow the user to override the saved device state dynamically
         if device is not None:
             settings["device"] = device
         else:
             _require_device(settings, hint=" (pass device= to choose another)")
 
-        # The head is an Identity, which has no weights.
-        _require_matching_weights({}, head_save, "model_head_save")
+        _require_weights_dict(head_save, "model_head_save")
+        supplied = embedding_model is not None
+        # emb_out_dim must be the embedding's output width, measured on one support
+        # row on the CPU before the model is built.
+        try:
+            embedding.to("cpu")
+            probe = _embed_first_example(embedding, support, "cpu")
+        except Exception as err:
+            raise _unembedded_support(err, supplied) from err
+        width = probe.shape[-1] if probe.dim() > 0 else 1
+        if settings["emb_out_dim"] != width:
+            raise ValueError(
+                "Model file's settings['emb_out_dim'] is not the "
+                f"{width} features its embedding model outputs, which the model head "
+                f"takes; build the model with emb_out_dim={width}, give it its "
+                "support, and save it again."
+            )
+        # The file's init_temperature is assigned after the build, unchecked.
+        init_temperature = settings.pop("init_temperature", None)
         try:
             eq_model = cls(embedding, **settings)
         except Exception as err:
@@ -1559,42 +2660,27 @@ class EquineProtonet(Equine):
                 f"Could not build {cls.__name__} from the model file's settings "
                 f"({_truncate(_describe_error(err), 200)})."
             ) from err
+        if init_temperature is not None:
+            eq_model.init_temperature = init_temperature
         eq_model.ood_distance = ood_distance
+        eq_model.model.epsilon = epsilon
+        eq_model.temperature = temperature.to(eq_model.device)
 
-        eq_model.model.model_head.load_state_dict(head_save)
+        if head_save:
+            _load_head_weights(eq_model.model.model_head, head_save)
         eq_model.eval()
-        support_error = (
-            "Model file's support could not be passed through its embedding model "
-            "({}); the file is inconsistent or was tampered with."
-        )
-        # emb_out_dim must be 1 or the embedding's output width.
-        try:
-            with torch.no_grad():
-                probe = eq_model.model.compute_embeddings(
-                    next(iter(support.values()))[:1]
-                )
-        except Exception as err:
-            raise ValueError(
-                support_error.format(_truncate(_describe_error(err), 200))
-            ) from err
-        width = probe.shape[-1] if probe.dim() > 0 else 1
-        if eq_model.emb_out_dim not in (1, width):
-            raise ValueError(
-                "Model file's settings['emb_out_dim'] is neither 1 nor the "
-                f"{width} features its embedding model outputs; the file is "
-                "inconsistent or was tampered with."
-            )
         try:
             with torch.no_grad():
                 eq_model.model.update_support(support)
         except Exception as err:
-            raise ValueError(
-                support_error.format(_truncate(_describe_error(err), 200))
+            raise _unembedded_support(
+                err, supplied and not eq_model.model.support
             ) from err
 
         eq_model.feature_names = model_save.get("feature_names")
         eq_model.label_names = model_save.get("label_names")
         eq_model.outlier_score_kde = outlier_kde
-        eq_model.train_summary = cast(dict[str, Any], model_save.get("train_summary"))
+        eq_model._fitted_settings = eq_model._fit_settings()
+        eq_model.train_summary = train_summary
 
         return eq_model

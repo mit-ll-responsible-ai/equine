@@ -2,30 +2,33 @@
 # Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
 # SPDX-License-Identifier: MIT
 """
-Rewrite model files whose embedding model is stored as TorchScript.
+Rewrite model files from earlier EQUINE versions in the current format (format 4).
 
-    python -m equine.upgrade MODEL.eq [-o OUT.eq] --recipe JSON [--import MODULE]
+    python -m equine.upgrade MODEL.eq [-o OUT.eq] [--recipe JSON] [--import MODULE]
                              [--check-inputs FILE | --no-check]
 
-Files saved by earlier EQUINE releases hold pickled Python objects, which
+Files saved by EQUINE 0.1.x hold pickled Python objects, which
 ``torch.load(weights_only=True)`` refuses, and store the embedding model as
 TorchScript, which EQUINE does not load. The upgrade reads such a file with
 unrestricted unpickling and loads its TorchScript archive; both run code
-embedded in the file, so only upgrade files you trust. Every file is first
-read with the safe loader: a current-format file that holds a TorchScript
-archive is upgraded from that read, and a file from an earlier release is
-unpickled only after every argument that does not need the file has been
-checked.
+embedded in the file, so only upgrade files you trust. A file is unpickled
+without restrictions only after ``torch.load(weights_only=True)`` refused it or
+found no ``equine_format_version`` in it, and every argument that does not need the
+file has been checked.
 
-The caller supplies the embedding architecture: an instance of a registered architecture
-(``@equine.embedding_architecture``), or on the command line its recipe. The archive's
-weights are copied into it and the model is written as a data-only file. Before anything
-replaces the original, the written file is loaded back and its embedding must reproduce
-the archive's outputs on the file's support rows and on ``check_inputs``
-(``--check-inputs``). A file with neither is refused before its archive is loaded,
-unless the comparison is waived with ``allow_unchecked=True`` (``--no-check``).
+A PyTorch archive of format 2 or 3, written by a development build of EQUINE before
+format 4, is refused: save the model again with this EQUINE, or retrain it.
 
-Reading these files is deprecated.
+For a TorchScript embedding the caller supplies the architecture: an instance of a
+registered architecture (``@equine.embedding_architecture``), or on the command line
+its recipe. The archive's weights are copied into it and the model is written as a
+data-only file. Before anything replaces the original, the written file is loaded back
+and its embedding must reproduce the archive's outputs on the file's support rows and
+on ``check_inputs`` (``--check-inputs``). A file with neither is refused before its
+archive is loaded, unless the comparison is waived with ``allow_unchecked=True``
+(``--no-check``).
+
+Reading files whose embedding is TorchScript is deprecated.
 """
 
 import argparse
@@ -35,6 +38,7 @@ import io
 import itertools
 import json
 import os
+import pickle
 import stat
 import sys
 import warnings
@@ -47,7 +51,8 @@ import numpy as np
 import torch
 from scipy.stats import gaussian_kde
 
-from .equine_gp import EquineGP
+from . import _model_file
+from .equine_gp import EquineGP, _covariance_from, _require_covariance
 from .equine_protonet import EquineProtonet, _kde_to_state
 from .registry import (
     _describe_error,
@@ -59,22 +64,24 @@ from .registry import (
 from .utils import (
     EQUINE_FORMAT_VERSION,
     LegacyFormatError,
+    _checked_temperature,
     _embedding_checkpoint,
-    _holds_torchscript,
+    _finite_float,
     _is_extra_state_key,
-    _unalias_support,
+    _torch_version,
     load_checkpoint,
 )
 
 _DEPRECATION = (
-    "Reading model files that store the embedding model as TorchScript is "
-    "deprecated and will be removed in a later release; upgrade your files now."
+    "Converting files whose embedding is TorchScript (files from EQUINE 0.1.x) is "
+    "deprecated: equine.upgrade is removed in the next release. Convert your files "
+    "with this release."
 )
 
-_HEAD_NOTE = (
-    "The file held the weights of a Linear head, which EQUINE <= 0.1.6 saved; the "
-    "head is now an Identity, so those weights were dropped and "
-    "predictions can differ from those of the EQUINE version that saved the file."
+_EMB_OUT_DIM_NOTE = (
+    "The file's settings['emb_out_dim'] was 1 while its embedding model outputs "
+    "{width} features; it was set to {width}, the number of features "
+    "EquineProtonet's model head takes."
 )
 
 _NOTHING_TO_COMPARE_ERROR = (
@@ -91,44 +98,76 @@ _NOT_COMPARED_NOTE = (
     "rebuilt embedding was not compared with the file's TorchScript one."
 )
 
+_ARCHITECTURE_REPAIR = (
+    "pass the registered architecture the file's embedding was built from "
+    "(embedding_model=, or --recipe on the command line)"
+)
+
 # Windows does not replace a read-only file; POSIX renames ignore the target's mode.
 _RENAME_NEEDS_A_WRITABLE_TARGET = os.name == "nt"
 
 _RTOL = 1e-4
 _ATOL = 1e-5
 
+# torch < 2.6 has a known bypass of weights_only=True (CVE-2025-32434).
+_MIN_SAFE_TORCH = (2, 6)
+
+_OLD_TORCH_ERROR = (
+    "The upgrade needs torch >= 2.6 to read model files (installed: {version}): "
+    "torch.load(weights_only=True) has a known bypass on earlier releases "
+    "(CVE-2025-32434)."
+)
+
 # Random names tried for the file written before it replaces the original.
 _PARTIAL_ATTEMPTS = 100
 
 
-def _plain(value: Any) -> Any:
-    """``value`` with numpy scalars and strings, at any depth, as Python values."""
-    if isinstance(value, dict):
-        return {_plain(k): _plain(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return type(value)(_plain(v) for v in value)
+def _plain(
+    value: Any,
+    where: str,
+    depth: int = 1,
+    done: dict[tuple[int, int], Any] | None = None,
+) -> Any:
+    """
+    ``value``, the checkpoint entry ``where`` (or a value nested ``depth`` levels deep
+    in the checkpoint), with numpy scalars and strings as Python values. A container
+    reached along several paths is converted once per depth it is reached at.
+
+    Raises
+    ------
+    ValueError
+        If a list, tuple or dict is nested ``_model_file._MAX_DEPTH`` levels deep in
+        the checkpoint or more; one that holds itself always is.
+    """
     if isinstance(value, np.generic):
         return value.item()
-    return value
+    if not isinstance(value, (dict, list, tuple)):
+        return value
+    done = {} if done is None else done
+    if (id(value), depth) in done:
+        return done[id(value), depth]
+    if depth >= _model_file._MAX_DEPTH:
+        raise ValueError(
+            f"{where} nests values more than {_model_file._MAX_DEPTH} levels deep, or "
+            "holds a list, tuple or dict that holds itself; store a flatter value"
+        )
+    if isinstance(value, dict):
+        out: Any = {
+            _plain(k, where, depth + 1, done): _plain(v, where, depth + 1, done)
+            for k, v in value.items()
+        }
+    else:
+        out = type(value)(_plain(v, where, depth + 1, done) for v in value)
+    done[id(value), depth] = out
+    return out
 
 
-def _archive_bytes(archive: torch.Tensor) -> bytes:
+def _load_archive(archive: Any, path: str) -> torch.nn.Module:
     """
-    Return the exact bytes of a ``uint8`` archive tensor.
+    The TorchScript module stored in the checkpoint of the file at ``path``, loaded on
+    the CPU.
 
-    A non-full or offset view yields exactly that view's bytes, not the whole backing
-    storage: ``.numpy()`` operates on the tensor's own data (respecting its shape,
-    stride and storage offset).
-    """
-    return archive.detach().cpu().contiguous().numpy().tobytes()
-
-
-def _load_archive(archive: Any) -> torch.nn.Module:
-    """
-    The TorchScript module stored in a checkpoint, loaded on the CPU.
-
-    Accepts the ``uint8`` tensor of a current-format file and the ``bytes`` and
-    ``io.BytesIO`` forms of files from earlier releases.
+    Accepts an ``io.BytesIO``, as files from EQUINE 0.1.x store it.
     """
     load = getattr(getattr(torch, "jit", None), "load", None)
     if load is None:
@@ -137,66 +176,154 @@ def _load_archive(archive: Any) -> torch.nn.Module:
             "read the file's TorchScript archive; run the upgrade with a torch "
             "release that still ships TorchScript."
         )
-    if isinstance(archive, torch.Tensor):
-        buffer = io.BytesIO(_archive_bytes(archive))
-    elif isinstance(archive, (bytes, bytearray)):
-        buffer = io.BytesIO(archive)
-    elif isinstance(archive, io.BytesIO):
-        buffer = archive
-    else:
-        raise ValueError(
-            "The file's embed_jit_save is not a TorchScript archive "
-            f"({type(archive).__name__})."
+    if not isinstance(archive, io.BytesIO):
+        raise _unconverted(
+            path,
+            ValueError(
+                "embed_jit_save is not the io.BytesIO of a TorchScript archive that "
+                f"EQUINE 0.1.x stores ({type(archive).__name__})"
+            ),
         )
-    buffer.seek(0)
+    archive.seek(0)
     try:
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore", FutureWarning)  # torch's own notice
-            return load(buffer, map_location="cpu")
+            warnings.filterwarnings("ignore", r"`torch\.jit\.load` is ", FutureWarning)
+            return load(archive, map_location="cpu")
     except Exception as err:
         raise ValueError(
-            "The file's TorchScript archive could not be loaded "
-            f"({_describe_error(err)})."
+            f"'{path}' holds a TorchScript archive that could not be loaded "
+            f"({_truncate(_describe_error(err), 300)}); it was left unchanged. Save the "
+            "model again with the EQUINE 0.1.x code that built it, and upgrade that file."
         ) from err
 
 
-def _current_layout(checkpoint: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """The checkpoint rewritten with plain values only, minus its embedding, plus notes."""
+def _meta_entry(
+    value: Any, depth: int = 0, seen: dict[int, int] | None = None
+) -> str | None:
+    """
+    The entry path (``support[0]``, ``settings['init_temperature']``) of the first
+    meta tensor in ``value``, the checkpoint (or, for a value nested ``depth`` levels
+    deep in it, the rest of that path), or None. The path is built from the tensor
+    back up, each key shown as at most 40 characters of its repr (a top-level key, of
+    its str). Dicts, lists and tuples are searched to ``_model_file._MAX_DEPTH``
+    levels, each from the shallowest depth it is reached at.
+    """
+    if isinstance(value, torch.Tensor):
+        return "" if value.is_meta else None
+    seen = {} if seen is None else seen
+    if (
+        not isinstance(value, (dict, list, tuple))
+        or seen.get(id(value), _model_file._MAX_DEPTH) <= depth
+    ):
+        return None
+    seen[id(value)] = depth
+    items = value.items() if isinstance(value, dict) else enumerate(value)
+    for key, item in items:
+        found = _meta_entry(item, depth + 1, seen)
+        if found is not None:
+            if depth == 0:
+                return _truncate(str(key), 40) + found
+            return f"[{_truncate(repr(key), 40)}]{found}"
+    return None
+
+
+def _current_layout(checkpoint: dict[str, Any]) -> dict[str, Any]:
+    """
+    The checkpoint rewritten with plain values only, minus its embedding.
+
+    The file's ``init_temperature``, the calibrated temperature, becomes the float32
+    ``temperature`` tensor (a value that is not a finite number is stored as it is),
+    and ``init_temperature`` the constructor's default, 1.0. An EquineGP's Laplace
+    covariance is ``_covariance_from`` its precision, in the dtype it computes it in.
+
+    Raises
+    ------
+    torch.linalg.LinAlgError
+        If the precision cannot be inverted, or its inverse is not a finite,
+        symmetric, positive-definite matrix.
+    ValueError
+        If an entry of the checkpoint holds a meta tensor, or an outlier KDE has
+        unequal weights.
+    """
     out = dict(checkpoint)
-    notes: list[str] = []
     out.pop("embed_jit_save", None)
-    out.pop("contains_executable", None)
     out["equine_format_version"] = EQUINE_FORMAT_VERSION
-    settings = dict(out.get("settings", {}))
+    settings = _plain(dict(out.get("settings", {})), "settings")
     if isinstance(settings.get("cov_type"), Enum):
         settings["cov_type"] = settings["cov_type"].value
+    temperature = settings.get("init_temperature", 1.0)
+    where = _meta_entry(out)
+    if where is not None:
+        raise ValueError(f"{where} is a meta tensor, which holds no values")
+    value = _finite_float(temperature)
+    out["temperature"] = (
+        temperature if value is None else torch.tensor([value], dtype=torch.float32)
+    )
+    settings["init_temperature"] = 1.0
     if "laplace_model_save" in out:
-        # EquineGP takes no use_temperature; init_temperature holds the value.
+        # EquineGP takes no use_temperature.
         settings.pop("use_temperature", None)
         if out.get("support") is None:  # absent or None when no support was set
             out["support"] = {}
-    out["settings"] = _plain(settings)
+        laplace = out["laplace_model_save"]
+        precision = laplace.get("precision") if isinstance(laplace, dict) else None
+        if (
+            isinstance(precision, torch.Tensor)
+            and precision.dim() == 2
+            and precision.shape[0] == precision.shape[1]
+            and isinstance(laplace.get("covariance"), torch.Tensor)
+        ):
+            covariance = _covariance_from(precision)
+            _require_covariance(covariance, saving=True)
+            out["laplace_model_save"] = {**laplace, "covariance": covariance}
+    out["settings"] = settings
     if isinstance(out.get("support"), dict):
         out["support"] = {int(label): x for label, x in out["support"].items()}
     if isinstance(out.get("outlier_kde"), dict):
         out["outlier_kde"] = {
-            int(label): _kde_to_state(kde) if isinstance(kde, gaussian_kde) else kde
+            int(label): _kde_to_state(kde, f"outlier_kde[{label}]")
+            if isinstance(kde, gaussian_kde)
+            else kde
             for label, kde in out["outlier_kde"].items()
         }
-    head = out.get("model_head_save")
-    if isinstance(head, dict) and set(head) == {"weight", "bias"}:
-        out["model_head_save"] = {}
-        notes.append(_HEAD_NOTE)
     for key in ("feature_names", "label_names"):
         names = out.get(key)
         if isinstance(names, (list, tuple)) or (
             isinstance(names, np.ndarray) and names.ndim == 1
         ):  # anything else is left for the loader to report
             out[key] = [str(name) for name in names]
-    if "train_summary" in out:
-        out["train_summary"] = _plain(out["train_summary"])
-    _unalias_support(out)  # each label gets its own copy of its support and KDE data
-    return out, notes
+    out["train_summary"] = _plain(out["train_summary"], "train_summary")
+    return out
+
+
+def _match_emb_out_dim(
+    current: dict[str, Any], embedding: torch.nn.Module, notes: list[str]
+) -> None:
+    """
+    Set a checkpoint's ``settings['emb_out_dim']`` of 1 to the number of features
+    ``embedding`` outputs for the first support row, with a note. The settings are
+    left as they are when the embedding raises on that row.
+    """
+    settings = current.get("settings")
+    support = current.get("support")
+    rows: Any = (
+        next(iter(support.values()), None) if isinstance(support, dict) else None
+    )
+    if (
+        not isinstance(settings, dict)
+        or type(settings.get("emb_out_dim")) is not int
+        or settings["emb_out_dim"] != 1
+        or not _has_rows(rows)
+    ):
+        return
+    try:
+        probe = _embed(embedding, rows[:1])
+    except Exception:
+        return
+    width = probe.shape[-1] if probe.dim() > 0 else 1
+    if width != 1:
+        settings["emb_out_dim"] = width
+        notes.append(_EMB_OUT_DIM_NOTE.format(width=width))
 
 
 def _attribute_tensor(module: Any, key: str) -> torch.Tensor | None:
@@ -251,7 +378,8 @@ def _weights_from_archive(
     if problems:
         raise ValueError(
             f"The supplied embedding_model ({type(target).__name__}) does not match "
-            f"the file's TorchScript embedding ({'; '.join(problems)})."
+            f"the file's TorchScript embedding ({'; '.join(problems)}); "
+            f"{_ARCHITECTURE_REPAIR}."
         )
     return weights
 
@@ -287,20 +415,22 @@ def _require_same_embedding(
     except Exception as err:
         raise ValueError(
             "The upgrade could not compare the supplied architecture's embedding "
-            f"with the file's ({_describe_error(err)})."
+            f"with the file's ({_truncate(_describe_error(err), 300)}); "
+            f"{_ARCHITECTURE_REPAIR}, and check inputs that embedding reads."
         ) from err
     if actual.shape != expected.shape:
         raise ValueError(
             "The supplied architecture does not reproduce the file's embedding: "
             f"its output shape {tuple(actual.shape)} differs from "
-            f"{tuple(expected.shape)}."
+            f"{tuple(expected.shape)}; {_ARCHITECTURE_REPAIR}."
         )
     actual = actual.to(expected.dtype)
     if not torch.allclose(actual, expected, rtol=_RTOL, atol=_ATOL):
         largest = (actual - expected).abs().max().item()
         raise ValueError(
             "The supplied architecture does not reproduce the file's embedding: "
-            f"its outputs differ from the TorchScript module's by up to {largest:.3g}."
+            f"its outputs differ from the TorchScript module's by up to {largest:.3g}; "
+            f"{_ARCHITECTURE_REPAIR}."
         )
 
 
@@ -337,15 +467,8 @@ def _parent_directory(path: str) -> str:
     return os.path.dirname(path) or os.curdir
 
 
-def _require_arguments(
-    embedding_model: torch.nn.Module,
-    check_inputs: torch.Tensor | None,
-    target: str,
-) -> None:
-    """
-    Raise unless the arguments can drive an upgrade that writes ``target``;
-    reads nothing from the file.
-    """
+def _require_output(target: str) -> None:
+    """Raise unless the upgrade can write ``target``; reads nothing from the file."""
     if os.path.islink(target):
         raise ValueError(
             f"The output '{target}' is a symbolic link that cannot be followed."
@@ -366,6 +489,23 @@ def _require_arguments(
         raise ValueError(f"The output '{target}' cannot be written: {err}") from err
     os.close(descriptor)
     os.remove(probe)
+
+
+def _require_arguments(
+    embedding_model: torch.nn.Module | None,
+    check_inputs: torch.Tensor | None,
+    target: str,
+) -> None:
+    """
+    Raise unless the arguments can drive an upgrade of a TorchScript embedding that
+    writes ``target``; reads nothing from the file.
+    """
+    if embedding_model is None:
+        raise ValueError(
+            "The file's embedding is TorchScript, so the upgrade needs the registered "
+            "architecture to rebuild it: pass embedding_model."
+        )
+    _require_output(target)
     if embedding_recipe(embedding_model) is None:
         raise ValueError(
             f"The supplied embedding_model ({type(embedding_model).__name__}) is "
@@ -380,13 +520,43 @@ def _require_arguments(
 
 def _read_safely(path: str) -> dict[str, Any] | None:
     """
-    ``path`` read with the safe loader, or None for a file from an earlier
-    release, which only the unrestricted read in ``_read_legacy`` opens.
+    ``path`` read without running code from it: the checkpoint of a current-format file,
+    read with ``load_checkpoint``, or None for a file that only the unrestricted read in
+    ``_read_legacy`` opens: one that ``torch.load(weights_only=True)`` refuses, or that
+    is not a dictionary with an ``equine_format_version``. A PyTorch archive with an
+    ``equine_format_version`` is refused.
     """
     try:
         return load_checkpoint(path)
     except LegacyFormatError:
+        pass
+    if _torch_version() < _MIN_SAFE_TORCH:
+        raise ValueError(_OLD_TORCH_ERROR.format(version=torch.__version__))
+    try:
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError:
         return None
+    except Exception as err:
+        raise ValueError(
+            f"'{path}' could not be read as a PyTorch file "
+            f"({_truncate(_describe_error(err), 200)}). Upgrade a file that EQUINE "
+            "saved."
+        ) from err
+    if not isinstance(checkpoint, dict) or "equine_format_version" not in checkpoint:
+        return None
+    version = checkpoint["equine_format_version"]
+    if type(version) is int and version in (2, 3):
+        raise ValueError(
+            f"'{path}' is a format-{version} file, written by a development build of "
+            f"EQUINE before format {EQUINE_FORMAT_VERSION}; the upgrade converts only "
+            "files saved by EQUINE 0.1.x. Save the model again with this EQUINE, or "
+            "retrain it."
+        )
+    raise ValueError(
+        f"'{path}' is a PyTorch archive with equine_format_version "
+        f"{_truncate(repr(version), 50)}, which no EQUINE version wrote. Upgrade a "
+        "file that EQUINE saved."
+    )
 
 
 def _read_legacy(path: str) -> dict[str, Any]:
@@ -395,10 +565,14 @@ def _read_legacy(path: str) -> dict[str, Any]:
         checkpoint = torch.load(path, map_location="cpu", weights_only=False)
     except Exception as err:
         raise ValueError(
-            f"'{path}' could not be read as a PyTorch file ({_describe_error(err)})."
+            f"'{path}' could not be read as a PyTorch file ({_describe_error(err)}). "
+            "Upgrade a file that EQUINE saved."
         ) from err
     if not isinstance(checkpoint, dict) or "train_summary" not in checkpoint:
-        raise ValueError(f"'{path}' is not an EQUINE model file.")
+        raise ValueError(
+            f"'{path}' is not an EQUINE model file: every EQUINE model file is a "
+            "dictionary with a train_summary. Upgrade a file that EQUINE saved."
+        )
     return checkpoint
 
 
@@ -417,14 +591,18 @@ def _temp_named_as(message: str, partial: str, path: str) -> str:
 def _reason(err: Exception, partial: str, path: str) -> str:
     """
     ``err`` as one sentence for an upgrade error: the temp file named as
-    ``path``, the loader's upgrade hint and its tampering suspicion cut off,
-    the type named unless it is a ValueError (or the message is empty), and a
-    final period.
+    ``path``, the loader's upgrade hint and the repairs it names for a file that
+    save() wrote (save, train, upgrade or load again) cut off,
+    the type named unless it is a ValueError (or the message is empty), and a final
+    period.
     """
     message = _temp_named_as(str(err), partial, path)
     for tail in (
         ". Rewrite it once with",
-        "; the file is inconsistent or was tampered",
+        "; the file was not written by save()",
+        "; train a new model and save it",
+        ". Save ",
+        "; load the file with",
     ):
         message = message.split(tail)[0]
     message = message.strip()
@@ -565,6 +743,97 @@ def _move_into_place(
             note(err)
 
 
+def _same_encoding(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether ``a`` and ``b`` encode to the same header metadata and tensor bytes."""
+    (tensors_a, metadata_a), (tensors_b, metadata_b) = map(_model_file.encode, (a, b))
+    return (
+        metadata_a == metadata_b
+        and tensors_a.keys() == tensors_b.keys()
+        and all(
+            tensors_a[name].dtype == tensors_b[name].dtype
+            and tensors_a[name].shape == tensors_b[name].shape
+            and torch.equal(
+                tensors_a[name].reshape(-1).view(torch.uint8),
+                tensors_b[name].reshape(-1).view(torch.uint8),
+            )
+            for name in tensors_a
+        )
+    )
+
+
+def _unconverted(path: str, err: ValueError) -> ValueError:
+    """The refusal of a file at ``path`` holding a value ``err`` names, with the way to
+    change that value in the file."""
+    return ValueError(
+        f"'{path}' holds a value the upgrade does not convert "
+        f"({_truncate(str(err), 300)}); it was left unchanged. To convert it, read "
+        "it with `torch.load(path, map_location='cpu', weights_only=False)`, which "
+        "runs code from the file, so only if you trust it, change that value, write "
+        "it back with torch.save, and upgrade it again."
+    )
+
+
+def _write_checked(
+    path: str,
+    current: dict[str, Any],
+    out_path: str | None,
+    notes: list[str],
+    check: Any,
+    check_supplied: Any,
+) -> str:
+    """
+    Write ``current`` as a model file that replaces ``out_path`` (``path`` when it is
+    None), once it loads back, the checkpoint read back encodes like ``current``
+    (``_same_encoding``), and ``check(module)`` passes for the embedding of the model
+    built from it. Returns where it was written. When a loader raises for the file
+    (an OSError aside), ``check_supplied()`` runs first and raises its refusal of the
+    supplied embedding, if it has one; otherwise the refusal is ``_unconverted``'s,
+    naming the value the loader refused.
+    """
+    try:
+        data = _model_file.to_bytes(current)
+    except ValueError as err:
+        raise _unconverted(path, err) from err
+    out_path = _replaced_file(path, out_path)
+    descriptor, partial = _create_partial(out_path)
+    try:
+        with os.fdopen(descriptor, "wb") as file, _closed_quietly_on_error(file):
+            try:
+                file.write(data)
+                file.flush()
+            except Exception as err:
+                raise OSError(
+                    f"Could not write '{partial}' ({_describe_error(err)})."
+                ) from err
+            # The class follows the file's layout.
+            model_class = (
+                EquineGP if "laplace_model_save" in current else EquineProtonet
+            )
+            try:
+                read = load_checkpoint(partial)
+                rebuilt = model_class.load(partial, device="cpu")
+            except OSError:
+                raise
+            except Exception as err:
+                check_supplied()
+                reason = ValueError(_reason(err, partial, path))
+                raise _unconverted(path, reason) from err
+            if not _same_encoding(current, read):
+                raise ValueError(
+                    f"The rewritten file does not read back as written; '{path}' was "
+                    "left unchanged. This is a bug in EQUINE: please report it, with "
+                    "the file, at https://github.com/mit-ll-responsible-ai/equine/issues."
+                )
+            check(rebuilt.embedding_model)
+            _move_into_place(file, partial, out_path, notes)
+    except BaseException:
+        with contextlib.suppress(OSError):  # the upgrade's error is reported
+            if os.path.lexists(partial):
+                os.remove(partial)
+        raise
+    return out_path
+
+
 def _upgrade(
     path: str,
     checkpoint: dict[str, Any],
@@ -575,81 +844,110 @@ def _upgrade(
 ) -> tuple[str, list[str]]:
     """Write the upgraded file and return where, plus the notes to report."""
     if "embed_jit_save" not in checkpoint:
-        raise ValueError(f"'{path}' holds no TorchScript archive to upgrade from.")
-    current, notes = _current_layout(checkpoint)
+        raise ValueError(
+            f"'{path}' holds no TorchScript archive to upgrade from: files from EQUINE "
+            "0.1.x store one in embed_jit_save, so this file was not saved by an "
+            "EQUINE version the upgrade converts. Save the model again with this "
+            "EQUINE, or retrain it."
+        )
+    if "contains_executable" in checkpoint:
+        raise ValueError(
+            f"'{path}' holds contains_executable, which no file from EQUINE 0.1.x "
+            "holds, so this file was not saved by an EQUINE version the upgrade "
+            "converts. Save the model again with this EQUINE, or retrain it."
+        )
+    try:
+        current = _current_layout(checkpoint)
+    except torch.linalg.LinAlgError as err:  # type: ignore
+        reason = ValueError(
+            "laplace_model_save['precision'] does not invert to a positive-definite "
+            "covariance (it holds NaN or infinite values, or it or its inverse is not "
+            "positive definite)"
+        )
+        raise _unconverted(path, reason) from err
+    except ValueError as err:
+        raise _unconverted(path, err) from err
+    try:
+        _checked_temperature(current)
+    except ValueError as err:
+        value = current["temperature"]
+        shown = _truncate(repr(value), 80)
+        if isinstance(value, torch.Tensor):
+            shown = (
+                str(value.item())
+                if value.is_floating_point() and value.shape == (1,)
+                else f"a {value.dtype} tensor of shape {tuple(value.shape)}"
+            )
+        reason = ValueError(
+            f"settings['init_temperature'] holds the calibrated temperature {shown}, "
+            "and a model file's temperature is a finite number above 0"
+        )
+        raise _unconverted(path, reason) from err
+    notes: list[str] = []
     blocks = _comparison_blocks(current, check_inputs)
     if not blocks:
         if not allow_unchecked:
             raise ValueError(_NOTHING_TO_COMPARE_ERROR.format(path=path))
         notes.append(_NOT_COMPARED_NOTE)
-    scripted = _load_archive(checkpoint["embed_jit_save"])
+    scripted = _load_archive(checkpoint["embed_jit_save"], path)
     embedding_model.load_state_dict(_weights_from_archive(scripted, embedding_model))
     current.update(_embedding_checkpoint(embedding_model))
-
-    out_path = _replaced_file(path, out_path)
-    descriptor, partial = _create_partial(out_path)
+    _match_emb_out_dim(current, embedding_model, notes)
     try:
-        with os.fdopen(descriptor, "wb") as file, _closed_quietly_on_error(file):
-            try:
-                torch.save(current, file)
-                file.flush()
-            except Exception as err:
-                raise OSError(
-                    f"Could not write '{partial}' ({_describe_error(err)})."
-                ) from err
-            try:
-                load_checkpoint(partial)
-            except ValueError as err:
-                raise ValueError(
-                    "The safe loader refuses the rewritten file: "
-                    f"{_reason(err, partial, path)} '{path}' holds a value the "
-                    "upgrade does not convert; it was left unchanged."
-                ) from err
-            # The class follows the file's layout.
-            model_class = (
-                EquineGP if "laplace_model_save" in current else EquineProtonet
-            )
-            try:
-                rebuilt = model_class.load(partial, device="cpu")
-            except Exception as err:
-                raise ValueError(
-                    "The rewritten file does not load: "
-                    f"{_reason(err, partial, path)} '{path}' was left unchanged."
-                ) from err
+        _model_file.encode(
+            {key: current[key] for key in ("embedding_recipe", "embedding_state_dict")}
+        )
+    except ValueError as err:
+        raise ValueError(
+            f"The supplied embedding_model ({type(embedding_model).__name__}) holds a "
+            f"value a model file does not store ({_truncate(str(err), 300)}); pass an "
+            "architecture whose constructor arguments and state hold only values a "
+            f"model file stores. '{path}' was left unchanged."
+        ) from err
+
+    def check(module: torch.nn.Module) -> None:
+        for rows in blocks:
+            _require_same_embedding(scripted, module, rows)
+
+    def check_supplied() -> None:
+        """``check`` of ``embedding_model``, when the archive reads every block."""
+        try:
             for rows in blocks:
-                _require_same_embedding(scripted, rebuilt.embedding_model, rows)
-            _move_into_place(file, partial, out_path, notes)
-    except BaseException:
-        with contextlib.suppress(OSError):  # the upgrade's error is reported
-            if os.path.lexists(partial):
-                os.remove(partial)
-        raise
-    return out_path, notes
+                _embed(scripted, rows)
+        except Exception:  # rows the file's own embedding cannot read
+            return
+        check(embedding_model)
+
+    written = _write_checked(path, current, out_path, notes, check, check_supplied)
+    return written, notes
 
 
 def upgrade_model_file(
     path: str,
-    embedding_model: torch.nn.Module,
+    embedding_model: torch.nn.Module | None = None,
     out_path: str | None = None,
     *,
     check_inputs: torch.Tensor | None = None,
     allow_unchecked: bool = False,
 ) -> str | None:
     """
-    Rewrite a trusted model file whose embedding model is TorchScript as a
-    data-only file.
+    Rewrite a model file from an earlier EQUINE version in the current format.
 
     Parameters
     ----------
     path : str
-        The file to upgrade: a file saved by an earlier EQUINE release, or a
-        current-format file holding a TorchScript archive. It is first read
-        with the safe loader; a file from an earlier release is then read with
-        unrestricted unpickling, once the other arguments have been checked.
-        Its archive is loaded.
-    embedding_model : torch.nn.Module
+        The file to upgrade. A file that ``load_checkpoint`` reads is current, and
+        nothing is written. Any other file is read with
+        ``torch.load(weights_only=True)`` first. A file that declares an
+        ``equine_format_version`` is refused: formats 2 and 3, written by development
+        builds before format 4, are not converted. A file that read refuses, or that
+        declares no format (a file saved by EQUINE 0.1.x), is then read with
+        unrestricted unpickling, once the other arguments have been checked: only
+        upgrade such files if you trust them. A TorchScript archive is loaded.
+    embedding_model : torch.nn.Module | None
         An instance of the registered architecture the file's embedding was
-        built from. The archive's weights are copied into it.
+        built from, needed only for a file whose embedding is TorchScript. The
+        archive's weights are copied into it.
     out_path : str | None
         Where to write the result; defaults to replacing ``path``. Its directory must
         exist and allow creating a file. The result is written to a new file with a
@@ -678,35 +976,41 @@ def upgrade_model_file(
     Raises
     ------
     ValueError
-        If the file is not an EQUINE model file, if the safe loader refuses it
-        for a reason other than its age, if ``out_path`` names a directory,
+        If the file is not an EQUINE model file, if ``load_checkpoint`` refuses
+        it for a reason other than its age, if it is a PyTorch archive that declares
+        an ``equine_format_version``, if ``out_path`` names a directory,
         is a symbolic link that cannot be followed, or its directory does not
-        exist or no file can be created in it, if
-        ``embedding_model`` is not a registered architecture or does not match
-        the archive's weights, if ``check_inputs`` is not a tensor with at
-        least one row, if the file stores no support rows and neither
-        ``check_inputs`` nor ``allow_unchecked`` is given, if the rewritten
-        file does not load, or if its embedding does not reproduce the
-        archive's outputs.
+        exist or no file can be created in it, if the file's embedding is
+        TorchScript and ``embedding_model`` is None, is not a registered
+        architecture or does not match the archive's weights, if ``check_inputs``
+        is not a tensor with at least one row, if the file stores no support rows
+        and neither ``check_inputs`` nor ``allow_unchecked`` is given, if the file
+        holds an EquineGP whose precision matrix does not invert to a
+        positive-definite covariance, or a calibrated temperature that is not a
+        finite number above 0, if the file holds ``contains_executable`` (no file
+        from EQUINE 0.1.x does), if its TorchScript archive is not an ``io.BytesIO``
+        or does not load, if the file holds a value the current format does not
+        store or the loader refuses, if the rewritten file does not read back equal,
+        or if its embedding does not reproduce the archive's outputs.
     OSError
-        If writing the result or moving it into place fails.
+        If writing the result, reading it back or moving it into place fails.
 
     Warns
     -----
     FutureWarning
-        Always: reading these files is deprecated.
+        When the file's embedding is TorchScript: reading these files is deprecated.
     UserWarning
-        When Linear-head weights were dropped, when ``allow_unchecked`` let
-        the upgrade write a file whose embedding was not compared, or when
-        the permission bits could not be copied.
+        When an ``emb_out_dim`` of 1 was set to the embedding's output width, when
+        ``allow_unchecked`` let the upgrade write a file whose embedding was not
+        compared, or when the permission bits could not be copied.
     """
-    warnings.warn(_DEPRECATION, FutureWarning, stacklevel=2)
-    checkpoint = _read_safely(path)
-    if checkpoint is not None and not _holds_torchscript(checkpoint):
+    if _read_safely(path) is not None:
         return None
-    _require_arguments(embedding_model, check_inputs, _replaced_file(path, out_path))
-    if checkpoint is None:
-        checkpoint = _read_legacy(path)
+    warnings.warn(_DEPRECATION, FutureWarning, stacklevel=2)
+    target = _replaced_file(path, out_path)
+    _require_arguments(embedding_model, check_inputs, target)
+    assert embedding_model is not None
+    checkpoint = _read_legacy(path)
     written, notes = _upgrade(
         path, checkpoint, embedding_model, out_path, check_inputs, allow_unchecked
     )
@@ -715,8 +1019,8 @@ def upgrade_model_file(
     return written
 
 
-def _module_from_recipe(recipe_json: str, imports: list[str]) -> torch.nn.Module:
-    """The architecture named by a JSON recipe, after importing ``imports``."""
+def _import_modules(imports: list[str]) -> None:
+    """Import each module in ``imports``."""
     for name in imports:
         try:
             importlib.import_module(name)
@@ -724,6 +1028,11 @@ def _module_from_recipe(recipe_json: str, imports: list[str]) -> torch.nn.Module
             raise ValueError(
                 f"Could not import {name!r} ({_describe_error(err)})."
             ) from err
+
+
+def _module_from_recipe(recipe_json: str, imports: list[str]) -> torch.nn.Module:
+    """The architecture named by a JSON recipe, after importing ``imports``."""
+    _import_modules(imports)
     try:
         recipe = json.loads(recipe_json)
     except json.JSONDecodeError as err:
@@ -772,11 +1081,11 @@ def _check_inputs_from_file(path: str) -> torch.Tensor:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m equine.upgrade",
-        description="Rewrite a model file whose embedding model is TorchScript "
-        "(every file saved by an earlier EQUINE release) as a data-only file. "
-        "Only upgrade files you trust: the file is unpickled without "
-        "restrictions and its TorchScript archive is loaded, either of which can "
-        "run code embedded in it.",
+        description="Rewrite a model file from an earlier EQUINE version in the "
+        "current format. A file whose embedding is TorchScript (every file saved by "
+        "EQUINE 0.1.x) needs --recipe. Only upgrade such files if you trust them: "
+        "the file is unpickled without restrictions and its TorchScript archive is "
+        "loaded, either of which can run code embedded in it.",
     )
     parser.add_argument("path", help="the model file to upgrade")
     parser.add_argument(
@@ -795,7 +1104,8 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         metavar="MODULE",
         help="import MODULE first, so the architectures it registers are known "
-        "(repeatable)",
+        "(repeatable); needed when the file's recipe or --recipe names an "
+        "architecture that EQUINE does not ship",
     )
     comparison = parser.add_mutually_exclusive_group()
     comparison.add_argument(
@@ -815,42 +1125,41 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            checkpoint = _read_safely(args.path)
-            if checkpoint is not None and not _holds_torchscript(checkpoint):
-                print(f"{args.path} is already in the current format; nothing written.")
-                return 0
-            if args.recipe is None:
-                raise ValueError(
-                    "--recipe is required: the file's embedding is TorchScript, so "
-                    "the upgrade needs the registered architecture to rebuild it."
-                )
-            module = _module_from_recipe(args.recipe, args.imports)
-            check_inputs = (
-                None
-                if args.check_inputs is None
-                else _check_inputs_from_file(args.check_inputs)
+        if _read_safely(args.path) is not None:
+            print(f"{args.path} is already in the current format; nothing written.")
+            return 0
+        if args.recipe is None:
+            raise ValueError(
+                "--recipe is required: the file's embedding is TorchScript, so "
+                "the upgrade needs the registered architecture to rebuild it."
             )
-            _require_arguments(
-                module, check_inputs, _replaced_file(args.path, args.output)
-            )
-            if checkpoint is None:
-                checkpoint = _read_legacy(args.path)
-            written, notes = _upgrade(
-                args.path, checkpoint, module, args.output, check_inputs, args.no_check
-            )
+        module = _module_from_recipe(args.recipe, args.imports)
+        check_inputs = (
+            None
+            if args.check_inputs is None
+            else _check_inputs_from_file(args.check_inputs)
+        )
+        _require_arguments(module, check_inputs, _replaced_file(args.path, args.output))
+        checkpoint = _read_legacy(args.path)
+        written, notes = _upgrade(
+            args.path, checkpoint, module, args.output, check_inputs, args.no_check
+        )
     except (ValueError, OSError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 1
     for note in notes:
         print(f"note: {note}", file=sys.stderr)
-    if written == args.path:
-        print(f"Upgraded {args.path} in place.")
-    else:
-        print(f"Upgraded {args.path} -> {written}")
+    print(_upgraded(args.path, written))
     print(_DEPRECATION, file=sys.stderr)
     return 0
+
+
+def _upgraded(path: str, written: str) -> str:
+    return (
+        f"Upgraded {path} in place."
+        if written == path
+        else f"Upgraded {path} -> {written}"
+    )
 
 
 if __name__ == "__main__":

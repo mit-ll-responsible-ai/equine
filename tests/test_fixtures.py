@@ -1,26 +1,32 @@
 # Copyright 2024, MASSACHUSETTS INSTITUTE OF TECHNOLOGY
 # Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
 # SPDX-License-Identifier: MIT
-"""Cross-version compatibility: files saved by an earlier code version keep
-loading and keep producing the same predictions.
+"""Cross-version compatibility: files saved by an earlier code version load, or are
+upgraded with ``equine.upgrade``, and keep producing the same predictions.
 
-tests/fixtures/*_v2*.eq are fixed format-version-2, float32 files, built by
-the ``fixture_*`` functions in golden_data.
+tests/fixtures/*_v4*.eq are fixed format-4, float32 files saved from the recipes
+of the ``fixture_*`` functions in golden_data; they are checked as stored. tests/fixtures/*_0_1_8.eq are files
+saved by EQUINE 0.1.8's own save(), with the script in golden_data's
+``FIXTURES_0_1_8_SCRIPT``; their test upgrades a copy.
 
-expected.json records each file's SHA-256, asserted before loading. It
-also records the persisted metadata (names, temperature, model type), which
-is asserted after load.
+expected.json records each file's SHA-256, asserted before the file is read, and
+its predictions on ``fixture_query_batch()``. For the format-4 files it also
+records the persisted metadata (names, temperature, model type), which is asserted
+after load.
 """
 
 import hashlib
 import json
 import os
+import shutil
 
 import pytest
 import torch
-from golden_data import fixture_query_batch
+from golden_data import fixture_dataset, fixture_query_batch
 
 import equine as eq
+from equine import _model_file
+from equine.upgrade import upgrade_model_file
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 with open(os.path.join(FIXTURES, "expected.json")) as f:
@@ -31,6 +37,7 @@ METADATA_ACCESSORS = {
     "feature_names": lambda model: model.get_feature_names(),
     "label_names": lambda model: model.get_label_names(),
     "temperature": lambda model: float(model.temperature),
+    "init_temperature": lambda model: model.init_temperature,
     "modelType": lambda model: model.train_summary["modelType"],
     "cov_type": lambda model: model.cov_type.value,
     "relative_mahal": lambda model: model.relative_mahal,
@@ -38,24 +45,35 @@ METADATA_ACCESSORS = {
 }
 
 # expected.json key -> (fixture file, class). The *_nondefault fixtures carry
-# every non-default setting a version-2 file persists (names, temperature, and
-# for the Protonet a full covariance and absolute Mahalanobis distance). The
-# Protonet fixtures hold no ood_distance setting and load as "rmd_sqrt".
+# non-default settings (names, temperature, and for the Protonet a full covariance
+# and absolute Mahalanobis distance). The Protonet fixtures hold no ood_distance
+# setting and load as "rmd_sqrt".
 FIXTURE_FILES = {
-    "protonet": ("protonet_v2.eq", eq.EquineProtonet),
-    "gp": ("gp_v2.eq", eq.EquineGP),
-    "protonet_nondefault": ("protonet_v2_nondefault.eq", eq.EquineProtonet),
-    "gp_nondefault": ("gp_v2_nondefault.eq", eq.EquineGP),
+    "protonet": ("protonet_v4.eq", eq.EquineProtonet),
+    "gp": ("gp_v4.eq", eq.EquineGP),
+    "protonet_nondefault": ("protonet_v4_nondefault.eq", eq.EquineProtonet),
+    "gp_nondefault": ("gp_v4_nondefault.eq", eq.EquineGP),
+}
+
+# expected.json key -> (file saved by EQUINE 0.1.8, class). Each file's TorchScript
+# embedding has the layers of equine.MLP(6, [16], 3).
+FIXTURES_0_1_8 = {
+    "protonet_0_1_8": ("protonet_0_1_8.eq", eq.EquineProtonet),
+    "gp_0_1_8": ("gp_0_1_8.eq", eq.EquineGP),
 }
 
 
+def _fixture(filename: str) -> str:
+    """The path of the committed fixture ``filename``."""
+    return os.path.join(FIXTURES, filename)
+
+
 @pytest.mark.parametrize("name", list(FIXTURE_FILES))
-def test_v2_fixture_loads_and_predicts_the_same(name) -> None:
+def test_v4_fixture_loads_and_predicts_the_same(name) -> None:
     filename, cls = FIXTURE_FILES[name]
-    path = os.path.join(FIXTURES, filename)
-    with open(path, "rb") as f:
+    with open(_fixture(filename), "rb") as f:
         assert hashlib.sha256(f.read()).hexdigest() == EXPECTED[name]["sha256"]
-    model = eq.load_equine_model(path)
+    model = eq.load_equine_model(_fixture(filename))
     assert isinstance(model, cls)
     for key, expected in EXPECTED[name]["metadata"].items():
         assert key in METADATA_ACCESSORS, f"no accessor for metadata key {key!r}"
@@ -70,6 +88,64 @@ def test_v2_fixture_loads_and_predicts_the_same(name) -> None:
     assert torch.allclose(
         out.ood_scores, torch.tensor(EXPECTED[name]["ood_scores"]), atol=1e-5, rtol=0
     )
+
+
+@pytest.mark.parametrize("name", ["protonet", "protonet_nondefault"])
+def test_v4_protonet_fixture_without_head_weights_loads_the_identity_head(name) -> None:
+    """The format-4 Protonet fixtures hold no head weights; each loads with the
+    identity head."""
+    path = _fixture(FIXTURE_FILES[name][0])
+    assert _model_file.read(path)["model_head_save"] == {}
+    head = eq.load_equine_model(path).model.model_head
+    assert isinstance(head, torch.nn.Linear)
+    assert torch.equal(head.weight, torch.eye(3))
+    assert torch.equal(head.bias, torch.zeros(3))
+
+
+@pytest.mark.parametrize("name", list(FIXTURES_0_1_8))
+def test_0_1_8_fixture_upgrades_and_predicts_the_same(name, tmp_path) -> None:
+    """A file saved by EQUINE 0.1.8, upgraded with the architecture of its embedding,
+    predicts what the 0.1.8 model predicted. The upgraded file holds the calibrated
+    temperature (1.0 in both files) as a float32 tensor, the constructor's
+    init_temperature 1.0, and for an EquineGP the inverse of its precision matrix
+    plus a jitter of 1e-7 as its covariance."""
+    filename, cls = FIXTURES_0_1_8[name]
+    with open(_fixture(filename), "rb") as f:
+        assert hashlib.sha256(f.read()).hexdigest() == EXPECTED[name]["sha256"]
+    path = str(tmp_path / filename)
+    shutil.copy(_fixture(filename), path)
+    with pytest.warns(FutureWarning, match="deprecated"):
+        assert upgrade_model_file(path, eq.MLP(6, [16], 3)) == path
+    upgraded = _model_file.read(path)
+    assert torch.equal(upgraded["temperature"], torch.ones(1, dtype=torch.float32))
+    assert upgraded["settings"]["init_temperature"] == 1.0
+    if cls is eq.EquineGP:
+        laplace = upgraded["laplace_model_save"]
+        precision = laplace["precision"].double()
+        inverse = torch.linalg.inv(precision + 1e-7 * torch.eye(len(precision)))
+        assert torch.allclose(
+            laplace["covariance"].double(), inverse, atol=1e-5, rtol=0
+        )
+    model = eq.load_equine_model(path)
+    assert isinstance(model, cls)
+    out = model.predict(fixture_query_batch())
+    # rtol=0: atol is the whole bound.
+    assert torch.allclose(
+        out.classes, torch.tensor(EXPECTED[name]["classes"]), atol=1e-5, rtol=0
+    )
+    assert torch.allclose(
+        out.ood_scores, torch.tensor(EXPECTED[name]["ood_scores"]), atol=1e-5, rtol=0
+    )
+
+
+@pytest.mark.parametrize("name", list(FIXTURES_0_1_8))
+def test_0_1_8_fixture_is_refused_with_legacy_format_error(name) -> None:
+    """The model loaders refuse a file saved by EQUINE 0.1.8 with
+    ``equine.LegacyFormatError``, naming the upgrade."""
+    filename, cls = FIXTURES_0_1_8[name]
+    for load in (eq.load_equine_model, cls.load):
+        with pytest.raises(eq.LegacyFormatError, match="python -m equine.upgrade"):
+            load(_fixture(filename))
 
 
 class _ProtonetWithoutOodDistance(eq.EquineProtonet):
@@ -97,31 +173,33 @@ class _ProtonetWithoutOodDistance(eq.EquineProtonet):
         )
 
 
-def test_v2_fixture_loads_into_a_subclass_without_ood_distance() -> None:
-    """A subclass whose ``__init__`` does not take ``ood_distance`` loads a file
-    without the setting, which scores with ``"rmd_sqrt"``."""
-    path = os.path.join(FIXTURES, "protonet_v2.eq")
-    model = _ProtonetWithoutOodDistance.load(path)
-    assert model.ood_distance == "rmd_sqrt"
-    out = model.predict(fixture_query_batch())
-    assert torch.allclose(
-        out.ood_scores,
-        torch.tensor(EXPECTED["protonet"]["ood_scores"]),
-        atol=1e-5,
-        rtol=0,
-    )
-
-
 def test_subclass_without_ood_distance_refuses_a_file_with_the_setting(
     tmp_path,
 ) -> None:
-    """A file that holds ``ood_distance`` needs a class whose ``__init__`` takes
-    it, as for every saved setting."""
-    model = _ProtonetWithoutOodDistance.load(os.path.join(FIXTURES, "protonet_v2.eq"))
+    """A file that holds ``ood_distance`` is refused by a subclass whose
+    ``__init__`` does not take it, naming the parameter and the repair; a subclass
+    that takes it and passes it on loads the file and predicts as the model. A
+    file that also holds ``embedding_model`` gets the refusal of keys the class
+    does not accept."""
+    model = _ProtonetWithoutOodDistance.load(_fixture("protonet_v4.eq"))
     path = str(tmp_path / "saved.eq")
     model.save(path)
-    assert torch.load(path, weights_only=True)["settings"]["ood_distance"] == "rmd_sqrt"
-    with pytest.raises(ValueError, match="does not accept, e.g. 'ood_distance'"):
+    assert _model_file.read(path)["settings"]["ood_distance"] == "rmd_sqrt"
+    with pytest.raises(
+        ValueError,
+        match=r"^_ProtonetWithoutOodDistance.__init__ does not take 'ood_distance', "
+        r".*; add each to _ProtonetWithoutOodDistance.__init__ and pass it on to "
+        r"EquineProtonet.__init__\.$",
+    ):
+        _ProtonetWithoutOodDistance.load(path)
+    expected = model.predict(fixture_query_batch())
+    output = _ProtonetRequiringOodDistance.load(path).predict(fixture_query_batch())
+    assert torch.equal(output.classes, expected.classes)
+    assert torch.equal(output.ood_scores, expected.ood_scores)
+    checkpoint = _model_file.read(path)
+    checkpoint["settings"]["embedding_model"] = 1
+    _model_file.write(path, checkpoint)
+    with pytest.raises(ValueError, match="does not accept, e.g. 'embedding_model'"):
         _ProtonetWithoutOodDistance.load(path)
 
 
@@ -148,8 +226,9 @@ def test_subclass_requiring_ood_distance_receives_the_files_value(
 ) -> None:
     """A subclass whose ``__init__`` requires ``ood_distance`` receives the value a
     file holds."""
-    model = eq.EquineProtonet.load(os.path.join(FIXTURES, "protonet_v2.eq"))
+    model = eq.EquineProtonet.load(_fixture("protonet_v4.eq"))
     model.ood_distance = ood_distance
+    model.update_support(*fixture_dataset().tensors, calib_frac=0.2)
     path = str(tmp_path / "saved.eq")
     model.save(path)
     loaded = _ProtonetRequiringOodDistance.load(path)
@@ -183,19 +262,6 @@ class _ProtonetSwallowingKwargs(eq.EquineProtonet):
         )
 
 
-def test_subclass_swallowing_kwargs_scores_with_the_files_statistic() -> None:
-    """A subclass whose ``**kwargs`` drops ``ood_distance`` still scores a file
-    without the setting with ``"rmd_sqrt"``."""
-    path = os.path.join(FIXTURES, "protonet_v2.eq")
-    model = _ProtonetSwallowingKwargs.load(path)
-    assert model.ood_distance == "rmd_sqrt"
-    queries = fixture_query_batch()
-    assert torch.equal(
-        model.predict(queries).ood_scores,
-        eq.EquineProtonet.load(path).predict(queries).ood_scores,
-    )
-
-
 class _PassThroughProtonet(_ProtonetWithoutOodDistance):
     """A subclass that passes ``*args`` and ``**kwargs`` to a parent whose
     ``__init__`` does not take ``ood_distance``."""
@@ -204,13 +270,17 @@ class _PassThroughProtonet(_ProtonetWithoutOodDistance):
         super().__init__(*args, **kwargs)
 
 
-def test_pass_through_subclass_of_a_narrow_parent_loads_a_file_without_the_setting() -> (
-    None
-):
-    """A ``*args, **kwargs`` subclass of a class whose ``__init__`` does not take
-    ``ood_distance`` loads a file without the setting."""
-    path = os.path.join(FIXTURES, "protonet_v2.eq")
-    model = _PassThroughProtonet.load(path)
+@pytest.mark.parametrize(
+    "cls",
+    [_ProtonetWithoutOodDistance, _ProtonetSwallowingKwargs, _PassThroughProtonet],
+    ids=["without-ood-distance", "swallowing-kwargs", "pass-through"],
+)
+def test_subclass_loads_a_file_without_ood_distance(cls) -> None:
+    """A subclass whose ``__init__`` does not take ``ood_distance``, whose
+    ``**kwargs`` drops it, or that passes ``*args, **kwargs`` to a parent that does
+    not take it loads a file without the setting and scores with ``"rmd_sqrt"``."""
+    path = _fixture("protonet_v4.eq")
+    model = cls.load(path)
     assert model.ood_distance == "rmd_sqrt"
     queries = fixture_query_batch()
     assert torch.equal(

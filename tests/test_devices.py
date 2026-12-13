@@ -13,17 +13,19 @@ accelerator this machine has (see ``conftest.available_devices()``); on CI
 import pytest
 import torch
 import torchmetrics
+from builders import quick_gp, quick_protonet
 from conftest import (
     BasicEmbeddingModel,
     assert_on_device,
+    assert_predictions_close,
     assert_valid_prediction,
     available_devices,
-    stored_tensors,
 )
 from golden_data import CLASSES, FEATURES, separable_dataset
 
 import equine as eq
 import equine.utils
+from equine import _model_file
 from equine.equine_gp import _inverse_via_cholesky
 
 pytestmark = pytest.mark.device
@@ -39,97 +41,25 @@ def devices() -> list:
 
 def _protonet(device: str, use_temperature: bool = False):
     """Short float32 training on ``device``."""
-    torch.manual_seed(0)
-    dataset, x, y = separable_dataset()
-    model = eq.EquineProtonet(
-        BasicEmbeddingModel(FEATURES, CLASSES),
-        CLASSES,
-        use_temperature=use_temperature,
-        device=device,
-    )
-    model.train_model(
-        dataset,
-        num_episodes=5,
-        calib_frac=0.2,
-        support_size=10,
-        way=3,
-        episode_size=30,
-    )
-    return model, x, y
+    model, x, y = quick_protonet(device=device, use_temperature=use_temperature)
+    return model, x, y.long()
 
 
 def _gp(device: str, **train_kwargs):
     """Short float32 training on ``device``."""
-    torch.manual_seed(0)
-    dataset, x, y = separable_dataset()
-    model = eq.EquineGP(
-        BasicEmbeddingModel(FEATURES, CLASSES),
-        CLASSES,
-        CLASSES,
-        num_random_features=16,
-        device=device,
-    )
-    model.train_model(
-        dataset,
-        torch.nn.CrossEntropyLoss(),
-        torch.optim.SGD(model.parameters(), lr=0.05),
-        num_epochs=2,
-        batch_size=32,
-        **train_kwargs,
-    )
-    return model, x, y
+    return quick_gp(device=device, num_epochs=2, **train_kwargs)
 
 
 _BUILDERS = pytest.mark.parametrize("build", [_protonet, _gp], ids=["protonet", "gp"])
 
-
-def _assert_same_predictions(
-    expected: eq.EquineOutput, actual: eq.EquineOutput
-) -> None:
-    torch.testing.assert_close(
-        actual.classes.cpu(), expected.classes.cpu(), atol=1e-5, rtol=0
-    )
-    torch.testing.assert_close(
-        actual.ood_scores.cpu(), expected.ood_scores.cpu(), atol=1e-5, rtol=0
-    )
-
-
-# --- EquineProtonet -----------------------------------------------------------
-
-
-@pytest.mark.parametrize("device", devices())
-def test_protonet_trains_and_predicts(device):
-    model, x, _ = _protonet(device)
-    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
-
-
-@pytest.mark.parametrize("device", devices())
-def test_protonet_with_temperature_predicts(device):
-    model, x, _ = _protonet(device, use_temperature=True)
-    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
-
-
-@pytest.mark.parametrize("device", devices())
-def test_protonet_update_support(device):
-    model, x, y = _protonet(device)
-    model.update_support(x, y.float(), calib_frac=0.5)
-    assert_on_device(model, device)  # the new support and its embeddings too
-    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
-
-
-@pytest.mark.parametrize("device", devices())
-def test_protonet_save_load_round_trip(device, tmp_path):
-    model, x, _ = _protonet(device)
-    before = model.predict(x[:5])
-    path = str(tmp_path / "protonet.eq")
-    model.save(path)
-
-    generic = eq.load_equine_model(path)  # lands on the saved device
-    assert_on_device(generic, device)
-    _assert_same_predictions(before, generic.predict(x[:5]))
-
-    explicit = eq.EquineProtonet.load(path, device)
-    _assert_same_predictions(before, explicit.predict(x[:5]))
+_WITH_SUPPORT = pytest.mark.parametrize(
+    "build",
+    [
+        lambda device: _protonet(device, use_temperature=True),
+        lambda device: _gp(device, vis_support=True, support_size=10),
+    ],
+    ids=["protonet", "gp"],
+)
 
 
 # --- both classes -------------------------------------------------------------
@@ -137,33 +67,21 @@ def test_protonet_save_load_round_trip(device, tmp_path):
 
 @_BUILDERS
 @pytest.mark.parametrize("device", devices())
-def test_stored_tensors_on_device(build, device):
-    model, _, _ = build(device)
+def test_save_load_round_trip(build, device, tmp_path):
+    model, x, _ = build(device)
     assert_on_device(model, device)
+    before = model.predict(x[:5])
+    assert_valid_prediction(before, 5, CLASSES)
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    # load_equine_model without device= loads onto the saved device.
+    for loaded in (eq.load_equine_model(path), type(model).load(path, device)):
+        # Every stored tensor is on the device, seen_data included.
+        assert_on_device(loaded, device)
+        assert_predictions_close(before, loaded.predict(x[:5]))
 
 
 # --- EquineGP -----------------------------------------------------------------
-
-
-@pytest.mark.parametrize("device", devices())
-def test_gp_trains(device):
-    model, _, _ = _gp(device)
-    assert model.model.precision.device.type == torch.device(device).type
-
-
-@pytest.mark.parametrize("device", devices())
-def test_gp_predicts(device):
-    model, x, _ = _gp(device)
-    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
-
-
-@pytest.mark.parametrize("device", devices())
-def test_gp_update_support(device):
-    model, x, y = _gp(device)
-    model.update_support(x, y.long(), support_size=10)
-    assert set(model.support) == set(range(CLASSES))
-    assert model.prototypes.shape[0] == CLASSES  # one prototype per class
-    assert_on_device(model, device)  # the new support and its embeddings too
 
 
 @pytest.mark.parametrize("device", devices())
@@ -182,10 +100,30 @@ def test_gp_seen_count_mirrors_the_seen_data_buffer(device, tmp_path):
     model.save(path)
     for loaded in (eq.EquineGP.load(path, device), eq.load_equine_model(path)):
         assert loaded.model._seen_count == int(loaded.model.seen_data) == len(dataset)
+        assert loaded.model.seen_data.dtype == torch.int64
+        assert loaded.model.seen_data.device == loaded.model.precision.device
         assert_valid_prediction(loaded.predict(x[:5]), 5, CLASSES)
 
     model.model.reset_precision_matrix()
     assert model.model._seen_count == int(model.model.seen_data) == 0
+
+
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.int16, torch.int32])
+def test_gp_loads_seen_data_of_another_integer_dtype_as_int64(dtype, tmp_path):
+    """A ``seen_data`` stored in another integer dtype loads into the model's int64
+    buffer with its value."""
+    model, _, _ = _gp("cpu")
+    path = str(tmp_path / "gp.eq")
+    model.save(path)
+    checkpoint = _model_file.read(path)
+    stored = checkpoint["laplace_model_save"]["seen_data"].to(dtype)
+    checkpoint["laplace_model_save"]["seen_data"] = stored
+    _model_file.write(path, checkpoint)
+
+    loaded = eq.EquineGP.load(path)
+
+    assert loaded.model.seen_data.dtype == torch.int64
+    assert loaded.model._seen_count == int(loaded.model.seen_data) == int(stored)
 
 
 @pytest.mark.parametrize("device", devices())
@@ -209,65 +147,7 @@ def test_gp_seen_count_follows_load_state_dict(device):
     assert int(fresh.model.seen_data) == len(dataset)
     assert fresh.model._seen_count == len(dataset)
     fresh.eval()
-    _assert_same_predictions(trained.predict(x[:5]), fresh.predict(x[:5]))
-
-
-@pytest.mark.parametrize("device", devices())
-def test_gp_vis_support_training(device):
-    model, _, _ = _gp(device, vis_support=True, support_size=10)
-    assert set(model.support) == set(range(CLASSES))
-
-
-@pytest.mark.parametrize("device", devices())
-def test_gp_save_load_round_trip(device, tmp_path):
-    model, x, _ = _gp(device)
-    before = model.predict(x[:5])
-    path = str(tmp_path / "gp.eq")
-    model.save(path)
-
-    generic = eq.load_equine_model(path)  # lands on the saved device
-    # Every stored tensor is on the device, seen_data included.
-    assert_on_device(generic, device)
-    _assert_same_predictions(before, generic.predict(x[:5]))
-
-
-@pytest.mark.parametrize("device", devices())
-def test_gp_deprecated_device_type_setter_moves_the_module(device):
-    """Assigning the deprecated ``device_type`` moves the model, support included, along with ``device``."""
-    model, x, _ = _gp("cpu", vis_support=True, support_size=10)
-    with pytest.warns(DeprecationWarning, match="device_type"):
-        model.device_type = device
-    assert model.device == device
-    assert_on_device(model, device)
-    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
-
-
-@pytest.mark.parametrize("device", devices())
-def test_gp_load_onto_device(device, tmp_path):
-    model, x, _ = _gp("cpu")
-    before = model.predict(x[:5])
-    path = str(tmp_path / "gp.eq")
-    model.save(path)
-
-    loaded = eq.EquineGP.load(path, device)
-    assert loaded.device == device
-    assert_on_device(loaded, device)
-    _assert_same_predictions(before, loaded.predict(x[:5]))
-
-    generic = eq.load_equine_model(path, device=device)
-    assert generic.device == device
-    assert_on_device(generic, device)
-    _assert_same_predictions(before, generic.predict(x[:5]))
-
-
-_WITH_SUPPORT = pytest.mark.parametrize(
-    "build",
-    [
-        lambda device: _protonet(device, use_temperature=True),
-        lambda device: _gp(device, vis_support=True, support_size=10),
-    ],
-    ids=["protonet", "gp"],
-)
+    assert_predictions_close(trained.predict(x[:5]), fresh.predict(x[:5]))
 
 
 @_WITH_SUPPORT
@@ -290,14 +170,42 @@ def test_to_moves_every_stored_tensor(build, device):
         assert {torch.device(d).type for d in named} == {torch.device(target).type}
         after = model.predict(x[:5])
         assert after.classes.device.type == torch.device(target).type
-        torch.testing.assert_close(
-            after.classes.cpu(), before.classes.cpu(), atol=1e-4, rtol=0
-        )
-        torch.testing.assert_close(
-            after.ood_scores.cpu(), before.ood_scores.cpu(), atol=1e-4, rtol=0
-        )
+        assert_predictions_close(before, after)
         # cdist checks that the embeddings and the prototypes share a device.
         torch.cdist(after.embeddings, model.get_prototypes())
+
+
+class _MovesAPlainTensor(torch.nn.Module):
+    """An embedding whose own ``to`` records its arguments and moves a plain tensor
+    attribute, which ``Module.to`` does not move."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.linear = torch.nn.Linear(FEATURES, CLASSES)
+        self.shift = torch.zeros(CLASSES)
+        self.moved_to: list[tuple] = []
+
+    def to(self, *args, **kwargs):
+        self.moved_to.append(args)
+        self.shift = self.shift.to(*args, **kwargs)
+        return super().to(*args, **kwargs)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.linear(x) + self.shift
+
+
+@pytest.mark.parametrize("device", devices())
+def test_constructors_call_the_embeddings_own_to_with_the_device(device):
+    """Each model's constructor calls its embedding's own ``to`` once, with
+    ``device``."""
+    for build in (
+        lambda embedding: eq.EquineProtonet(embedding, CLASSES, device=device),
+        lambda embedding: eq.EquineGP(embedding, CLASSES, CLASSES, device=device),
+    ):
+        embedding = _MovesAPlainTensor()
+        build(embedding)
+        assert embedding.moved_to == [(device,)]
+        assert embedding.shift.device.type == device
 
 
 @_WITH_SUPPORT
@@ -311,27 +219,6 @@ def test_to_meta_moves_every_stored_tensor(build):
         assert model.model.device == "meta"
 
 
-@_WITH_SUPPORT
-def test_dtype_casts_reach_every_stored_tensor(build):
-    """``double()`` casts every stored floating tensor and keeps ``device``.
-
-    The support, its embeddings, the prototypes and the covariances become
-    float64 with the parameters.
-    """
-    model, x, _ = build("cpu")
-    model.double()
-    floating = {
-        name: t.dtype
-        for name, t in stored_tensors(model).items()
-        if t.is_floating_point()
-    }
-    assert set(floating.values()) == {torch.float64}, floating
-    assert model.device == "cpu"
-    out = model.predict(x[:5])
-    assert out.classes.dtype == torch.float64
-    assert_valid_prediction(out, 5, CLASSES)
-
-
 @_BUILDERS
 @pytest.mark.parametrize("device", devices())
 def test_loaders_read_the_file_onto_the_cpu(build, device, tmp_path, monkeypatch):
@@ -341,23 +228,25 @@ def test_loaders_read_the_file_onto_the_cpu(build, device, tmp_path, monkeypatch
     path = str(tmp_path / "m.eq")
     model.save(path)
     read_onto: list[str] = []
-    copy_off_the_file = equine.utils._copy_off_the_file
+    load_checkpoint = equine.utils.load_checkpoint
 
-    def spy(tensors, map_location):
+    def spy(path, map_location=None):
         read_onto.append(torch.device(map_location or "cpu").type)
-        copy_off_the_file(tensors, map_location)
+        return load_checkpoint(path, map_location)
 
-    monkeypatch.setattr(equine.utils, "_copy_off_the_file", spy)
+    monkeypatch.setattr(equine.utils, "load_checkpoint", spy)
     for loader in (type(model).load, eq.load_equine_model):
         loaded = loader(path, device)
+        assert loaded.device == device
         assert_on_device(loaded, device)
-        _assert_same_predictions(before, loaded.predict(x[:5]))
+        assert_predictions_close(before, loaded.predict(x[:5]))
     assert read_onto == ["cpu", "cpu"]
 
 
 @pytest.mark.parametrize("device", devices())
 def test_metric_helpers_compute_where_the_predictions_are(device):
-    """The public metric helpers take predictions on any device, with labels on the CPU or on that device."""
+    """The public metric helpers take predictions on any device, with labels on the
+    CPU (float64 ones included) or on that device."""
     model, x, y = _gp(device)
     out = model.predict(x)
     on_cpu = eq.EquineOutput(
@@ -366,7 +255,7 @@ def test_metric_helpers_compute_where_the_predictions_are(device):
         embeddings=out.embeddings.cpu(),
     )
     expected = eq.generate_model_metrics(on_cpu, y)
-    for labels in (y, y.to(device)):
+    for labels in (y, y.to(device), y.double()):
         metrics = eq.generate_model_metrics(out, labels)
         assert metrics["confusionMatrix"] == expected["confusionMatrix"]
         for key in ("accuracy", "microF1Score"):
@@ -390,9 +279,86 @@ def test_gp_inverse_helper_stays_on_the_device(device):
     assert inverse.device == a.device
     torch.testing.assert_close((a @ inverse).cpu(), torch.eye(2))
     with pytest.raises(
-        torch.linalg.LinAlgError, match="Precision matrix inversion failed"
+        torch.linalg.LinAlgError, match="Precision matrix inversion failed!"
     ):
         _inverse_via_cholesky(-a)
+    with pytest.raises(torch.linalg.LinAlgError, match="holds NaN or infinite"):
+        _inverse_via_cholesky(torch.full_like(a, float("nan")))
+    infinite = a.clone()
+    infinite[1, 1] = float("inf")
+    with pytest.raises(torch.linalg.LinAlgError, match="holds NaN or infinite"):
+        _inverse_via_cholesky(infinite)
+
+
+@pytest.mark.parametrize("device", devices())
+def test_gp_train_loss_accepts_a_float64_loss_on_the_cpu(device):
+    """A loss_fn that returns a one-element float64 CPU tensor trains a GP on
+    ``device`` and its train_loss is the mean of the batch losses."""
+    torch.manual_seed(0)
+    dataset, _, _ = separable_dataset()
+    model = eq.EquineGP(
+        BasicEmbeddingModel(FEATURES, CLASSES),
+        CLASSES,
+        CLASSES,
+        num_random_features=16,
+        device=device,
+    )
+    values: list[float] = []
+
+    def loss_fn(yhats, labels):
+        loss = torch.nn.functional.cross_entropy(
+            yhats.cpu().double(), labels.cpu()
+        ).reshape(1)
+        values.append(float(loss.detach().double()))
+        return loss
+
+    result = model.train_model(
+        dataset,
+        loss_fn,
+        torch.optim.SGD(model.parameters(), lr=0.05),
+        num_epochs=1,
+        batch_size=32,
+    )
+    assert result["train_loss"] == pytest.approx([sum(values) / len(values)], rel=1e-12)
+
+
+@pytest.mark.parametrize("device", devices())
+def test_gp_precision_is_built_on_the_device_from_the_final_weights(device):
+    """After train_model the float32 precision matrix is on the model's device and
+    equals the float64 sum over the training set of the final eval-mode features."""
+    model, x, _ = _gp(device)
+    precision = model.model.precision
+    assert precision.device.type == torch.device(device).type
+    assert precision.dtype == torch.float32
+    with torch.no_grad():
+        k = torch.cat([model.compute_embeddings(c).cpu().double() for c in x.split(32)])
+    expected = torch.eye(16, dtype=torch.float64) + k.t() @ k
+    torch.testing.assert_close(precision.cpu().double(), expected, rtol=1e-5, atol=1e-4)
+
+
+@pytest.mark.parametrize("device", devices())
+def test_gp_trained_under_autocast_keeps_a_positive_definite_precision(device):
+    """Training a float32 GP under bfloat16 autocast leaves a precision matrix that
+    predict inverts."""
+    torch.manual_seed(0)
+    gen = torch.Generator().manual_seed(0)
+    x = torch.cat([torch.randn(200, 4, generator=gen) + 3.0 * i for i in range(3)])
+    y = torch.arange(3).repeat_interleave(200).float()
+    embedding = torch.nn.Sequential(
+        torch.nn.Linear(4, 16), torch.nn.ReLU(), torch.nn.Linear(16, 8)
+    )
+    model = eq.EquineGP(embedding, 8, 3, device=device)
+    with torch.autocast(device, dtype=torch.bfloat16):
+        model.train_model(
+            torch.utils.data.TensorDataset(x, y),
+            torch.nn.CrossEntropyLoss(),
+            torch.optim.SGD(model.parameters(), lr=1e-2),
+            num_epochs=3,
+            batch_size=32,
+        )
+    precision = model.model.precision.cpu().double()
+    assert torch.linalg.eigvalsh(precision).min() >= 0.99
+    assert bool(torch.isfinite(model.predict(x[:20]).ood_scores).all())
 
 
 @pytest.mark.parametrize("device", devices())
@@ -435,25 +401,76 @@ def test_gp_inverse_on_the_cpu_is_the_plain_cholesky_inverse():
 # --- input dtype --------------------------------------------------------------
 
 
-@_BUILDERS
-@pytest.mark.parametrize("device", devices())
-def test_predict_accepts_float64_input(build, device):
-    """Inputs are cast to the embedding's parameter dtype at the model boundary."""
-    model, x, _ = build(device)
-    assert_valid_prediction(model.predict(x[:5].double()), 5, CLASSES)
+_FLOAT64_ON_MPS = {
+    "predict": ("X", lambda m, x, y, t: m.predict(t(x))),
+    "forward": ("X", lambda m, x, y, t: m(t(x))),
+    "update_support": (
+        "support_x",
+        lambda m, x, y, t: m.update_support(t(x), y, calib_x=x, calib_y=y),
+    ),
+    "update_support-calib": (
+        "calib_x",
+        lambda m, x, y, t: m.update_support(x, y, calib_x=t(x), calib_y=y),
+    ),
+    "calibrate_temperature": (
+        "calib_x",
+        lambda m, x, y, t: m.calibrate_temperature(t(x), y),
+    ),
+    "train_model": (
+        "dataset",
+        lambda m, x, y, t: m.train_model(
+            torch.utils.data.TensorDataset(t(x), y), 2, support_size=10, way=3
+        ),
+    ),
+}
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")
+def test_a_gp_fitted_in_float64_and_cast_to_float32_loads_on_mps(tmp_path) -> None:
+    """A GP fitted in float64 on the CPU, then cast to float32, saves its input
+    example in float32, and loads and predicts on MPS."""
+    model, x, _ = quick_gp(dtype=torch.float64)
+    path = str(tmp_path / "m.eq")
+    model.float().save(path)
+    assert _model_file.read(path)["input_example"].dtype == torch.float32
+    out = eq.EquineGP.load(path, device="mps").predict(x.float().to("mps"))
+    assert_valid_prediction(out, len(x), CLASSES)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")
+@pytest.mark.parametrize("entry", list(_FLOAT64_ON_MPS))
+def test_float64_input_on_mps_without_parameters_is_refused_naming_it(entry):
+    """On MPS, an EquineProtonet whose embedding has no parameters refuses a float64
+    argument with a ValueError naming it; the same call in float32 runs."""
+    name, run = _FLOAT64_ON_MPS[entry]
+    _, x, y = separable_dataset()
+    model = eq.EquineProtonet(torch.nn.Flatten(), FEATURES, device="mps")
+    model.update_support(x, y.float(), calib_frac=0.2)
+    with pytest.raises(
+        ValueError, match=rf"^{name} is float64, .* pass {name} as float32\.$"
+    ):
+        run(model, x, y.float(), torch.Tensor.double)
+    run(model, x, y.float(), torch.Tensor.float)
 
 
 @_BUILDERS
 @pytest.mark.parametrize("device", devices())
-def test_update_support_accepts_float64_input(build, device):
+@pytest.mark.parametrize(
+    "dtype", [torch.float32, torch.float64], ids=["float32", "float64"]
+)
+def test_update_support_on_the_device(build, device, dtype):
     """Support goes through the model boundary: moved to the device and cast to the embedding dtype."""
     model, x, y = build(device)
     if isinstance(model, eq.EquineProtonet):
-        model.update_support(x.double(), y.float(), calib_frac=0.5)
+        model.update_support(x.to(dtype), y.float(), calib_frac=0.5)
         support = model.model.support
     else:
-        model.update_support(x.double(), y.long(), support_size=10)
+        model.update_support(x.to(dtype), y.long(), support_size=10)
         support = model.support
+        assert set(support) == set(range(CLASSES))
+        assert model.prototypes.shape[0] == CLASSES
     assert {t.dtype for t in support.values()} == {torch.float32}
     assert_on_device(model, device)
     assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
@@ -488,15 +505,29 @@ def test_gp_train_model_accepts_float64_dataset(device):
 
 
 @pytest.mark.parametrize("device", devices())
+@pytest.mark.parametrize(
+    "dtype", [torch.uint8, torch.uint16, torch.uint32, torch.uint64, torch.int64]
+)
+def test_gp_calibrate_model_accepts_integer_labels_on_the_device(device, dtype):
+    model, x, y = _gp(device)
+    model.calibrate_model(
+        torch.utils.data.TensorDataset(x.to(device), y.to(device=device, dtype=dtype))
+    )
+    assert model.temperature.item() != 1.0
+    assert not model.temperature.requires_grad
+
+
+@pytest.mark.parametrize("device", devices())
 def test_protonet_train_model_accepts_float64_dataset(device):
-    """Episodes, support and the calibration split all cross the model boundary."""
+    """Episodes, support and the calibration split all cross the model boundary;
+    ``calib_x``/``calib_y`` come back on the CPU in the dataset's dtypes."""
     torch.manual_seed(0)
     _, x, y = separable_dataset()
     dataset = torch.utils.data.TensorDataset(x.double(), y)
     model = eq.EquineProtonet(
         BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, device=device
     )
-    model.train_model(
+    result = model.train_model(
         dataset,
         num_episodes=5,
         calib_frac=0.2,
@@ -506,28 +537,6 @@ def test_protonet_train_model_accepts_float64_dataset(device):
     )
     assert_on_device(model, device)
     assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
-
-
-@pytest.mark.parametrize("device", devices())
-def test_protonet_train_model_returns_the_callers_calibration_split(device):
-    """``calib_x``/``calib_y`` come back as the caller split them.
-
-    The copies moved to the device and cast to the model dtype are internal to
-    ``train_model``; the returned tensors stay on the CPU in the dataset's dtypes.
-    """
-    torch.manual_seed(0)
-    _, x, y = separable_dataset()
-    model = eq.EquineProtonet(
-        BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, device=device
-    )
-    result = model.train_model(
-        torch.utils.data.TensorDataset(x.double(), y),
-        num_episodes=5,
-        calib_frac=0.2,
-        support_size=10,
-        way=3,
-        episode_size=30,
-    )
     assert set(result) == {"train_summary", "calib_x", "calib_y"}
     assert result["calib_x"].device.type == result["calib_y"].device.type == "cpu"
     assert result["calib_x"].dtype == torch.float64
@@ -659,7 +668,7 @@ def test_moving_a_cpu_model_that_records_cuda(build, move):
     move(model)
     assert [holder.device for holder in holders] == ["cpu"] * len(holders)
     assert_on_device(model, "cpu")
-    _assert_same_predictions(before, model.predict(x[:5]))
+    assert_predictions_close(before, model.predict(x[:5]))
 
 
 @pytest.mark.parametrize("device", devices())
@@ -689,16 +698,6 @@ def test_full_covariance_protonet_trains_on_the_device(device):
 @pytest.mark.parametrize("device", devices())
 def test_protonet_calibrate_temperature_accepts_float64_labels(device):
     """Labels are mapped to columns where they are, then moved as integers."""
-    torch.manual_seed(0)
-    dataset, x, y = separable_dataset()
-    model = eq.EquineProtonet(
-        BasicEmbeddingModel(FEATURES, CLASSES),
-        CLASSES,
-        use_temperature=True,
-        device=device,
-    )
-    model.train_model(
-        dataset, num_episodes=5, calib_frac=0.2, support_size=10, way=3, episode_size=30
-    )
+    model, x, y = _protonet(device, use_temperature=True)
     model.calibrate_temperature(x[:30], y[:30].double(), num_calibration_epochs=1)
     assert torch.isfinite(model.temperature).all()

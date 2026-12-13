@@ -8,6 +8,7 @@ file that stores its embedding as TorchScript is refused. The file-reading
 layer underneath (``load_checkpoint``) is tested in test_safe_loading.py.
 """
 
+import enum
 import os
 import pickle
 import subprocess
@@ -21,20 +22,21 @@ import pytest
 import torch
 from beartype.roar import BeartypeCallHintParamViolation
 from conftest import (
+    NEEDS_UINT16_SAVE,
     BasicEmbeddingModel,
-    _rewrite_zip,
+    archive_buffer,
     archive_tensor,
     assert_on_device,
+    assert_predictions_close,
     available_devices,
 )
-from golden_data import trained_protonet
+from golden_data import golden_dtype, separable_dataset, trained_protonet
 
 import equine as eq
 import equine.equine_gp
 import equine.equine_protonet
 import equine.utils
-from equine.equine_protonet import _kde_to_state
-from equine.registry import embedding_recipe
+from equine import _model_file
 
 
 class UnregisteredNet(torch.nn.Module):
@@ -82,6 +84,8 @@ TRAINERS = [
     pytest.param(train_protonet, eq.EquineProtonet, id="protonet"),
     pytest.param(train_gp, eq.EquineGP, id="gp"),
 ]
+_P = (train_protonet, eq.EquineProtonet)
+_G = (train_gp, eq.EquineGP)
 
 
 @pytest.fixture
@@ -101,20 +105,20 @@ def recipe_builds(monkeypatch) -> list[set[str]]:
 
 def _rewrite(path: str, **changes) -> dict:
     """Load a saved file, apply ``changes`` (a value of ``...`` deletes the key), save it back."""
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     for key, value in changes.items():
         if value is ...:
             del ckpt[key]
         else:
             ckpt[key] = value
-    torch.save(ckpt, path)
+    _model_file.write(path, ckpt)
     return ckpt
 
 
 def assert_same(a, b, X):
     oa, ob = a.predict(X[:8]), b.predict(X[:8])
-    assert torch.allclose(oa.classes, ob.classes, atol=1e-6)
-    assert torch.allclose(oa.ood_scores, ob.ood_scores, atol=1e-6)
+    assert torch.equal(oa.classes, ob.classes)
+    assert torch.equal(oa.ood_scores, ob.ood_scores)
 
 
 # --- data-only files -----------------------------------------------------------
@@ -129,10 +133,9 @@ def test_registered_embedding_saves_data_only_and_round_trips(
     path = str(tmp_path / "m.eq")
     model.save(path)
 
-    ckpt = torch.load(path, weights_only=True)  # must not raise
+    ckpt = _model_file.read(path)  # must not raise
     assert ckpt["equine_format_version"] == equine.utils.EQUINE_FORMAT_VERSION
     assert "contains_executable" not in ckpt and "embed_jit_save" not in ckpt
-    assert "embed_jit_save" not in ckpt
     assert ckpt["embedding_recipe"] == {
         "builder": "equine.tests.basic",
         "kwargs": {"tensor_dim": 6, "num_classes": 3},
@@ -149,15 +152,29 @@ def test_registered_embedding_saves_data_only_and_round_trips(
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
+def test_spectral_residual_mlp_saves_data_only_and_round_trips(
+    tmp_path, train, cls
+) -> None:
+    model, X = train(eq.SpectralResidualMLP(6, 8, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    ckpt = _model_file.read(path)  # must not raise
+    assert ckpt["embedding_recipe"]["builder"] == "equine.spectral_residual_mlp"
+    for reloaded in (cls.load(path), eq.load_equine_model(path)):
+        assert isinstance(reloaded.embedding_model, eq.SpectralResidualMLP)
+        assert_same(model, reloaded, X)
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
 def test_numpy_string_names_are_saved_as_plain_strings(tmp_path, train, cls) -> None:
-    """LabelEncoder.inverse_transform yields numpy strings, which the
-    weights-only unpickler refuses; save() must write plain str."""
+    """LabelEncoder.inverse_transform yields numpy strings, which a model file
+    does not store; save() must write plain str."""
     model, X = train(BasicEmbeddingModel(6, 3))
     model.label_names = [np.str_(name) for name in ("a", "b", "c")]
     model.feature_names = [np.str_(f"f{i}") for i in range(6)]
     path = str(tmp_path / "m.eq")
     model.save(path)
-    ckpt = torch.load(path, weights_only=True)  # must not raise
+    ckpt = _model_file.read(path)  # must not raise
     assert ckpt["label_names"] == ["a", "b", "c"]
     for loader in (cls.load, eq.load_equine_model):
         reloaded = loader(path)
@@ -188,25 +205,51 @@ def test_caller_supplied_architecture_overrides_recipe(tmp_path, train, cls) -> 
         assert len(str(err.value)) < 1000
 
 
-def test_protonet_load_onto_an_explicit_device_round_trips(tmp_path) -> None:
-    model, X = train_protonet(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    reloaded = eq.EquineProtonet.load(path, device="cpu")
-    assert reloaded.device == "cpu"
-    assert {p.device.type for p in reloaded.embedding_model.parameters()} == {"cpu"}
-    assert_same(model, reloaded, X)
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_pathlib_path_saves_and_loads(tmp_path, train, cls) -> None:
+    model, X = train(BasicEmbeddingModel(6, 3))
+    model.save(tmp_path / "m.eq")
+    for loader in (cls.load, eq.load_equine_model):
+        assert_same(model, loader(tmp_path / "m.eq"), X)
 
 
-def test_generic_loader_takes_a_device_for_a_gp_file(tmp_path) -> None:
-    model, X = train_gp(BasicEmbeddingModel(6, 3))
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_supplied_architecture_that_cannot_embed_the_support_is_named(
+    tmp_path, train, cls
+) -> None:
+    """An embedding_model whose weights fit the file but that raises on the file's
+    support is refused naming embedding_model and the repair, which loads."""
+
+    class Broken(eq.MLP):
+        def forward(self, x):
+            raise RuntimeError("cannot embed")
+
+    model, X = train(eq.MLP(6, [16], 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    reloaded = eq.load_equine_model(path, device="cpu")
-    assert isinstance(reloaded, eq.EquineGP)
-    assert reloaded.device == "cpu"
-    assert {p.device.type for p in reloaded.embedding_model.parameters()} == {"cpu"}
-    assert_same(model, reloaded, X)
+    for loader in (cls.load, eq.load_equine_model):
+        with pytest.raises(ValueError) as err:
+            loader(path, embedding_model=Broken(6, [16], 3))
+        assert str(err.value) == (
+            "The embedding_model could not embed the model file's support (RuntimeError: "
+            "cannot embed); pass an embedding_model that embeds it, or none to rebuild "
+            "the file's own."
+        )
+        assert_same(model, loader(path), X)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cpu:0"])
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_load_onto_an_explicit_device_round_trips(tmp_path, train, cls, device) -> None:
+    model, X = train(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    for loader in (cls.load, eq.load_equine_model):
+        reloaded = loader(path, device=device)
+        assert isinstance(reloaded, cls)
+        assert reloaded.device == device
+        assert {p.device.type for p in reloaded.embedding_model.parameters()} == {"cpu"}
+        assert_same(model, reloaded, X)
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
@@ -235,18 +278,6 @@ def test_requested_unavailable_device_is_refused(tmp_path, train, cls) -> None:
             ValueError, match="The requested device .* is not available on this machine"
         ):
             loader(path, device="cuda")
-
-
-@pytest.mark.parametrize("train, cls", TRAINERS)
-def test_requested_cpu_device_index_is_accepted(tmp_path, train, cls) -> None:
-    """``cpu:0`` loads like ``cpu``."""
-    model, X = train(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    for loader in (cls.load, eq.load_equine_model):
-        reloaded = loader(path, device="cpu:0")  # index 0 is always the CPU
-        assert reloaded.device == "cpu:0"
-        assert_same(model, reloaded, X)
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
@@ -296,13 +327,27 @@ def test_requested_mps_index_is_validated(tmp_path, train, cls) -> None:
             loader(path, device="mps:1")
         reloaded = loader(path, device="mps:0")
         assert reloaded.device == "mps:0"
-        expected, actual = model.predict(X[:8]), reloaded.predict(X[:8])
-        torch.testing.assert_close(
-            actual.classes.cpu(), expected.classes, atol=1e-4, rtol=0
-        )
-        torch.testing.assert_close(
-            actual.ood_scores.cpu(), expected.ood_scores, atol=1e-4, rtol=0
-        )
+        assert_predictions_close(model.predict(X[:8]), reloaded.predict(X[:8]))
+
+
+def test_a_float64_protonet_loads_under_a_float32_default_with_the_same_bits(
+    tmp_path,
+) -> None:
+    """A Protonet built, trained and saved under the float64 default loads under the
+    float32 default with the saving model's covariances and predictions, bit for
+    bit."""
+    model = trained_protonet()
+    path = str(tmp_path / "m.eq")
+    with golden_dtype():
+        x = separable_dataset()[1]
+        model.save(path)
+        expected = model.predict(x)
+    loaded = eq.EquineProtonet.load(path)
+    for name in ("covariance", "global_covariance"):
+        assert torch.equal(getattr(loaded.model, name), getattr(model.model, name))
+    output = loaded.predict(x)
+    assert torch.equal(output.classes, expected.classes)
+    assert torch.equal(output.ood_scores, expected.ood_scores)
 
 
 @pytest.mark.accelerator
@@ -335,13 +380,7 @@ def test_gp_saved_on_the_accelerator_loads_onto_cpu(tmp_path) -> None:
     ):
         assert loaded.device == "cpu"
         assert_on_device(loaded, "cpu")
-        actual = loaded.predict(X[:8])
-        torch.testing.assert_close(
-            actual.classes, expected.classes.cpu(), atol=1e-4, rtol=0
-        )
-        torch.testing.assert_close(
-            actual.ood_scores, expected.ood_scores.cpu(), atol=1e-4, rtol=0
-        )
+        assert_predictions_close(expected, loaded.predict(X[:8]))
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
@@ -358,13 +397,22 @@ def test_save_and_load_flags_are_keyword_only(tmp_path, train, cls) -> None:
         cls.load(path, None, True)  # type: ignore[misc]
     with pytest.raises(TypeError):
         eq.load_equine_model(path, None, True)  # type: ignore[misc]
-    # A positional True lands in the device slot: beartype refuses it on the
-    # class loaders, and the device check before the file is read refuses it on
-    # load_equine_model.
-    with pytest.raises(BeartypeCallHintParamViolation):
-        cls.load(path, True)  # type: ignore[misc]
+    # A positional True lands in the device slot: the device check before the
+    # file is read refuses it on load_equine_model.
     with pytest.raises(ValueError, match="not a torch device name"):
         eq.load_equine_model(path, True)  # type: ignore[misc]
+
+
+@pytest.mark.contracts
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_positional_device_flag_is_refused_by_beartype(tmp_path, train, cls) -> None:
+    """A positional ``True`` lands in the device slot of the class loaders, and
+    beartype refuses it."""
+    model, _ = train(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    with pytest.raises(BeartypeCallHintParamViolation):
+        cls.load(path, True)  # type: ignore[misc]
 
 
 # --- precision ---------------------------------------------------------------------
@@ -404,25 +452,342 @@ def _dtypes(module: torch.nn.Module) -> dict[str, torch.dtype]:
     return {name: tensor.dtype for name, tensor in module.state_dict().items()}
 
 
+def _trained(cls, dtype, **kwargs):
+    """A ``cls`` model built with ``kwargs``, cast to ``dtype`` as a whole and trained
+    on ``_dataset()`` in ``dtype``, and the inputs in ``dtype``."""
+    dataset, X = _dataset()
+    X = X.to(dtype)
+    dataset = torch.utils.data.TensorDataset(X, dataset.tensors[1])
+    if cls is eq.EquineProtonet:
+        model = eq.EquineProtonet(BasicEmbeddingModel(6, 3), 3, **kwargs).to(dtype)
+        model.train_model(
+            dataset,
+            num_episodes=5,
+            calib_frac=0.2,
+            support_size=10,
+            way=3,
+            episode_size=30,
+        )
+    else:
+        model = eq.EquineGP(
+            BasicEmbeddingModel(6, 3), 3, 3, num_random_features=16, **kwargs
+        ).to(dtype)
+        model.train_model(
+            dataset,
+            torch.nn.CrossEntropyLoss(),
+            torch.optim.SGD(model.parameters(), lr=0.001),
+            num_epochs=1,
+            batch_size=32,
+            vis_support=True,
+        )
+    return model, X
+
+
 @pytest.mark.parametrize(
-    "cls", [eq.EquineProtonet, eq.EquineGP], ids=["protonet", "gp"]
+    "cls, kwargs",
+    [(eq.EquineProtonet, {"use_temperature": True}), (eq.EquineGP, {})],
+    ids=["protonet", "gp"],
 )
-def test_float64_models_round_trip_at_their_precision(tmp_path, cls) -> None:
-    """The stored weights' dtypes are kept tensor by tensor; a trained float64
-    EquineGP keeps its precision matrix in float32."""
-    model, X = _train_in_float64(cls)
+def test_the_temperature_round_trips_in_its_dtype(tmp_path, cls, kwargs) -> None:
+    """A float64 model's temperature loads as the same float64 tensor, and the loaded
+    model reports the init_temperature it was built with."""
+    model, X = _trained(cls, torch.float64, init_temperature=2.0, **kwargs)
+    model.temperature.fill_(0.7543165962257562)
     expected = model.predict(X[:8])
-    assert expected.classes.dtype == torch.float64
     path = str(tmp_path / "m.eq")
     model.save(path)
     for reloaded in (cls.load(path), eq.load_equine_model(path)):
-        # The embedding, and EquineGP's Laplace head.
-        assert _dtypes(reloaded.model) == _dtypes(model.model)
+        assert reloaded.temperature.dtype == torch.float64
+        assert torch.equal(reloaded.temperature, model.temperature)
+        assert reloaded.init_temperature == 2.0
         output = reloaded.predict(X[:8])
         assert torch.equal(output.classes, expected.classes)
         assert torch.equal(output.ood_scores, expected.ood_scores)
-    if cls is eq.EquineGP:
-        assert _dtypes(model.model)["precision"] == torch.float32
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_file_temperature_that_save_does_not_write_is_refused(
+    tmp_path, train, cls
+) -> None:
+    """A temperature that is missing, not a floating-point tensor of shape (1,), not
+    finite, or not above 0, and an init_temperature that is not a finite number above
+    0, are refused, naming the repair; a file whose init_temperature and temperature
+    are 5e-4, below the constructor's floor, loads, saves and loads again."""
+    model, _ = train(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    tensor = "a tensor of dtype float32"
+    for value, held in [
+        ("0.5", "'0.5'"),
+        (0.5, "a float"),
+        (torch.ones(1, dtype=torch.int64), r"a tensor of dtype int64 and shape \(1,\)"),
+        (torch.ones(1, 1), rf"{tensor} and shape \(1, 1\)"),
+        (torch.tensor(1.0), rf"{tensor} and shape \(\)"),
+        (torch.full((1,), float("nan")), f"{tensor} holding nan"),
+        (torch.full((1,), float("inf")), f"{tensor} holding inf"),
+        (torch.zeros(1), f"{tensor} holding 0.0"),
+        (torch.full((1,), -1.0), f"{tensor} holding -1.0"),
+        (..., "missing"),
+    ]:
+        _rewrite(path, temperature=value)
+        for loader in (cls.load, eq.load_equine_model):
+            with pytest.raises(
+                ValueError,
+                match=rf"Model file's temperature must be .* but it is {held}.*Save the "
+                "model again",
+            ):
+                loader(path)
+    model.save(path)
+    stored = _model_file.read(path)["settings"]
+    for value, refusal in [
+        (
+            float("nan"),
+            "init_temperature must be a finite number above 0, but it is nan",
+        ),
+        (-1.0, "init_temperature must be a finite number above 0, but it is -1.0"),
+        (0.0, "init_temperature must be a finite number above 0, but it is 0.0"),
+        (True, r"settings\['init_temperature'\] must be a number; got a bool"),
+        ("1.0", r"settings\['init_temperature'\] must be a number; got '1.0'"),
+    ]:
+        _rewrite(path, settings={**stored, "init_temperature": value})
+        for loader in (cls.load, eq.load_equine_model):
+            with pytest.raises(ValueError, match=f"^Model file's {refusal}"):
+                loader(path)
+    model.save(path)
+    settings = {**_model_file.read(path)["settings"], "init_temperature": 5e-4}
+    _rewrite(path, settings=settings, temperature=torch.full((1,), 5e-4))
+    for _ in range(2):
+        loaded = eq.load_equine_model(path)
+        assert loaded.init_temperature == 5e-4
+        assert torch.equal(loaded.temperature, torch.full((1,), 5e-4))
+        loaded.save(path)
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_file_descriptor_given_as_the_path_is_refused_unread(
+    tmp_path, train, cls
+) -> None:
+    """save, the class's load, load_equine_model and load_checkpoint refuse a file
+    descriptor given as the path, naming the argument (beartype refuses it first for
+    save and load while contracts are on), and leave the descriptor open, unread and
+    the file unchanged; the path as a str loads."""
+    model, X = train(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    content = open(path, "rb").read()
+    typed = BeartypeCallHintParamViolation if __debug__ else ValueError
+    fd = os.open(path, os.O_RDWR)
+    try:
+        for call, name, error in [
+            (lambda: model.save(fd), "path", typed),
+            (lambda: cls.load(fd), "path", typed),
+            (lambda: eq.load_equine_model(fd), "model_path", ValueError),
+            (lambda: eq.utils.load_checkpoint(fd), "path", ValueError),
+        ]:
+            repair = f"^{name} must be the path of the model file, a str or os.PathLike"
+            with pytest.raises(error, match=repair if error is ValueError else name):
+                call()
+            assert os.lseek(fd, 0, os.SEEK_CUR) == 0
+        assert open(path, "rb").read() == content
+    finally:
+        os.close(fd)
+    assert_same(model, eq.load_equine_model(path), X)
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_save_refuses_a_temperature_load_refuses(tmp_path, train, cls) -> None:
+    """A model whose temperature is 0, -1 or NaN, or whose init_temperature is set
+    to -1, is refused by save, naming the repair, and nothing is written."""
+    path = tmp_path / "m.eq"
+    for temperature in (0.0, -1.0, float("nan")):
+        model, _ = train(BasicEmbeddingModel(6, 3))
+        model.temperature.fill_(temperature)
+        with pytest.raises(
+            ValueError,
+            match=r"Cannot save: the model's temperature must be .* holding "
+            rf"{model.temperature.item()}; build the model with an init_temperature "
+            "of at least 0.001, or calibrate it again",
+        ):
+            model.save(str(path))
+        assert list(tmp_path.iterdir()) == []
+    model, _ = train(BasicEmbeddingModel(6, 3))
+    model.init_temperature = -1.0
+    with pytest.raises(
+        ValueError,
+        match=r"^Cannot save: the model's init_temperature must be a finite number "
+        r"above 0, but it is -1.0; build the model with an init_temperature of at "
+        r"least 0.001, then save\.$",
+    ):
+        model.save(str(path))
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+@pytest.mark.parametrize(
+    "predict_first", [False, True], ids=["saved-after-training", "saved-after-predict"]
+)
+def test_the_first_predict_after_load_does_not_invert_the_precision(
+    tmp_path, monkeypatch, dtype, predict_first
+) -> None:
+    """An EquineGP's file holds its covariance in float32; neither loading the model
+    nor its first predict inverts the precision matrix, and the loaded model's
+    temperature, Laplace tensors, covariance and predictions equal the saving model's
+    after a predict, bit for bit. save leaves the model's covariance and
+    recompute_covariance as they were."""
+    model, X = _trained(eq.EquineGP, dtype)
+    if predict_first:
+        model.predict(X[:8])
+    assert model.model.recompute_covariance is not predict_first
+    covariance = model.model.covariance.clone()
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    assert model.model.recompute_covariance is not predict_first
+    assert torch.equal(model.model.covariance, covariance)
+    stored = _model_file.read(path)["laplace_model_save"]["covariance"]
+    assert stored.dtype == torch.float32
+    inversions = []
+    inverse = equine.equine_gp._inverse_via_cholesky
+    monkeypatch.setattr(
+        equine.equine_gp,
+        "_inverse_via_cholesky",
+        lambda a: inversions.append(a) or inverse(a),
+    )
+    loaded = [loader(path) for loader in (eq.EquineGP.load, eq.load_equine_model)]
+    outputs = [reloaded.predict(X[:8]) for reloaded in loaded]
+    assert inversions == []
+    monkeypatch.undo()
+    expected = model.predict(X[:8])
+    assert expected.classes.dtype == dtype
+    for reloaded, output in zip(loaded, outputs):
+        assert torch.equal(reloaded.temperature, model.temperature)
+        assert _dtypes(reloaded.model) == _dtypes(model.model)
+        assert torch.equal(reloaded.model.covariance, model.model.covariance)
+        assert torch.equal(output.classes, expected.classes)
+        assert torch.equal(output.ood_scores, expected.ood_scores)
+
+
+@pytest.mark.parametrize(
+    "start, casts",
+    [
+        (torch.float32, [torch.bfloat16]),
+        (torch.float64, [torch.float32]),
+        (torch.float32, [torch.bfloat16, torch.float32]),
+    ],
+)
+def test_a_gp_cast_after_a_predict_round_trips(tmp_path, start, casts) -> None:
+    """An EquineGP cast to a narrower dtype after a predict saves the covariance its
+    buffer was cast from (after a cast back up, the buffer itself), and the loaded
+    model's covariance and predictions equal the cast model's, bit for bit."""
+    model, X = _trained(eq.EquineGP, start)
+    model.predict(X[:8])
+    for dtype in casts:
+        model.to(dtype)
+    expected = model.predict(X[:8].to(casts[-1]))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    assert _model_file.read(path)["laplace_model_save"]["covariance"].dtype == start
+    for reloaded in (eq.EquineGP.load(path), eq.load_equine_model(path)):
+        assert torch.equal(reloaded.model.covariance, model.model.covariance)
+        output = reloaded.predict(X[:8].to(casts[-1]))
+        assert torch.equal(output.classes, expected.classes)
+        assert torch.equal(output.ood_scores, expected.ood_scores)
+
+
+_NOT_INVERTED = "the precision matrix cannot be inverted"
+_NOT_STORED = "the covariance to store is not a finite, symmetric, positive-definite"
+
+
+@pytest.mark.parametrize(
+    "broken, clause",
+    [
+        pytest.param("nan", _NOT_INVERTED, id="nan"),
+        pytest.param(
+            "not-positive-definite", _NOT_INVERTED, id="not-positive-definite"
+        ),
+        pytest.param("inverse", _NOT_STORED, id="inverse"),
+        pytest.param("covariance", _NOT_STORED, id="covariance"),
+    ],
+)
+def test_save_refuses_an_unusable_covariance(
+    tmp_path, monkeypatch, broken, clause
+) -> None:
+    """A precision matrix that cannot be inverted, with the covariance to be
+    recomputed, or a covariance to store that is not a finite, symmetric,
+    positive-definite matrix (computed from the precision, or the model's after a
+    predict), makes save raise LinAlgError naming it and the repair, and nothing is
+    written; after the repair, training the model again, save writes a file whose
+    loaded model predicts as the saved one."""
+    model, X = train_gp(BasicEmbeddingModel(6, 3))
+    if broken == "inverse":
+        monkeypatch.setattr(
+            equine.equine_gp, "_covariance_from", lambda p: -torch.eye(len(p))
+        )
+    elif broken == "covariance":
+        model.predict(X[:8])
+        model.model.covariance.fill_(float("nan"))
+    else:
+        model.model.precision.fill_(float("nan") if broken == "nan" else -1.0)
+    path = tmp_path / "m.eq"
+    with pytest.raises(
+        torch.linalg.LinAlgError,
+        match=f"{clause}.*; train the model again with train_model, then save",
+    ):
+        model.save(str(path))
+    assert list(tmp_path.iterdir()) == []
+    monkeypatch.undo()
+    dataset, _ = _dataset()
+    model.train_model(
+        dataset,
+        torch.nn.CrossEntropyLoss(),
+        torch.optim.SGD(model.parameters(), lr=0.001),
+        num_epochs=1,
+        batch_size=32,
+        vis_support=True,
+    )
+    model.save(str(path))
+    assert_same(model, eq.EquineGP.load(str(path)), X)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_a_covariance_rounding_left_indefinite_loads(tmp_path, dtype) -> None:
+    """A bfloat16 or float16 EquineGP whose covariance, rounded to its dtype, has a
+    negative eigenvalue (its precision has four eigenvalues of 1e6 and twelve of 1)
+    saves the float32 covariance and loads with the rounded one it holds."""
+    model, X = _trained(eq.EquineGP, dtype)
+    torch.manual_seed(0)
+    basis, _ = torch.linalg.qr(torch.randn(16, 4))
+    model.model.precision = torch.eye(16) + 1e6 * basis @ basis.T
+    model.model.recompute_covariance = True
+    model.predict(X[:8])
+    assert int(torch.linalg.cholesky_ex(model.model.covariance.float()).info) != 0
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    for reloaded in (eq.EquineGP.load(path), eq.load_equine_model(path)):
+        assert torch.equal(reloaded.model.covariance, model.model.covariance)
+
+
+def test_a_file_covariance_that_save_does_not_write_is_refused(tmp_path) -> None:
+    """A Laplace covariance that holds NaN, is not symmetric, is negative definite or
+    has one eigenvalue of -1e-5 is refused, naming the repair."""
+    model, _ = train_gp(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    covariance = _model_file.read(path)["laplace_model_save"]["covariance"]
+    asymmetric = covariance.clone()
+    asymmetric[0, 1] += 1e-3
+    smallest = torch.linalg.eigvalsh(covariance)[0]
+    indefinite = covariance - (smallest + 1e-5) * torch.eye(len(covariance))
+    nan = torch.full_like(covariance, float("nan"))
+    for bad in (nan, asymmetric, -covariance, indefinite):
+        checkpoint = _model_file.read(path)
+        checkpoint["laplace_model_save"]["covariance"] = bad
+        bad_path = str(tmp_path / "bad.eq")
+        _model_file.write(bad_path, checkpoint)
+        for loader in (eq.EquineGP.load, eq.load_equine_model):
+            with pytest.raises(
+                ValueError, match=r"'covariance'\] is not a finite, symmetric, .* again"
+            ):
+                loader(bad_path)
 
 
 @pytest.mark.parametrize(
@@ -447,15 +812,6 @@ def test_supplied_embedding_takes_the_files_precision(
         output = reloaded.predict(X[:8])
         assert torch.equal(output.classes, expected.classes)
         assert torch.equal(output.ood_scores, expected.ood_scores)
-
-
-_ACCELERATOR = (
-    "cuda"
-    if torch.cuda.is_available()
-    else "mps"
-    if torch.backends.mps.is_available()
-    else None
-)
 
 
 @pytest.mark.accelerator
@@ -508,30 +864,71 @@ def test_embedding_with_mixed_precision_round_trips(tmp_path, train, cls) -> Non
     assert_same(model, reloaded, X)
 
 
+@pytest.mark.parametrize("train, cls", TRAINERS)
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(device, marks=[] if device == "cpu" else [pytest.mark.accelerator])
+        for device in available_devices()
+    ],
+)
+def test_embedding_with_complex_tensors_round_trips(
+    tmp_path, train, cls, device
+) -> None:
+    """Complex weights, a transposed complex buffer (complex128 on the CPU) and
+    complex extra state load back bit for bit, and the model predicts the same."""
+
+    @eq.embedding_architecture("equine.tests.complex_tensors")
+    class ComplexTensors(torch.nn.Module):
+        def __init__(self, d: int = 6) -> None:
+            super().__init__()
+            self.lin = torch.nn.Linear(d, 3, dtype=torch.complex64)
+            phase = torch.polar(torch.ones(3, 3), torch.arange(9.0).reshape(3, 3))
+            self.register_buffer("phase", phase.t())
+            self.restored: Any = None
+
+        def forward(self, x):
+            hidden = self.lin(x.to(torch.complex64))
+            return (hidden @ self.phase.to(torch.complex64)).abs()
+
+        def get_extra_state(self):
+            return {"history": [self.phase.conj(), self.phase[:0]]}
+
+        def set_extra_state(self, state) -> None:
+            self.restored = state
+
+    embedding = ComplexTensors()
+    if device == "cpu":
+        embedding.phase = embedding.phase.to(torch.complex128)
+    model, X = train(embedding, device=device)
+    expected = model.predict(X[:8])
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    old = model.embedding_model
+    for reloaded in (cls.load(path, device), eq.load_equine_model(path, device)):
+        new = reloaded.embedding_model
+        for a, b in [
+            (old.lin.weight, new.lin.weight),
+            (old.lin.bias, new.lin.bias),
+            (old.phase, new.phase),
+            (old.phase.conj(), new.restored["history"][0]),
+            (old.phase[:0], new.restored["history"][1]),
+        ]:
+            assert a.dtype == b.dtype and torch.equal(a.cpu(), b.cpu())
+        actual = reloaded.predict(X[:8])
+        assert torch.equal(actual.classes, expected.classes)
+        assert torch.equal(actual.ood_scores, expected.ood_scores)
+
+
 @pytest.mark.parametrize(
     "train, cls, key, name",
     [
-        pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            "embedding_state_dict",
-            "linear_relu_stack.0.weight",
-            id="protonet-embedding",
-        ),
-        pytest.param(
-            train_gp,
-            eq.EquineGP,
-            "embedding_state_dict",
-            "linear_relu_stack.0.weight",
-            id="gp-embedding",
-        ),
-        pytest.param(
-            train_gp, eq.EquineGP, "laplace_model_save", "precision", id="gp-head"
-        ),
-        pytest.param(
-            train_gp, eq.EquineGP, "laplace_model_save", "seen_data", id="gp-count"
-        ),
+        (*_P, "embedding_state_dict", "linear_relu_stack.0.weight"),
+        (*_G, "embedding_state_dict", "linear_relu_stack.0.weight"),
+        (*_G, "laplace_model_save", "precision"),
+        (*_G, "laplace_model_save", "seen_data"),
     ],
+    ids=["protonet-embedding", "gp-embedding", "gp-head", "gp-count"],
 )
 def test_weights_of_another_dtype_kind_are_refused(
     tmp_path, train, cls, key, name
@@ -540,10 +937,10 @@ def test_weights_of_another_dtype_kind_are_refused(
     model, _ = train(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     stored = ckpt[key][name]
     ckpt[key][name] = stored.long() if stored.is_floating_point() else stored.double()
-    torch.save(ckpt, path)
+    _model_file.write(path, ckpt)
     for loader in (cls.load, eq.load_equine_model):
         with pytest.raises(ValueError, match="in the file but") as err:
             loader(path)
@@ -571,20 +968,13 @@ def test_unregistered_embedding_is_refused(tmp_path, train, cls) -> None:
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
-def test_save_writes_no_executable_entries(tmp_path, train, cls) -> None:
-    model, _ = train(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    ckpt = torch.load(path, weights_only=True)
-    assert "embed_jit_save" not in ckpt and "contains_executable" not in ckpt
-
-
-@pytest.mark.parametrize("train, cls", TRAINERS)
 @pytest.mark.parametrize("edit", ["archive", "flag", "archive-beside-recipe"])
 def test_file_with_torchscript_is_refused_without_running_it(
-    tmp_path, monkeypatch, train, cls, edit
+    tmp_path, monkeypatch, capsys, train, cls, edit
 ) -> None:
-    model, _ = train(BasicEmbeddingModel(6, 3))
+    from equine.upgrade import main, upgrade_model_file
+
+    model, X = train(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
     archive = archive_tensor(BasicEmbeddingModel(6, 3))
@@ -599,25 +989,34 @@ def test_file_with_torchscript_is_refused_without_running_it(
         _rewrite(path, contains_executable=True)
     else:
         _rewrite(path, embed_jit_save=archive)
-
-    def refuse(*args, **kwargs):
-        raise AssertionError("the loader ran torch.jit.load")
-
-    monkeypatch.setattr(torch.jit, "load", refuse)
-    for load in (cls.load, eq.load_equine_model):
-        with pytest.raises(
-            ValueError, match="stores its embedding model as TorchScript"
-        ) as err:
-            load(path)
-        assert str(err.value).startswith(f"'{path}' stores")
-        assert f"python -m equine.upgrade {path} --recipe" in str(err.value)
-        assert f"upgrade_model_file({path!r}," in str(err.value)
-        assert "PATH" not in str(err.value)
-        with pytest.raises(ValueError, match="--recipe"):
-            load(path, embedding_model=BasicEmbeddingModel(6, 3))
-    # Callers that pass a checkpoint read elsewhere are refused too.
-    with pytest.raises(ValueError, match="stores its embedding model as TorchScript"):
-        cls._from_checkpoint(torch.load(path, weights_only=True))
+    calls = []
+    monkeypatch.setattr(torch.jit, "load", lambda *args, **kwargs: calls.append(args))
+    message = (
+        f"'{path}' is a format-4 model file holding a TorchScript embedding "
+        "(embed_jit_save, or contains_executable set to true), which save() never "
+        "writes and EQUINE does not load; the file was not written by save() or was "
+        "changed after. Save the model again with save() from the code that built "
+        "it, or upgrade the original EQUINE 0.1.x file again with "
+        "`python -m equine.upgrade`."
+    )
+    embedding = BasicEmbeddingModel(6, 3)
+    for read in (
+        equine.utils.load_checkpoint,
+        cls.load,
+        eq.load_equine_model,
+        lambda p: cls.load(p, embedding_model=embedding),
+        lambda p: eq.load_equine_model(p, embedding_model=embedding),
+        lambda p: upgrade_model_file(p, embedding),
+    ):
+        with pytest.raises(ValueError) as err:
+            read(path)
+        assert str(err.value) == message
+    capsys.readouterr()
+    assert main([path]) == 1
+    assert capsys.readouterr().err == f"error: {message}\n"
+    assert calls == []
+    model.save(path)
+    assert_same(model, cls.load(path), X)
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
@@ -635,9 +1034,7 @@ def test_torchscript_is_reported_before_other_problems(
     else:
         _rewrite(path, contains_executable=True, train_summary={"modelType": 3})
     for load in (cls.load, eq.load_equine_model):
-        with pytest.raises(
-            ValueError, match="stores its embedding model as TorchScript"
-        ):
+        with pytest.raises(ValueError, match="holding a TorchScript embedding"):
             load(path)
 
 
@@ -675,9 +1072,9 @@ def test_recipe_that_disagrees_with_weights_is_refused_before_allocation(
     model, _ = train(eq.MLP(6, [16], 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     ckpt["embedding_recipe"]["kwargs"]["hidden_sizes"] = [10**6]  # ~10M params if built
-    torch.save(ckpt, path)
+    _model_file.write(path, ckpt)
 
     recipe_builds.clear()  # save() checks its recipe on the meta device too
     with pytest.raises(ValueError, match="does not match the weights"):
@@ -713,16 +1110,6 @@ def test_malformed_state_dict_is_refused(tmp_path, train, cls) -> None:
         ):
             with pytest.raises(ValueError, match="embedding_state_dict is malformed"):
                 load(path)
-
-
-@pytest.mark.parametrize("train, cls", TRAINERS)
-def test_override_that_disagrees_with_weights_is_refused(tmp_path, train, cls) -> None:
-    model, _ = train(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    for loader in (cls.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match="does not match the weights"):
-            loader(path, embedding_model=eq.MLP(6, [4], 3))
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
@@ -802,7 +1189,7 @@ def test_weights_that_fail_to_load_raise_value_error(tmp_path, train, cls) -> No
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
 def test_tied_weights_round_trip(tmp_path, train, cls) -> None:
-    """Shared parameters are one tensor in the file; that is not a storage trick."""
+    """Tied parameters load as one parameter."""
 
     @eq.embedding_architecture("equine.tests.tied")
     class Tied(torch.nn.Module):
@@ -845,7 +1232,7 @@ def test_constructor_that_mutates_its_arguments_round_trips(
     model, X = train(MutatesArguments(6, [8, 3]))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    stored = torch.load(path, weights_only=True)["embedding_recipe"]
+    stored = _model_file.read(path)["embedding_recipe"]
     assert stored == {
         "builder": "equine.tests.mutates_arguments",
         "kwargs": {"in_features": 6, "hidden": [8, 3]},
@@ -858,80 +1245,6 @@ def test_constructor_that_mutates_its_arguments_round_trips(
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
-def test_expanded_weights_are_refused_before_any_build(
-    tmp_path, train, cls, recipe_builds
-) -> None:
-    """Weights that are expanded views of one element, matching a huge recipe's shapes
-    in a tiny file, are refused before any build."""
-    model, _ = train(eq.MLP(6, [16], 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    with torch.device("meta"):
-        huge = eq.MLP(6, [50_000_000], 3)  # ~500M parameters, ~2 GB if built
-    _rewrite(
-        path,
-        embedding_recipe=eq.embedding_recipe(huge),
-        embedding_state_dict={
-            k: torch.zeros(1).expand(v.shape) for k, v in huge.state_dict().items()
-        },
-    )
-    recipe_builds.clear()  # save() checks its recipe on the meta device too
-    for loader in (cls.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match="storage is smaller than its shape"):
-            loader(path)
-    assert recipe_builds == [], f"recipe was built before the refusal: {recipe_builds}"
-
-
-@pytest.mark.parametrize("train, cls", TRAINERS)
-def test_expanded_support_tensor_is_refused(tmp_path, train, cls) -> None:
-    model, _ = train(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    ckpt = torch.load(path, weights_only=True)
-    label = next(iter(ckpt["support"]))
-    ckpt["support"][label] = torch.zeros(1).expand(1_000_000, 6)
-    torch.save(ckpt, path)
-    for loader in (cls.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match="storage is smaller than its shape"):
-            loader(path)
-
-
-def _views_of_one_storage(module: torch.nn.Module) -> dict[str, torch.Tensor]:
-    """The module's state_dict shapes, each a distinct view of one shared storage
-    that is only as large as the biggest tensor."""
-    shapes = {k: v.shape for k, v in module.state_dict().items()}
-    base = torch.zeros(max(shape.numel() for shape in shapes.values()))
-    return {k: base[: shape.numel()].view(shape) for k, shape in shapes.items()}
-
-
-@pytest.mark.parametrize("train, cls", TRAINERS)
-@pytest.mark.parametrize("override", [False, True], ids=["recipe", "override"])
-def test_weights_sharing_one_storage_are_refused(
-    tmp_path, train, cls, override, recipe_builds
-) -> None:
-    """Weights that are each honestly stored but together view one small storage are
-    refused."""
-    model, _ = train(eq.MLP(6, [16], 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    with torch.device("meta"):
-        deep = eq.MLP(6, [64] * 8, 3)  # ~30K parameters over one 16 KB storage
-    _rewrite(
-        path,
-        embedding_recipe=eq.embedding_recipe(deep),
-        embedding_state_dict=_views_of_one_storage(deep),
-    )
-    kwargs: dict[str, Any] = (
-        {"embedding_model": eq.MLP(6, [64] * 8, 3)} if override else {}
-    )
-    recipe_builds.clear()  # save() checks its recipe on the meta device too
-    for loader in (cls.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match="too small for the architecture"):
-            loader(path, **kwargs)
-    assert all(devices == {"meta"} for devices in recipe_builds), recipe_builds
-
-
-@pytest.mark.parametrize("train, cls", TRAINERS)
 def test_non_zip_file_is_refused_before_any_build(
     tmp_path, train, cls, recipe_builds
 ) -> None:
@@ -939,47 +1252,10 @@ def test_non_zip_file_is_refused_before_any_build(
     model, _ = train(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    torch.save(
-        torch.load(path, weights_only=True), path, _use_new_zipfile_serialization=False
-    )
+    torch.save(_model_file.read(path), path, _use_new_zipfile_serialization=False)
     recipe_builds.clear()  # save() checks its recipe on the meta device too
     for loader in (cls.load, eq.load_equine_model):
         with pytest.raises(ValueError, match="python -m equine.upgrade"):
-            loader(path)
-    assert recipe_builds == []
-
-
-@pytest.mark.parametrize("train, cls", TRAINERS)
-def test_truncated_weight_records_are_refused_before_any_build(
-    tmp_path, train, cls, recipe_builds
-) -> None:
-    """Records shorter than the storages the pickle declares: a small file that
-    claims the weights of a ~10M-parameter network."""
-    model, _ = train(eq.MLP(6, [16], 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    with torch.device("meta"):
-        huge = eq.MLP(6, [1_000_000], 3)
-    ckpt = torch.load(path, weights_only=True)
-    ckpt["embedding_recipe"] = eq.embedding_recipe(huge)
-    ckpt["embedding_state_dict"] = {
-        k: torch.zeros(v.shape, dtype=torch.uint8) for k, v in huge.state_dict().items()
-    }
-    full = str(tmp_path / "full.eq")
-    torch.save(ckpt, full)
-    _rewrite_zip(
-        full,
-        path,
-        lambda name, data: (
-            data[:4] if "/data/" in name and len(data) > 100_000 else data
-        ),
-    )
-    assert os.path.getsize(path) < 100_000
-    recipe_builds.clear()
-    for loader in (cls.load, eq.load_equine_model):
-        with pytest.raises(
-            ValueError, match="storage larger than the data it contains"
-        ):
             loader(path)
     assert recipe_builds == []
 
@@ -995,20 +1271,6 @@ def test_loaded_model_does_not_depend_on_its_file(tmp_path, train, cls) -> None:
     assert all(tensor.untyped_storage().resizable() for tensor in stored)
     os.truncate(path, 0)
     assert_same(model, reloaded, X)
-
-
-@pytest.mark.parametrize("train, cls", TRAINERS)
-def test_support_shared_across_labels_is_refused(tmp_path, train, cls) -> None:
-    """One stored tensor referenced by every label: a small file, per-label work."""
-    model, _ = train(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    ckpt = torch.load(path, weights_only=True)
-    shared = next(iter(ckpt["support"].values()))
-    _rewrite(path, support={label: shared for label in ckpt["support"]})
-    for loader in (cls.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match="alias one another"):
-            loader(path)
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
@@ -1047,55 +1309,27 @@ def _with_options(options: Any) -> torch.nn.Module:
     return WithOptions(options=options)
 
 
-def _splice_into_pickle(path: str, marker: str, opcodes: bytes) -> None:
-    """Replace the string ``marker`` pickled in a saved file with raw pickle opcodes."""
-    encoded = marker.encode()
-    pickled = b"X" + len(encoded).to_bytes(4, "little") + encoded  # BINUNICODE
-
-    def edit(name: str, data: bytes) -> bytes:
-        if name.endswith("data.pkl"):
-            assert data.count(pickled) == 1
-            return data.replace(pickled, opcodes)
-        return data
-
-    _rewrite_zip(path, path + ".tmp", edit)
-    os.replace(path + ".tmp", path)
-
-
 @pytest.mark.parametrize("train, cls", TRAINERS)
-def test_recipe_nested_too_deeply_is_refused_quickly(tmp_path, train, cls) -> None:
-    """A recipe nested too deeply is refused quickly, before anything recurses through
-    it."""
-    model, _ = train(_with_options("__options__"))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    depth = 10_000
-    # EMPTY_LIST `depth` times, then APPEND each list to the one below it.
-    _splice_into_pickle(path, "__options__", b"]" * depth + b"a" * (depth - 1))
-    assert os.path.getsize(path) < 300_000
-    for loader in (cls.load, eq.load_equine_model):
-        start = time.perf_counter()
-        with pytest.raises(ValueError, match="more than 100 levels deep") as err:
-            loader(path)
-        assert time.perf_counter() - start < 30.0
-        assert len(str(err.value)) < 1000
-
-
-@pytest.mark.parametrize("train, cls", TRAINERS)
-def test_recipe_that_shares_containers_loads_quickly(tmp_path, train, cls) -> None:
-    """Each level holds the level below twice: a small file whose recipe has
-    2**25 paths to walk."""
+def test_recipe_that_shares_containers_is_refused_at_save_quickly(
+    tmp_path, train, cls
+) -> None:
+    """Each level holds the level below twice: a recipe whose 2**25 paths the file
+    would hold one by one is refused at save, and no file is created."""
     options: Any = [1]
     for _ in range(24):
         options = [options, options]
-    model, X = train(_with_options(options))
+    model, _ = train(_with_options(options))
     path = str(tmp_path / "m.eq")
-    model.save(path)
-    assert os.path.getsize(path) < 100_000
     start = time.perf_counter()
-    reloaded = cls.load(path)
+    with pytest.raises(
+        ValueError,
+        match=r"^Cannot save: the model's settings, recipe, feature and label names and "
+        r"train summary need "
+        rf"more than {_model_file.MAX_JSON_BYTES} bytes of JSON; store less",
+    ):
+        model.save(path)
     assert time.perf_counter() - start < 2.0
-    assert_same(model, reloaded, X)
+    assert not os.path.exists(path)
 
 
 # --- support storage ------------------------------------------------------------------
@@ -1119,7 +1353,7 @@ def test_protonet_saves_only_the_support_rows(tmp_path) -> None:
     path = str(tmp_path / "m.eq")
     model.save(path)
 
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     stored = list(ckpt["support"].values())
     stored += [kde["dataset"] for kde in ckpt["outlier_kde"].values()]
     for tensor in stored:
@@ -1154,7 +1388,7 @@ def test_gp_saves_only_the_support_rows(tmp_path) -> None:
     path = str(tmp_path / "m.eq")
     model.save(path)
 
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     for tensor in ckpt["support"].values():
         assert (
             tensor.untyped_storage().nbytes() == tensor.numel() * tensor.element_size()
@@ -1167,7 +1401,7 @@ def test_support_slices_of_one_tensor_round_trip(tmp_path) -> None:
     """Support set by hand from slices of one tensor is saved label by label."""
     model, X = train_protonet(BasicEmbeddingModel(6, 3))
     base = X[:30].clone()
-    model.model.update_support(  # type: ignore[operator]
+    model.model.update_support(
         OrderedDict((label, base[10 * label : 10 * (label + 1)]) for label in range(3))
     )
     path = str(tmp_path / "m.eq")
@@ -1235,6 +1469,56 @@ def test_save_refuses_a_buffer_whose_dtype_kind_changed(tmp_path, train, cls) ->
     assert not path.exists()
 
 
+@pytest.mark.parametrize("train, cls", TRAINERS)
+@pytest.mark.parametrize(
+    "built, stored, loads",
+    [
+        pytest.param(
+            torch.int64,
+            torch.tensor(7, dtype=torch.uint16),
+            True,
+            marks=NEEDS_UINT16_SAVE,
+        ),
+        (torch.int8, torch.tensor(300), False),
+    ],
+    ids=["uint16-in-int64", "int64-past-int8"],
+)
+def test_an_integer_buffer_of_another_dtype_is_checked_by_value(
+    tmp_path, monkeypatch, train, cls, built, stored, loads
+) -> None:
+    """An embedding buffer holding another integer dtype than its recipe builds makes
+    save raise ValueError and write nothing. A file that stores it loads when the
+    recipe's dtype holds its values, and is refused naming the buffer otherwise."""
+
+    @eq.embedding_architecture(f"equine.tests.counted_{built}")
+    class Counted(torch.nn.Module):
+        def __init__(self, d: int = 6) -> None:
+            super().__init__()
+            self.lin = torch.nn.Linear(d, 3)
+            self.register_buffer("calls", torch.zeros((), dtype=built))
+
+        def forward(self, x):
+            return self.lin(x)
+
+    model, _ = train(Counted())
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    before = open(path, "rb").read()
+    model.embedding_model.calls = stored
+    with pytest.raises(ValueError, match=r"'calls'\]? (holds|is a)"):
+        model.save(path)
+    assert open(path, "rb").read() == before
+    checkpoint = _model_file.read(path)
+    checkpoint["embedding_state_dict"]["calls"] = stored
+    monkeypatch.setattr(_model_file, "_DTYPES", _model_file._DTYPES | {stored.dtype})
+    _model_file.write(path, checkpoint)
+    if loads:
+        assert int(cls.load(path).embedding_model.calls) == int(stored)
+    else:
+        with pytest.raises(ValueError, match="'calls' holds torch.int64 values"):
+            cls.load(path)
+
+
 def _mlp_with(change) -> torch.nn.Module:
     mlp = eq.MLP(6, [8], 3)
     change(mlp)
@@ -1269,29 +1553,20 @@ def test_save_refuses_submodules_changed_after_construction(
 def test_submodule_check_is_independent_of_the_device() -> None:
     """The check compares a meta-device rebuild with the live module. Layer descriptions
     do not mention the device."""
-    layers = [
-        torch.nn.Linear(4, 3),
-        torch.nn.Conv2d(2, 3, 3, stride=2, padding=1),
-        torch.nn.BatchNorm1d(3),
-        torch.nn.LayerNorm(3),
-        torch.nn.Embedding(10, 3, padding_idx=0),
-        torch.nn.LSTM(4, 3, num_layers=2),
-        torch.nn.MultiheadAttention(4, 2),
-        torch.nn.Dropout(0.2),
-        torch.nn.PReLU(3),
+    makers = [
+        lambda: torch.nn.Linear(4, 3),
+        lambda: torch.nn.Conv2d(2, 3, 3, stride=2, padding=1),
+        lambda: torch.nn.BatchNorm1d(3),
+        lambda: torch.nn.LayerNorm(3),
+        lambda: torch.nn.Embedding(10, 3, padding_idx=0),
+        lambda: torch.nn.LSTM(4, 3, num_layers=2),
+        lambda: torch.nn.MultiheadAttention(4, 2),
+        lambda: torch.nn.Dropout(0.2),
+        lambda: torch.nn.PReLU(3),
     ]
+    layers = [make() for make in makers]
     with torch.device("meta"):
-        on_meta = [
-            torch.nn.Linear(4, 3),
-            torch.nn.Conv2d(2, 3, 3, stride=2, padding=1),
-            torch.nn.BatchNorm1d(3),
-            torch.nn.LayerNorm(3),
-            torch.nn.Embedding(10, 3, padding_idx=0),
-            torch.nn.LSTM(4, 3, num_layers=2),
-            torch.nn.MultiheadAttention(4, 2),
-            torch.nn.Dropout(0.2),
-            torch.nn.PReLU(3),
-        ]
+        on_meta = [make() for make in makers]
     for live, skeleton in zip(layers, on_meta):
         assert equine.utils._submodule_difference(skeleton, live) is None, live
 
@@ -1524,6 +1799,102 @@ def test_save_refuses_a_training_summary_the_loader_would_refuse(
     assert not path.exists()
 
 
+class _TensorSubclass(torch.Tensor):
+    pass
+
+
+class _Marker(enum.Enum):
+    START = (object(),)
+
+
+def _same(a: Any, b: Any) -> bool:
+    if isinstance(a, torch.Tensor):
+        return type(a) is type(b) and torch.equal(a, b)
+    return a == b
+
+
+# Each row: the refused value, the hint, and the stored value its repair gives.
+_OTHER_CONTEXT_REPAIRS = [
+    pytest.param(
+        lambda: torch.nn.Linear(2, 2),
+        "a module; store plain values that describe it instead",
+        lambda x: {"in_features": x.in_features, "out_features": x.out_features},
+        id="module",
+    ),
+    pytest.param(
+        lambda: eq.CovType.FULL,
+        "an enum member; store x.value",
+        lambda x: x.value,
+        id="enum",
+    ),
+    pytest.param(lambda: torch.float64, "store str(x)", str, id="dtype"),
+    pytest.param(
+        object,
+        "store plain values that describe it instead",
+        lambda x: type(x).__name__,
+        id="other",
+    ),
+    pytest.param(
+        lambda: torch.relu,
+        "a class or function; store a plain value such as its name instead",
+        lambda x: x.__name__,
+        id="function",
+    ),
+    pytest.param(
+        lambda: _Marker.START,
+        "an enum member; store x.name",
+        lambda x: x.name,
+        id="enum-with-a-non-plain-value",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "make, hint, repair",
+    [
+        *_OTHER_CONTEXT_REPAIRS,
+        pytest.param(
+            lambda: torch.ones(2).as_subclass(_TensorSubclass),
+            "a tensor subclass; store x.as_subclass(torch.Tensor)",
+            lambda x: x.as_subclass(torch.Tensor),
+            id="tensor-subclass",
+        ),
+    ],
+)
+def test_save_refusing_a_training_summary_entry_names_a_working_repair(
+    tmp_path, make, hint, repair
+) -> None:
+    model, _ = train_protonet(eq.MLP(6, [8], 3))
+    value = make()
+    model.train_summary["entry"] = value
+    path = str(tmp_path / "m.eq")
+    with pytest.raises(ValueError, match="Training summary entry") as err:
+        model.save(path)
+    assert f"({hint})." in str(err.value)
+    assert "__init__" not in str(err.value)
+    model.train_summary["entry"] = repair(value)
+    model.save(path)
+    loaded = eq.EquineProtonet.load(path).train_summary["entry"]
+    assert _same(loaded, repair(value))
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+@pytest.mark.parametrize("make, hint, repair", _OTHER_CONTEXT_REPAIRS)
+def test_save_refusing_extra_state_names_a_working_repair(
+    tmp_path, train, cls, make, hint, repair
+) -> None:
+    value = make()
+    model, _ = train(_with_extra_state({"setting": value}))
+    path = str(tmp_path / "m.eq")
+    with pytest.raises(ValueError, match="Extra state") as err:
+        model.save(path)
+    assert f"({hint})." in str(err.value)
+    assert "__init__" not in str(err.value)
+    repaired, _ = train(_with_extra_state({"setting": repair(value)}))
+    repaired.save(path)
+    assert cls.load(path).embedding_model.restored == {"setting": repair(value)}
+
+
 @pytest.mark.parametrize("train, cls", TRAINERS)
 def test_training_summary_with_scalar_dict_keys_round_trips(
     tmp_path, train, cls
@@ -1690,9 +2061,9 @@ def test_gp_settings_larger_than_the_stored_head_are_refused_before_construction
     model, _ = train_gp(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     ckpt["settings"].update(change)
-    torch.save(ckpt, path)
+    _model_file.write(path, ckpt)
     assert os.path.getsize(path) < 100_000
     monkeypatch.setattr(eq.EquineGP, "__init__", _refuse_construction)
     for loader in (eq.EquineGP.load, eq.load_equine_model):
@@ -1715,9 +2086,9 @@ def test_gp_head_weights_must_match_the_settings_exactly(
     model, _ = train_gp(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     edit(ckpt["laplace_model_save"])
-    torch.save(ckpt, path)
+    _model_file.write(path, ckpt)
     monkeypatch.setattr(eq.EquineGP, "__init__", _refuse_construction)
     with pytest.raises(ValueError, match="laplace_model_save does not match") as err:
         eq.EquineGP.load(path)
@@ -1742,55 +2113,74 @@ def test_gp_malformed_settings_are_refused_before_construction(
     model, _ = train_gp(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     for key, value in changes.items():
         if isinstance(value, dict):
             ckpt[key].update(value)
         else:
             ckpt[key] = value
-    torch.save(ckpt, path)
+    _model_file.write(path, ckpt)
     monkeypatch.setattr(eq.EquineGP, "__init__", _refuse_construction)
     with pytest.raises(ValueError, match=message):
         eq.EquineGP.load(path)
 
 
-def test_protonet_head_weights_must_match_its_identity_head(
-    tmp_path, monkeypatch
-) -> None:
-    model, _ = train_protonet(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    _rewrite(path, model_head_save={"weight": torch.zeros(3, 3)})
-    monkeypatch.setattr(eq.EquineProtonet, "__init__", _refuse_construction)
-    for loader in (eq.EquineProtonet.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match="model_head_save does not match"):
-            loader(path)
-
-
-@pytest.mark.parametrize("emb_out_dim", [10**9, 4, 2, 0])
-def test_protonet_emb_out_dim_is_bounded_by_the_embedding_output(
-    tmp_path, monkeypatch, emb_out_dim
-) -> None:
-    """update_support allocates torch.ones(emb_out_dim); the embedding here
-    outputs 3 features."""
+@pytest.mark.parametrize(
+    "head",
+    [
+        {"weight": torch.eye(3)},
+        {"weight": torch.eye(4), "bias": torch.zeros(4)},
+        {"weight": torch.eye(3, dtype=torch.int64), "bias": torch.zeros(3)},
+        {"weight": torch.eye(3), "bias": torch.zeros(3), "scale": torch.ones(1)},
+        {"weight": torch.eye(3), "bias": torch.zeros(3), "_extra_state": torch.ones(1)},
+    ],
+    ids=["missing-bias", "wrong-shape", "integer-weight", "extra-key", "extra-state"],
+)
+def test_protonet_head_weights_must_match_the_model_head(tmp_path, head) -> None:
+    """Head weights that the model head does not take are refused with the repair;
+    saving the model again writes a file that loads."""
     model, X = train_protonet(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    ckpt = torch.load(path, weights_only=True)
-    ckpt["settings"]["emb_out_dim"] = emb_out_dim
-    torch.save(ckpt, path)
+    _rewrite(path, model_head_save=head)
+    for loader in (eq.EquineProtonet.load, eq.load_equine_model):
+        with pytest.raises(
+            ValueError,
+            match=r"model_head_save does not match the model head its settings build "
+            r"\(.+\); the file was not written by save\(\) or was changed after\. "
+            "Save the model again",
+        ):
+            loader(path)
+    model.save(path)
+    assert_same(model, eq.EquineProtonet.load(path), X)
 
-    def refuse(self, support) -> None:
-        raise AssertionError("update_support ran before emb_out_dim was checked")
+
+@pytest.mark.parametrize("emb_out_dim", [10**9, 4, 2, 1, 0])
+def test_protonet_emb_out_dim_is_bounded_by_the_embedding_output(
+    tmp_path, monkeypatch, emb_out_dim
+) -> None:
+    """The model head holds emb_out_dim x emb_out_dim weights; the embedding here
+    outputs 3 features, and any other emb_out_dim is refused before the model is
+    built."""
+    model, X = train_protonet(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    ckpt = _model_file.read(path)
+    ckpt["settings"]["emb_out_dim"] = emb_out_dim
+    _model_file.write(path, ckpt)
 
     with monkeypatch.context() as patch:
-        patch.setattr(equine.equine_protonet.Protonet, "update_support", refuse)
+        patch.setattr(eq.EquineProtonet, "__init__", _refuse_construction)
         for loader in (eq.EquineProtonet.load, eq.load_equine_model):
-            with pytest.raises(ValueError, match="emb_out_dim"):
+            with pytest.raises(
+                ValueError,
+                match=r"settings\['emb_out_dim'\] (is not the 3 features its "
+                r"embedding model outputs|must be)",
+            ):
                 loader(path)
 
     ckpt["settings"]["emb_out_dim"] = 3
-    torch.save(ckpt, path)
+    _model_file.write(path, ckpt)
     assert_same(model, eq.EquineProtonet.load(path), X)
 
 
@@ -1803,9 +2193,9 @@ def test_protonet_emb_out_dim_must_be_an_integer(
     model, _ = train_protonet(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     ckpt["settings"]["emb_out_dim"] = emb_out_dim
-    torch.save(ckpt, path)
+    _model_file.write(path, ckpt)
     monkeypatch.setattr(eq.EquineProtonet, "__init__", _refuse_construction)
     for loader in (eq.EquineProtonet.load, eq.load_equine_model):
         with pytest.raises(ValueError, match=r"settings\['emb_out_dim'\] must be"):
@@ -1820,9 +2210,9 @@ def test_unknown_settings_keys_are_refused(tmp_path, train, cls) -> None:
     model, _ = train(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     ckpt["settings"].update({"k" * 10_000: 1, "bogus": 2, "other": 3, "more": 4})
-    torch.save(ckpt, path)
+    _model_file.write(path, ckpt)
     for loader in (cls.load, eq.load_equine_model):
         with pytest.raises(ValueError, match="does not accept") as err:
             loader(path)
@@ -1860,11 +2250,11 @@ def test_gp_use_temperature_from_0_1_5_is_dropped_by_the_upgrade(
     path = str(tmp_path / "m.eq")
     model.save(path)
     without_key = eq.EquineGP.load(path)
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     ckpt["settings"]["use_temperature"] = use_temperature
     del ckpt["equine_format_version"]
     del ckpt["embedding_recipe"], ckpt["embedding_state_dict"]
-    ckpt["embed_jit_save"] = archive_tensor(model.embedding_model)
+    ckpt["embed_jit_save"] = archive_buffer(model.embedding_model)
     old = str(tmp_path / "old.eq")
     torch.save(ckpt, old)
 
@@ -1873,56 +2263,110 @@ def test_gp_use_temperature_from_0_1_5_is_dropped_by_the_upgrade(
             loader(old)
 
     upgrade_model_file(old, BasicEmbeddingModel(6, 3))
-    upgraded = torch.load(old, weights_only=True)
+    upgraded = _model_file.read(old)
     assert "use_temperature" not in upgraded["settings"]
     assert "embed_jit_save" not in upgraded and "embedding_recipe" in upgraded
     assert_same(without_key, eq.load_equine_model(old), X)
 
 
 _HUGE = "x" * 100_000
+_FILE_COV_REG_TYPE = (
+    r"settings\['cov_reg_type'\] .*; the file was not written by save\(\) or "
+    r"was changed after\. Save the model again"
+)
+_FILE_EPSILON = (
+    r"settings\['epsilon'\] is not a finite number; the file was not written by "
+    r"save\(\) or was changed after\. Save the model again"
+)
 
 
 @pytest.mark.parametrize(
     "train, cls, settings, message",
     [
+        pytest.param(*_P, {"cov_type": _HUGE}, "cov_type", id="protonet-cov_type"),
+        pytest.param(*_P, {"cov_type": 3}, "cov_type", id="protonet-cov_type-int"),
+        pytest.param(*_P, {"device": _HUGE}, "device", id="protonet-device"),
+        pytest.param(*_G, {"device": _HUGE}, "device", id="gp-device"),
+        pytest.param(*_G, {"device": 0}, "device", id="gp-device-int"),
         pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            {"cov_type": _HUGE},
-            "cov_type",
-            id="protonet-cov_type",
+            *_P,
+            {"init_temperature": _HUGE},
+            "init_temperature",
+            id="protonet-temperature-str",
         ),
         pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            {"cov_type": 3},
-            "cov_type",
-            id="protonet-cov_type-int",
+            *_G,
+            {"init_temperature": True},
+            "init_temperature",
+            id="gp-temperature-bool",
         ),
         pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            {"device": _HUGE},
-            "device",
-            id="protonet-device",
+            *_P,
+            {"init_temperature": 10**400},
+            "init_temperature",
+            id="protonet-temperature-huge-int",
         ),
         pytest.param(
-            train_gp, eq.EquineGP, {"device": _HUGE}, "device", id="gp-device"
+            *_G,
+            {"init_temperature": 10**400},
+            "init_temperature",
+            id="gp-temperature-huge-int",
         ),
         pytest.param(
-            train_gp, eq.EquineGP, {"device": 0}, "device", id="gp-device-int"
+            *_P, {"relative_mahal": 1}, "relative_mahal", id="relative_mahal-int"
         ),
+        pytest.param(
+            *_P, {"use_temperature": "yes"}, "use_temperature", id="use_temperature-str"
+        ),
+        pytest.param(
+            *_G, {"feature_names": [1, 2]}, "feature_names", id="feature_names-ints"
+        ),
+        pytest.param(*_P, {"label_names": _HUGE}, "label_names", id="label_names-str"),
+        pytest.param(*_P, {"device": "meta"}, "device", id="protonet-meta"),
+        pytest.param(
+            *_P,
+            {"ood_distance": "rmd"},
+            r"settings\['ood_distance'\]",
+            id="ood_distance-unknown",
+        ),
+        pytest.param(
+            *_P,
+            {"ood_distance": 2},
+            r"settings\['ood_distance'\]",
+            id="ood_distance-int",
+        ),
+        pytest.param(
+            *_P,
+            {"cov_reg_type": "typo"},
+            _FILE_COV_REG_TYPE,
+            id="cov_reg_type-unknown",
+        ),
+        pytest.param(
+            *_P,
+            {"cov_reg_type": 5},
+            _FILE_COV_REG_TYPE,
+            id="cov_reg_type-int",
+        ),
+        pytest.param(
+            *_P,
+            {"cov_reg_type": "shared", "pred_cov_type": "unit"},
+            _FILE_COV_REG_TYPE,
+            id="cov_reg_type-shared-unit-both",
+        ),
+        pytest.param(*_G, {"device": "meta"}, "device", id="gp-meta"),
+        pytest.param(*_P, {"epsilon": "1e-5"}, _FILE_EPSILON, id="epsilon-str"),
+        pytest.param(*_P, {"epsilon": float("nan")}, _FILE_EPSILON, id="epsilon-nan"),
     ],
 )
-def test_file_supplied_settings_give_bounded_errors(
+def test_file_supplied_setting_values_are_type_checked(
     tmp_path, monkeypatch, train, cls, settings, message
 ) -> None:
     model, _ = train(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     ckpt["settings"].update(settings)
-    torch.save(ckpt, path)
+    _model_file.write(path, ckpt)
     monkeypatch.setattr(cls, "__init__", _refuse_construction)
     for loader in (cls.load, eq.load_equine_model):
         with pytest.raises(ValueError, match=message) as err:
@@ -1953,22 +2397,289 @@ def test_load_equine_model_bounds_train_summary_errors(
     assert len(str(err.value)) < 1000
 
 
+def _first_nan(tensor: torch.Tensor) -> None:
+    tensor.view(-1)[0] = float("nan")
+
+
+_RESAVE = (
+    r"; the file was not written by save\(\) or was changed after\. Save the model"
+)
+_EXAMPLE = r"input_example is not a tensor of shape \(0, \.\.\.\) .*" + _RESAVE
+
+
 @pytest.mark.parametrize(
-    "train, cls, missing",
+    "train, cls, change, message",
     [
         pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            ["settings", "outlier_kde", "model_head_save"],
-            id="protonet",
+            *_P,
+            lambda ckpt: ckpt["train_summary"].pop("modelType"),
+            r"malformed train_summary \(.*\)" + _RESAVE,
+            id="train-summary-without-model-type",
+        ),
+        pytest.param(
+            *_G,
+            lambda ckpt: ckpt.update(train_summary=[1, 2]),
+            r"malformed train_summary \(.*\)" + _RESAVE,
+            id="train-summary-not-a-dict",
+        ),
+        pytest.param(
+            *_G,
+            lambda ckpt: _first_nan(ckpt["laplace_model_save"]["beta.weight"]),
+            r"laplace_model_save\['beta.weight'\] holds NaN .*; train a new model",
+            id="nan-laplace-weight",
+        ),
+        pytest.param(
+            *_P,
+            lambda ckpt: _first_nan(ckpt["model_head_save"]["weight"]),
+            r"model_head_save\['weight'\] holds NaN .*; train a new model",
+            id="nan-head-weight",
+        ),
+        pytest.param(
+            *_G,
+            lambda ckpt: _first_nan(ckpt["laplace_model_save"]["rff.W"]),
+            r"laplace_model_save\['rff.W'\] holds NaN .*; train a new model",
+            id="nan-laplace-buffer",
+        ),
+        pytest.param(
+            *_P,
+            lambda ckpt: ckpt["support"].pop(0),
+            r"outlier_kde has labels \[0, 1, 2\] and its support \[1, 2\]" + _RESAVE,
+            id="kde-label-not-in-support",
+        ),
+        pytest.param(
+            *_P,
+            lambda ckpt: ckpt["outlier_kde"].pop(0),
+            r"outlier_kde has labels \[1, 2\] and its support \[0, 1, 2\]" + _RESAVE,
+            id="support-label-without-kde",
+        ),
+        pytest.param(
+            *_G,
+            lambda ckpt: ckpt.update(num_data=4 * ckpt["num_data"]),
+            r"\['seen_data'\] \(120\) is not above its num_data \(480\) .*" + _RESAVE,
+            id="num-data-above-seen-data",
+        ),
+        pytest.param(
+            *_G,
+            lambda ckpt: ckpt["laplace_model_save"].update(seen_data=torch.tensor(1.0)),
+            r"laplace_model_save does not match .*'seen_data' is floating.*" + _RESAVE,
+            id="stored-dtype",
+        ),
+        *(
+            pytest.param(
+                *_G,
+                lambda c, v=v: c.update(input_example=v),
+                _EXAMPLE,
+                id=k,
+                marks=[NEEDS_UINT16_SAVE] if v.dtype == torch.uint16 else [],
+            )
+            for k, v in {
+                "input_example-rows": torch.zeros(1, 6),
+                "input_example-0-d": torch.tensor(0.0),
+                "input_example-complex": torch.zeros(0, 6, dtype=torch.complex64),
+                "input_example-uint16": torch.zeros(0, 6, dtype=torch.uint16),
+            }.items()
+        ),
+    ],
+)
+def test_a_changed_file_is_refused_naming_a_repair_that_loads(
+    tmp_path, monkeypatch, train, cls, change, message
+) -> None:
+    """A file changed after save() is refused by both loaders, naming the entry and
+    the repair; the model trained again and saved to that path loads and predicts
+    as it does."""
+    model, X = train(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    ckpt = _model_file.read(path)
+    change(ckpt)
+    with monkeypatch.context() as patch:
+        patch.setattr(_model_file, "_DTYPES", _model_file._DTYPES | {torch.uint16})
+        _model_file.write(path, ckpt)
+    for loader in (cls.load, eq.load_equine_model):
+        with pytest.raises(ValueError, match=message):
+            loader(path)
+    model, X = train(BasicEmbeddingModel(6, 3))
+    model.save(path)
+    for loader in (cls.load, eq.load_equine_model):
+        assert_same(model, loader(path), X)
+
+
+def _support_of_width_7(ckpt: dict) -> None:
+    ckpt["support"] = {label: torch.zeros(10, 7) for label in ckpt["support"]}
+
+
+_SAVE_AGAIN = _RESAVE + r" again from the code that built it\.$"
+
+
+@pytest.mark.parametrize(
+    "train, loaders, change, message",
+    [
+        pytest.param(
+            train_gp,
+            (eq.EquineGP.load, eq.load_equine_model),
+            lambda ckpt: ckpt["laplace_model_save"].update(
+                {"beta.weight": torch.zeros(3, 5)}
+            ),
+            r"laplace_model_save does not match the model its settings .*"
+            + _SAVE_AGAIN,
+            id="laplace-shape",
         ),
         pytest.param(
             train_gp,
-            eq.EquineGP,
-            ["support", "laplace_model_save", "num_data", "train_batch_size"],
-            id="gp",
+            (eq.EquineGP.load, eq.load_equine_model),
+            lambda ckpt: ckpt.update(train_batch_size=ckpt["num_data"] + 1),
+            r"train_batch_size is larger than its num_data" + _SAVE_AGAIN,
+            id="batch-size",
+        ),
+        pytest.param(
+            train_gp,
+            (eq.EquineGP.load, eq.load_equine_model),
+            _support_of_width_7,
+            r"rebuilt from the model file's support .*" + _SAVE_AGAIN,
+            id="gp-support",
+        ),
+        pytest.param(
+            train_protonet,
+            (eq.EquineProtonet.load, eq.load_equine_model),
+            _support_of_width_7,
+            r"rebuilt from the model file's support .*" + _SAVE_AGAIN,
+            id="protonet-support",
+        ),
+        pytest.param(
+            train_protonet,
+            (eq.EquineProtonet.load, eq.load_equine_model),
+            lambda ckpt: ckpt["settings"].update(bogus=1),
+            r"does not accept, e\.g\. 'bogus'; load the file with the EQUINE version "
+            r"that wrote it, or save the model again from the code that built it\.$",
+            id="unknown-key",
+        ),
+        pytest.param(
+            train_protonet,
+            (eq.load_equine_model,),
+            lambda ckpt: ckpt["train_summary"].update(modelType="Other"),
+            r"Unknown model type 'Other'; load the file with the load\(\) of the "
+            r"class that saved it\.$",
+            id="model-type",
+        ),
+        pytest.param(
+            train_protonet,
+            (eq.EquineProtonet.load, eq.load_equine_model),
+            lambda ckpt: ckpt.update(
+                support={0: ckpt["support"][0]}, outlier_kde={0: ckpt["outlier_kde"][0]}
+            ),
+            r"holds one class; .* Save a model whose support holds 2 classes or "
+            r"more\.$",
+            id="one-class",
         ),
     ],
+)
+def test_a_refused_file_names_a_repair(
+    tmp_path, train, loaders, change, message
+) -> None:
+    """Each refusal of a changed file ends with a repair: save the model again from
+    the code that built it (which
+    ``test_a_changed_file_is_refused_naming_a_repair_that_loads`` follows), or one
+    specific to the entry."""
+    model, _ = train(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    ckpt = _model_file.read(path)
+    change(ckpt)
+    _model_file.write(path, ckpt)
+    for loader in loaders:
+        with pytest.raises(ValueError, match=message):
+            loader(path)
+
+
+@pytest.mark.parametrize(
+    "train, change, message, repair",
+    [
+        pytest.param(
+            train_gp,
+            lambda model: setattr(model, "train_summary", {}),
+            r"train_summary must be a dictionary with a string 'modelType'.* set it "
+            r"to a dictionary whose 'modelType' is the model's class name",
+            lambda model: setattr(model, "train_summary", {"modelType": "EquineGP"}),
+            id="train-summary-without-model-type",
+        ),
+        pytest.param(
+            train_protonet,
+            lambda model: model.model.update_support(
+                OrderedDict(list(model.model.support.items())[:2])
+            ),
+            r"outlier_score_kde has labels \[0, 1, 2\] and the support \[0, 1\]; "
+            r"refit the outlier scores with EquineProtonet.update_support",
+            lambda model: model.update_support(*_dataset()[0].tensors, calib_frac=0.2),
+            id="kde-label-not-in-support",
+        ),
+        pytest.param(
+            train_protonet,
+            lambda model: model.outlier_score_kde.pop(0),
+            r"outlier_score_kde has labels \[1, 2\] and the support \[0, 1, 2\]; "
+            r"refit the outlier scores with EquineProtonet.update_support",
+            lambda model: model.update_support(*_dataset()[0].tensors, calib_frac=0.2),
+            id="support-label-without-kde",
+        ),
+    ],
+)
+def test_save_refuses_what_load_refuses_naming_the_repair(
+    tmp_path, train, change, message, repair
+) -> None:
+    """A model whose train_summary has no modelType, or whose outlier-score KDEs and
+    support hold different labels, refuses to save and writes nothing; after the
+    repair the message names it saves a file that loads and predicts as it does."""
+    model, X = train(BasicEmbeddingModel(6, 3))
+    change(model)
+    path = str(tmp_path / "m.eq")
+    with pytest.raises(ValueError, match="Cannot save: .*" + message):
+        model.save(path)
+    assert not os.path.exists(path)
+    repair(model)
+    model.save(path)
+    for loader in (type(model).load, eq.load_equine_model):
+        assert_same(model, loader(path), X)
+
+
+def test_a_gp_whose_precision_holds_infinity_loads(tmp_path) -> None:
+    """A GP whose precision matrix holds an infinite value after a predict (as a
+    float32 GP trained on 320,000 rows with 16 random features does once cast to
+    float16) saves, loads and predicts as it does."""
+    model, X = train_gp(BasicEmbeddingModel(6, 3))
+    model.predict(X[:8])
+    model.model.precision[0, 0] = float("inf")
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    for loader in (eq.EquineGP.load, eq.load_equine_model):
+        assert_same(model, loader(path), X)
+
+
+def test_a_refused_recipe_names_a_repair_that_loads_the_file(tmp_path) -> None:
+    """A file whose recipe builds a module that does not hold its embedding weights
+    is refused, naming the repair; loaded with embedding_model= a module that holds
+    them, it predicts as the saved model."""
+    model, X = train_protonet(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    ckpt = _model_file.read(path)
+    ckpt["embedding_recipe"]["kwargs"]["num_classes"] = 5
+    _model_file.write(path, ckpt)
+    for loader in (eq.EquineProtonet.load, eq.load_equine_model):
+        with pytest.raises(
+            ValueError,
+            match=r"Refusing to build the embedding recipe .* Load the file with "
+            r"embedding_model= a module whose parameters and buffers match",
+        ):
+            loader(path)
+        assert_same(model, loader(path, embedding_model=BasicEmbeddingModel(6, 3)), X)
+
+
+@pytest.mark.parametrize(
+    "train, cls, missing",
+    [
+        (*_P, ["settings", "outlier_kde", "model_head_save"]),
+        (*_G, ["support", "laplace_model_save", "num_data", "train_batch_size"]),
+    ],
+    ids=["protonet", "gp"],
 )
 def test_missing_checkpoint_entries_are_listed(tmp_path, train, cls, missing) -> None:
     model, _ = train(BasicEmbeddingModel(6, 3))
@@ -1981,22 +2692,6 @@ def test_missing_checkpoint_entries_are_listed(tmp_path, train, cls, missing) ->
         assert all(repr(key) in str(err.value) for key in missing)
 
 
-def test_protonet_support_the_embedding_cannot_read_is_a_value_error(
-    tmp_path,
-) -> None:
-    """The width probe runs the embedding on a stored support row."""
-    model, _ = train_protonet(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    ckpt = torch.load(path, weights_only=True)
-    ckpt["support"] = {label: torch.zeros(10, 7) for label in ckpt["support"]}
-    torch.save(ckpt, path)
-    for loader in (eq.EquineProtonet.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match="support") as err:
-            loader(path)
-        assert len(str(err.value)) < 1000
-
-
 @pytest.mark.parametrize("train, cls", TRAINERS)
 @pytest.mark.parametrize(
     "support",
@@ -2004,7 +2699,6 @@ def test_protonet_support_the_embedding_cannot_read_is_a_value_error(
         [torch.zeros(10, 6)],
         {"0": torch.zeros(10, 6)},
         {0: [1.0, 2.0]},
-        {(0, 1): torch.zeros(10, 6)},
         {True: torch.zeros(10, 6)},
         {1.5: torch.zeros(10, 6)},
         {float("inf"): torch.zeros(10, 6)},
@@ -2016,7 +2710,6 @@ def test_protonet_support_the_embedding_cannot_read_is_a_value_error(
         "list",
         "str-key",
         "not-a-tensor",
-        "tuple-key",
         "bool-key",
         "fraction",
         "inf",
@@ -2046,8 +2739,9 @@ def test_protonet_empty_support_is_refused(tmp_path) -> None:
 
 
 def test_protonet_support_step_failures_are_value_errors(tmp_path, monkeypatch) -> None:
-    """Anything that fails while the support is processed is reported as a
-    bounded ValueError."""
+    """Anything that fails while the support is processed, once the file's embedding
+    or the embedding_model passed has embedded it, is reported as a bounded
+    ValueError for the file."""
     model, _ = train_protonet(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
@@ -2057,9 +2751,12 @@ def test_protonet_support_step_failures_are_value_errors(tmp_path, monkeypatch) 
 
     monkeypatch.setattr(equine.equine_protonet.Protonet, "compute_prototypes", explode)
     for loader in (eq.EquineProtonet.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match="support could not be passed") as err:
-            loader(path)
-        assert len(str(err.value)) < 1000
+        for embedding in (None, BasicEmbeddingModel(6, 3)):
+            with pytest.raises(
+                ValueError, match="^The model could not be rebuilt"
+            ) as err:
+                loader(path, embedding_model=embedding)
+            assert len(str(err.value)) < 1000
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
@@ -2120,12 +2817,6 @@ def test_gp_malformed_training_sizes_are_refused_before_construction(
         with pytest.raises(ValueError, match=message) as err:
             loader(path)
         assert len(str(err.value)) < 1000
-
-
-def test_support_labels_that_collide_are_refused() -> None:
-    rows = torch.zeros(2, 6)
-    with pytest.raises(ValueError, match="support is malformed"):
-        equine.utils._support_from_file({0: rows, torch.tensor(0): rows.clone()})
 
 
 def _kde_state(n: int = 20) -> dict:
@@ -2189,122 +2880,11 @@ def test_outlier_kde_accepts_a_1d_dataset(tmp_path) -> None:
     model, _ = train_protonet(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     for state in ckpt["outlier_kde"].values():
         state["dataset"] = state["dataset"].reshape(-1).clone()
-    torch.save(ckpt, path)
+    _model_file.write(path, ckpt)
     eq.EquineProtonet.load(path)
-
-
-def test_outlier_kde_objects_are_refused_and_name_the_upgrade() -> None:
-    from scipy.stats import gaussian_kde
-
-    kde = gaussian_kde(np.random.default_rng(0).random(20))
-    with pytest.raises(ValueError, match="python -m equine.upgrade"):
-        equine.utils._outlier_kde_from_file({0: kde})
-    with pytest.raises(ValueError, match="outlier_kde"):
-        equine.utils._outlier_kde_from_file(
-            {0: _kde_state(), torch.tensor(0): _kde_state()}
-        )
-
-
-@pytest.mark.parametrize(
-    "train, cls, settings, message",
-    [
-        pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            {"init_temperature": _HUGE},
-            "init_temperature",
-            id="protonet-temperature-str",
-        ),
-        pytest.param(
-            train_gp,
-            eq.EquineGP,
-            {"init_temperature": True},
-            "init_temperature",
-            id="gp-temperature-bool",
-        ),
-        pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            {"init_temperature": 10**400},
-            "init_temperature",
-            id="protonet-temperature-huge-int",
-        ),
-        pytest.param(
-            train_gp,
-            eq.EquineGP,
-            {"init_temperature": 10**400},
-            "init_temperature",
-            id="gp-temperature-huge-int",
-        ),
-        pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            {"relative_mahal": 1},
-            "relative_mahal",
-            id="relative_mahal-int",
-        ),
-        pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            {"use_temperature": "yes"},
-            "use_temperature",
-            id="use_temperature-str",
-        ),
-        pytest.param(
-            train_gp,
-            eq.EquineGP,
-            {"feature_names": [1, 2]},
-            "feature_names",
-            id="feature_names-ints",
-        ),
-        pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            {"label_names": _HUGE},
-            "label_names",
-            id="label_names-str",
-        ),
-        pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            {"device": "meta"},
-            "device",
-            id="protonet-meta",
-        ),
-        pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            {"ood_distance": "rmd"},
-            r"settings\['ood_distance'\]",
-            id="ood_distance-unknown",
-        ),
-        pytest.param(
-            train_protonet,
-            eq.EquineProtonet,
-            {"ood_distance": 2},
-            r"settings\['ood_distance'\]",
-            id="ood_distance-int",
-        ),
-        pytest.param(train_gp, eq.EquineGP, {"device": "meta"}, "device", id="gp-meta"),
-    ],
-)
-def test_file_supplied_setting_values_are_type_checked(
-    tmp_path, monkeypatch, train, cls, settings, message
-) -> None:
-    model, _ = train(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    ckpt = torch.load(path, weights_only=True)
-    ckpt["settings"].update(settings)
-    torch.save(ckpt, path)
-    monkeypatch.setattr(cls, "__init__", _refuse_construction)
-    for loader in (cls.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match=message) as err:
-            loader(path)
-        assert len(str(err.value)) < 1000
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
@@ -2327,7 +2907,7 @@ def test_a_device_this_machine_lacks_is_refused(tmp_path, train, cls) -> None:
     model.save(path)
     _rewrite(
         path,
-        settings={**torch.load(path, weights_only=True)["settings"], "device": "cuda"},
+        settings={**_model_file.read(path)["settings"], "device": "cuda"},
     )
     for loader in (cls.load, eq.load_equine_model):
         with pytest.raises(ValueError, match="not available on this machine"):
@@ -2354,19 +2934,6 @@ def test_constructor_failures_are_bounded_value_errors(
     monkeypatch.setattr(cls, "__init__", explode)
     for loader in (cls.load, eq.load_equine_model):
         with pytest.raises(ValueError, match=cls.__name__) as err:
-            loader(path)
-        assert len(str(err.value)) < 1000
-
-
-def test_gp_support_the_embedding_cannot_read_is_a_value_error(tmp_path) -> None:
-    model, _ = train_gp(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    ckpt = torch.load(path, weights_only=True)
-    ckpt["support"] = {label: torch.zeros(10, 7) for label in ckpt["support"]}
-    torch.save(ckpt, path)
-    for loader in (eq.EquineGP.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match="support") as err:
             loader(path)
         assert len(str(err.value)) < 1000
 
@@ -2404,129 +2971,13 @@ def test_unknown_recipe_is_actionable_in_a_fresh_interpreter(
     assert "embedding_model=" in proc.stdout
 
 
-def _protonet_on_labels(labels):
-    """``train_protonet`` with ``ood_distance="rmd_sqrt"``, and class ``k`` of
-    ``_dataset`` relabelled ``labels[k]``."""
-    dataset, X = _dataset()
-    Y = torch.tensor(labels)[dataset.tensors[1]]
-    model = eq.EquineProtonet(BasicEmbeddingModel(6, 3), 3, ood_distance="rmd_sqrt")
-    model.train_model(
-        torch.utils.data.TensorDataset(X, Y),
-        num_episodes=5,
-        calib_frac=0.2,
-        support_size=10,
-        way=3,
-        episode_size=30,
-    )
-    return model, X
-
-
-def _write_v2_protonet_file(model, path: str, label_order=None) -> None:
-    """
-    Write ``model`` in the format-version-2 layout, built key by key: its
-    support and KDEs stored in ``label_order`` (by default the support's order).
-    The settings hold no ``ood_distance``; ``model`` must use ``"rmd_sqrt"``.
-    """
-    assert model.ood_distance == "rmd_sqrt"
-    labels = list(model.get_support()) if label_order is None else label_order
-    torch.save(
-        {
-            "equine_format_version": 2,
-            "embedding_recipe": embedding_recipe(model.model.embedding_model),
-            "embedding_state_dict": model.model.embedding_model.state_dict(),
-            "feature_names": model.feature_names,
-            "label_names": model.label_names,
-            "model_head_save": model.model.model_head.state_dict(),
-            "outlier_kde": {
-                label: _kde_to_state(model.outlier_score_kde[label]) for label in labels
-            },
-            "settings": {
-                "cov_type": model.cov_type.value,
-                "emb_out_dim": model.emb_out_dim,
-                "use_temperature": model.use_temperature,
-                "init_temperature": model.temperature.item(),
-                "relative_mahal": model.relative_mahal,
-                "device": model.device,
-            },
-            "support": {label: model.model.support[label].clone() for label in labels},
-            "train_summary": model.train_summary,
-        },
-        path,
-    )
-
-
-@pytest.mark.parametrize("labels", [(0, 1, 2), (0, 2, 5)])
-def test_v2_file_loads_with_the_saved_models_outputs(tmp_path, labels) -> None:
-    model, X = _protonet_on_labels(labels)
-    path = str(tmp_path / "v2.eq")
-    _write_v2_protonet_file(model, path)
-    loaded = eq.load_equine_model(path)
-    assert list(loaded.get_support()) == list(labels)
-    assert_same(model, loaded, X)
-
-
-def test_v2_file_columns_follow_the_stored_support_order(tmp_path) -> None:
-    model, X = _protonet_on_labels((0, 1, 2))
-    path = str(tmp_path / "v2.eq")
-    _write_v2_protonet_file(model, path, label_order=[2, 0, 1])
-    loaded = eq.load_equine_model(path)
-    assert list(loaded.get_support()) == [2, 0, 1]
-    expected = model.predict(X[:8]).classes[:, [2, 0, 1]]
-    torch.testing.assert_close(
-        loaded.predict(X[:8]).classes, expected, atol=1e-6, rtol=0
-    )
-
-
-def test_v2_file_with_reordered_support_scores_ood_like_the_saved_model(
-    tmp_path,
-) -> None:
-    model, X = _protonet_on_labels((0, 1, 2))
-    path = str(tmp_path / "v2.eq")
-    _write_v2_protonet_file(model, path, label_order=[2, 0, 1])
-    loaded = eq.load_equine_model(path)
-    torch.testing.assert_close(
-        loaded.predict(X[:8]).ood_scores,
-        model.predict(X[:8]).ood_scores,
-        atol=1e-5,
-        rtol=0,
-    )
-
-
-def test_save_load_round_trip_keeps_non_contiguous_labels(tmp_path) -> None:
-    model, X = _protonet_on_labels((0, 2, 5))
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    ckpt = torch.load(path, weights_only=True)
-    assert list(ckpt["support"]) == [0, 2, 5]
-    assert list(ckpt["outlier_kde"]) == [0, 2, 5]
-    loaded = eq.load_equine_model(path)
-    assert list(loaded.get_support()) == [0, 2, 5]
-    assert_same(model, loaded, X)
-
-
-@pytest.mark.parametrize("ood_distance", ["rmd_sq", "rmd_sqrt"])
-def test_ood_distance_is_saved_and_loaded(tmp_path, ood_distance) -> None:
-    model, X = train_protonet(
-        BasicEmbeddingModel(6, 3), use_temperature=True, ood_distance=ood_distance
-    )
-    model.temperature.fill_(0.5)
-    path = str(tmp_path / "m.eq")
-    model.save(path)
-    ckpt = torch.load(path, weights_only=True)
-    assert ckpt["settings"]["ood_distance"] == ood_distance
-    for loader in (eq.EquineProtonet.load, eq.load_equine_model):
-        loaded = loader(path)
-        assert loaded.ood_distance == ood_distance
-        assert_same(model, loaded, X)
-
-
 def test_protonet_file_without_ood_distance_loads_as_rmd_sqrt(tmp_path) -> None:
     model, X = train_protonet(BasicEmbeddingModel(6, 3), ood_distance="rmd_sqrt")
     path = str(tmp_path / "m.eq")
     model.save(path)
-    ckpt = torch.load(path, weights_only=True)
+    ckpt = _model_file.read(path)
     del ckpt["settings"]["ood_distance"]
-    torch.save(ckpt, path)
+    _model_file.write(path, ckpt)
     for loader in (eq.EquineProtonet.load, eq.load_equine_model):
         loaded = loader(path)
         assert loaded.ood_distance == "rmd_sqrt"
@@ -2555,7 +3006,7 @@ def _one_class_gp_checkpoint(model) -> dict:
 def test_gp_file_with_one_class_is_refused(tmp_path) -> None:
     model, _ = train_gp(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "one_class.eq")
-    torch.save(_one_class_gp_checkpoint(model), path)
+    _model_file.write(path, _one_class_gp_checkpoint(model))
     for loader in (eq.EquineGP.load, eq.load_equine_model):
         with pytest.raises(ValueError, match="num_classes must be at least 2, got 1"):
             loader(path)
@@ -2569,7 +3020,7 @@ def test_upgrade_refuses_a_one_class_gp_file(tmp_path) -> None:
     ckpt = _one_class_gp_checkpoint(model)
     del ckpt["equine_format_version"]
     del ckpt["embedding_recipe"], ckpt["embedding_state_dict"]
-    ckpt["embed_jit_save"] = archive_tensor(model.embedding_model)
+    ckpt["embed_jit_save"] = archive_buffer(model.embedding_model)
     old = tmp_path / "old.eq"
     torch.save(ckpt, str(old))
     before = old.read_bytes()

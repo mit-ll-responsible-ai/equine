@@ -803,7 +803,7 @@ def _unconverted(path: str, err: ValueError) -> ValueError:
     change that value in the file."""
     return ValueError(
         f"'{path}' holds a value the upgrade does not convert "
-        f"({_truncate(str(err), 300)}); it was left unchanged. To convert it, read "
+        f"({_truncate(str(err), 500)}); it was left unchanged. To convert it, read "
         "it with `torch.load(path, map_location='cpu', weights_only=False)`, which "
         "runs code from the file, so only if you trust it, change that value, write "
         "it back with torch.save, and upgrade it again."

@@ -196,7 +196,8 @@ class _RandomFourierFeatures(torch.nn.Module):
 
 def _inverse_via_cholesky(a: torch.Tensor) -> torch.Tensor:
     """
-    Invert the symmetric positive-definite ``a`` through its Cholesky factor.
+    Invert the symmetric positive-definite ``a`` through its Cholesky factor and
+    return the inverse averaged with its transpose, which is exactly symmetric.
 
     Raises
     ------
@@ -206,7 +207,8 @@ def _inverse_via_cholesky(a: torch.Tensor) -> torch.Tensor:
     u, info = torch.linalg.cholesky_ex(a)
     if not bool((info == 0).all()):
         raise torch.linalg.LinAlgError("Precision matrix inversion failed!")  # type: ignore
-    return torch.cholesky_inverse(u)
+    inverse = torch.cholesky_inverse(u)
+    return (inverse + inverse.mT) / 2
 
 
 def _sync_seen_count(module: "_Laplace", incompatible_keys: Any) -> None:

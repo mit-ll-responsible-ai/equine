@@ -648,6 +648,82 @@ def test_a_full_protonet_cast_after_fitting_names_the_refit(
     )
 
 
+_FULL_OOD = {"ood_cov_type": eq.CovType.FULL}
+
+
+@pytest.mark.parametrize("device", available_devices())
+@pytest.mark.parametrize(
+    "dtype, std, options",
+    [
+        pytest.param(torch.float16, 1.0, _FULL, id="float16-full"),
+        pytest.param(torch.bfloat16, 1.0, _FULL, id="bfloat16-full"),
+        pytest.param(torch.float16, 1.0, _FULL_OOD, id="float16-full-ood-only"),
+        pytest.param(torch.bfloat16, 1.0, _FULL_OOD, id="bfloat16-full-ood-only"),
+        pytest.param(torch.float16, 1000.0, _FULL, id="float16-full-overflow"),
+    ],
+)
+def test_a_full_protonet_cast_to_half_and_back_names_the_refit(
+    device, dtype, std, options
+) -> None:
+    """A Protonet with a FULL class or OOD covariance, given its support in float32
+    and cast to float16 or bfloat16 and back to float32, holds float32 covariances
+    rounded to the half dtype (overflowed to infinity in float16 at standard deviation
+    1000). It refuses to predict with a ValueError naming the rounding and
+    update_support after casting, and so does a deep copy moved to the CPU and cast to
+    float64; an update_support that raises leaves it refusing. Given its own support
+    again by update_support, it predicts as a float32 model given that support."""
+    model, calib_x, calib_y = _cast_after_fitting(device, dtype, std, **options)
+    model.float()
+    queries, _ = _spread_classes(std, 5, seed=2)
+    cause = re.escape(
+        f"The covariances were rounded to {dtype} by a cast of the fitted model"
+    )
+    refused = f"^{cause}.*{_REFIT_AFTER_CAST}\\.$"
+    with pytest.raises(ValueError, match=refused):
+        model.predict(queries)
+    with pytest.raises(ValueError, match=refused):
+        copy.deepcopy(model).cpu().double().predict(queries.double())
+    support_x, support_y = _support_rows(model)
+    nan_calib_x = calib_x.clone()
+    nan_calib_x[0, 0] = float("nan")
+    with pytest.raises(ValueError, match="the embeddings of calib_x"):
+        model.update_support(support_x, support_y, calib_x=nan_calib_x, calib_y=calib_y)
+    with pytest.raises(ValueError, match=refused):
+        model.predict(queries)
+    _assert_refit_predicts_as_fitted_in(
+        torch.float32, model, calib_x, calib_y, queries, **options
+    )
+
+
+@pytest.mark.parametrize("device", available_devices())
+def test_train_model_rebuilds_the_covariances_a_cast_rounded(device) -> None:
+    """A FULL Protonet given its support in float32 and cast to float16 and back to
+    float32 refuses to predict until train_model with one episode rebuilds its
+    covariances; it then predicts finite values."""
+    model, _, _ = _cast_after_fitting(device, torch.float16, 1.0, **_FULL)
+    model.float()
+    x, y = _spread_classes(1.0, 40, seed=1)
+    with pytest.raises(ValueError, match=re.escape("rounded to torch.float16")):
+        model.predict(x[:5])
+    torch.manual_seed(0)
+    model.train_model(torch.utils.data.TensorDataset(x, y), 1)
+    out = model.predict(x[:5])
+    assert torch.isfinite(out.classes).all() and torch.isfinite(out.ood_scores).all()
+
+
+@pytest.mark.parametrize("device", available_devices())
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=str)
+def test_a_diagonal_protonet_cast_to_half_and_back_predicts(device, dtype) -> None:
+    """A DIAGONAL Protonet given its support in float32 (classes of standard deviation
+    1) and cast to float16 or bfloat16 and back to float32 predicts, its probabilities
+    within 4e-3 of the float32 model's (at most 7.9e-4 measured on CPU and MPS)."""
+    model, _, _ = _cast_after_fitting(device, torch.float32, 1.0)
+    queries, _ = _spread_classes(1.0, 5, seed=2)
+    reference = model.predict(queries)
+    out = model.to(dtype).float().predict(queries)
+    torch.testing.assert_close(out.classes, reference.classes, rtol=0, atol=4e-3)
+
+
 @pytest.mark.parametrize("device", available_devices())
 @pytest.mark.parametrize(
     "cause", ["overflow", "unit-overflow", "nan-query", "query-beyond-float16"]
@@ -856,16 +932,16 @@ def test_a_covariance_its_dtype_does_not_hold_is_refused_naming_the_repair(
     its causes and the repair: support examples of standard deviation 1e20 fitted in
     float32 (repaired by a float64 cast on the CPU, or by scaling them down), 1e160
     apart in float64 (repaired by scaling, the message offering no float64 cast), a
-    float64 model fitted at 1e25 and cast to float32, a float32 model fitted at
-    standard deviation 1000 and cast to float16 (DIAGONAL) or to float16 and back to
-    float32, and a NaN support row. Following the repair, the model predicts finite
+    float64 model fitted at 1e25 and cast to float32, a DIAGONAL float32 model fitted
+    at standard deviation 1000 and cast to float16 or to float16 and back to float32,
+    and a NaN support row. Following the repair, the model predicts finite
     values; where a reference model is given the same support (a float64 model, or
     one in the cast model's dtype given its support), its probabilities and OOD
     scores are within 1e-12 of the reference's."""
     if device == "mps" and case in _FITS_IN_FLOAT64:
         pytest.skip("the scenario fits in float64, which MPS does not hold")
-    if case == "float16-cast" and cov_type == eq.CovType.FULL:
-        pytest.skip("a float16 FULL covariance is refused as half precision first")
+    if case.startswith("float16-cast") and cov_type == eq.CovType.FULL:
+        pytest.skip("a FULL covariance a float16 cast rounded is refused as rounded")
     model, refused, repair, queries, expected = _COVARIANCE_SCENARIOS[case](
         device, cov_type
     )
@@ -896,43 +972,22 @@ _NOT_POSITIVE_DEFINITE = (
 
 
 @pytest.mark.parametrize("device", available_devices())
-@pytest.mark.parametrize("cause", ["epsilon-0", "float16-round-trip"])
 def test_a_full_covariance_no_jitter_factors_names_its_causes_and_repair(
-    device, cause
+    device,
 ) -> None:
     """A finite FULL covariance that no jitter lets factor raises LinAlgError naming
     its causes and the repair: a class of one repeated row (its covariance exactly 0
-    on every backend) with an epsilon of 0, refused by update_support and repaired by
-    epsilon 1e-5; or four features within 0.01 of one another, whose float32
-    covariances a cast to float16 and back rounds to indefinite matrices, refused by
-    predict and repaired by update_support with the model's own support. Either
-    model then predicts finite values."""
-    if cause == "epsilon-0":
-        x, y = _spread_classes(1.0, 20, seed=1)
-        x[:20] = torch.tensor([1.0, 0.5, -0.25, 2.0])
-        calib = _spread_classes(1.0, 5, seed=3)
-        model, fit = _fit_on(x, y, device, torch.float32, eq.CovType.FULL, calib)
-        model.epsilon = 0.0
-        refused = fit
-    else:
-        gen = torch.Generator().manual_seed(0)
-        y = torch.arange(3).repeat_interleave(20).float()
-        x = torch.randn(60, 1, generator=gen) + 3 * y[:, None]
-        x = x + 0.01 * torch.randn(60, 4, generator=gen)
-        model, fit = _fit_on(x, y, device, torch.float32, eq.CovType.FULL)
-        fit()
-        model.half().float()
-
-        def refused():
-            model.predict(x[:5])
-
+    on every backend) with an epsilon of 0 is refused by update_support, and with
+    epsilon 1e-5 the model predicts finite values."""
+    x, y = _spread_classes(1.0, 20, seed=1)
+    x[:20] = torch.tensor([1.0, 0.5, -0.25, 2.0])
+    calib = _spread_classes(1.0, 5, seed=3)
+    model, fit = _fit_on(x, y, device, torch.float32, eq.CovType.FULL, calib)
+    model.epsilon = 0.0
     with pytest.raises(torch.linalg.LinAlgError, match=_NOT_POSITIVE_DEFINITE):
-        refused()
-    if cause == "epsilon-0":
-        model.epsilon = DEFAULT_EPSILON
         fit()
-    else:
-        fit(_support_rows(model)[0])
+    model.epsilon = DEFAULT_EPSILON
+    fit()
     out = model.predict(x[:5])
     assert torch.isfinite(out.classes).all() and torch.isfinite(out.ood_scores).all()
 

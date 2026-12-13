@@ -470,10 +470,21 @@ class Protonet(torch.nn.Module):
 
         ``to``, ``cpu``, ``cuda`` and the dtype casts call it. Moving the model moves
         every tensor the Protonet keeps and updates its ``device`` (see
-        ``equine._apply_to_stored_tensors``).
+        ``equine._apply_to_stored_tensors``). When a FULL ``covariance`` or
+        ``global_covariance`` is float16 or bfloat16 before or after ``fn``, the
+        Protonet records that dtype as ``_covariances_rounded_to`` unless it already
+        holds a record; ``compute_distance`` refuses FULL covariances while the record
+        is held, and ``update_support`` removes it.
         """
+        stored = ("covariance", "global_covariance")
+        held = [self.__dict__.get(name) for name in stored]
         super()._apply(fn, recurse)
         _apply_to_stored_tensors(self, fn, recurse)
+        held += [self.__dict__.get(name) for name in stored]
+        for cov in held:
+            if isinstance(cov, torch.Tensor) and cov.dim() == 3:
+                if cov.dtype in (torch.float16, torch.bfloat16):
+                    self.__dict__.setdefault("_covariances_rounded_to", cov.dtype)
         return self
 
     def create_model_head(self, emb_out_dim: int) -> torch.nn.Linear:
@@ -821,10 +832,11 @@ class Protonet(torch.nn.Module):
         ------
         ValueError
             If ``cov`` is a float16 or bfloat16 full covariance (as after casting a
-            fitted model) or holds a NaN or infinite value, or a distance is NaN or
-            infinite: the embeddings or the prototypes hold a NaN or infinite value,
-            or lie too far apart for the distances' dtype, or a diagonal variance is 0
-            or below.
+            fitted model), or a full one while the model records that a cast rounded
+            its covariances to float16 or bfloat16 (see ``_apply``), or holds a NaN or
+            infinite value, or a distance is NaN or infinite: the embeddings or the
+            prototypes hold a NaN or infinite value, or lie too far apart for the
+            distances' dtype, or a diagonal variance is 0 or below.
         torch.linalg.LinAlgError
             If a full covariance does not factor with the largest jitter (see
             ``utils._cholesky_with_jitter``).
@@ -834,6 +846,13 @@ class Protonet(torch.nn.Module):
             raise ValueError(
                 f"The covariances are {cov.dtype}, as after casting a fitted model, "
                 f"and a full covariance cannot be factored in {cov.dtype}; "
+                f"{_REFIT_AFTER_CAST}."
+            )
+        rounded = self.__dict__.get("_covariances_rounded_to")
+        if rounded is not None and len(cov.shape) == 3:
+            raise ValueError(
+                f"The covariances were rounded to {rounded} by a cast of the fitted "
+                "model, and a full covariance is not used until it is rebuilt; "
                 f"{_REFIT_AFTER_CAST}."
             )
         _queries = torch.unsqueeze(X_embed, 1)  # examples x 1 x dimension
@@ -971,7 +990,9 @@ class Protonet(torch.nn.Module):
             embedding model does not embed ``X`` to one row per example; the
             embeddings of ``X`` or their distances to the prototypes hold a NaN or
             infinite value; or the covariance holds a NaN or infinite value or is a
-            float16 or bfloat16 FULL one, as after casting a fitted model.
+            float16 or bfloat16 FULL one, as after casting a fitted model, or a FULL
+            one a cast of the fitted model rounded to float16 or bfloat16 (see
+            ``compute_distance``).
         torch.linalg.LinAlgError
             If a FULL covariance does not factor (see ``compute_distance``).
         """
@@ -1002,7 +1023,9 @@ class Protonet(torch.nn.Module):
             embedding model does not embed ``X`` to one row per example; the
             embeddings of ``X`` or their distances to the prototypes hold a NaN or
             infinite value; or the covariance holds a NaN or infinite value or is a
-            float16 or bfloat16 FULL one, as after casting a fitted model.
+            float16 or bfloat16 FULL one, as after casting a fitted model, or a FULL
+            one a cast of the fitted model rounded to float16 or bfloat16 (see
+            ``compute_distance``).
         torch.linalg.LinAlgError
             If a FULL covariance does not factor (see ``compute_distance``).
         """
@@ -1048,7 +1071,8 @@ class Protonet(torch.nn.Module):
         The global moments of the support embeddings (used for the OOD score)
         are computed whatever mode the caller left the model in (via
         ``train()``/``eval()``). The covariance type depends on the
-        mode: ``pred_cov_type`` in eval mode, ``cov_type`` in training mode.
+        mode: ``pred_cov_type`` in eval mode, ``cov_type`` in training mode. It
+        removes the record of covariances a cast rounded (see ``_apply``).
 
         In eval mode, a class of 2**15 examples or more is embedded in chunks of
         2**14 examples starting at each multiple of 2**14, the last chunk taking the
@@ -1103,6 +1127,7 @@ class Protonet(torch.nn.Module):
             self.covariance: torch.Tensor = self.compute_covariance(
                 cov_type=self.cov_type
             )
+        self.__dict__.pop("_covariances_rounded_to", None)
 
     @icontract.require(lambda self: len(self.support_embeddings) > 0)
     def compute_global_moments(self) -> None:
@@ -1520,8 +1545,8 @@ class EquineProtonet(Equine):
             setting was assigned after the fit (see ``__init__``), the embeddings
             of ``X`` or their distances to the prototypes hold a NaN or infinite value,
             or the ``pred_cov_type`` covariances hold one or, FULL, are float16 or
-            bfloat16, as after casting a fitted model (see
-            ``Protonet.compute_distance``).
+            bfloat16, as after casting a fitted model, or were rounded to either by a
+            cast of the fitted model (see ``Protonet.compute_distance``).
             If ``X`` is float64 on MPS and the embedding model has no parameters,
             or is input the model cannot use (see ``Equine``).
         torch.linalg.LinAlgError
@@ -1883,7 +1908,8 @@ class EquineProtonet(Equine):
             `calib_y` holds a label that is not in the support, the embeddings
             of ``calib_x`` or their distances to the prototypes hold a NaN or
             infinite value, or the ``pred_cov_type`` covariances hold one or, FULL,
-            are float16 or bfloat16, as after casting a fitted model (see
+            are float16 or bfloat16, as after casting a fitted model, or were rounded
+            to either by a cast of the fitted model (see
             ``Protonet.compute_distance``).
             If ``calib_x`` is float64 on MPS and the embedding model has no
             parameters.
@@ -2241,7 +2267,8 @@ class EquineProtonet(Equine):
             support label has no outlier-score KDE, or a covariance it reads (of
             ``pred_cov_type``, and of ``ood_cov_type`` with ``relative_mahal``) holds a
             NaN or infinite value or is a float16 or bfloat16 FULL one, as after
-            casting a fitted model (see ``Protonet.compute_distance``).
+            casting a fitted model, or a FULL one a cast of the fitted model rounded
+            to float16 or bfloat16 (see ``Protonet.compute_distance``).
             If ``X`` is float64 on MPS and the embedding model has no parameters,
             or is input the model cannot use (see ``Equine``).
         torch.linalg.LinAlgError

@@ -753,7 +753,8 @@ def _require_trained_laplace(
     Refuse a checkpoint whose ``laplace_model_save`` tensors other than ``precision``
     hold a NaN or infinite value, or whose ``seen_data`` is not above ``num_data``
     minus ``train_batch_size``: with a ValueError whose repair is for a model file
-    or, with ``saving``, for the model being saved.
+    or, with ``saving``, for the model being saved. The message shows at most 80
+    digits of ``num_data`` and of ``train_batch_size``.
     """
     laplace = checkpoint["laplace_model_save"]
     weights = {key: value for key, value in laplace.items() if key != "precision"}
@@ -768,7 +769,8 @@ def _require_trained_laplace(
     )
     raise ValueError(
         f"{owner}laplace_model_save['seen_data'] ({seen}) is not above its num_data "
-        f"({num_data}) minus its train_batch_size ({batch_size}); {repair}"
+        f"({_truncate(str(num_data), 80)}) minus its train_batch_size "
+        f"({_truncate(str(batch_size), 80)}); {repair}"
     )
 
 

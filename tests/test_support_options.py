@@ -11,8 +11,13 @@ import pickle
 import pytest
 import torch
 from builders import quick_protonet
-from conftest import BasicEmbeddingModel
-from golden_data import CLASSES, FEATURES, separable_dataset
+from conftest import (
+    BasicEmbeddingModel,
+    assert_model_unchanged,
+    assert_valid_prediction,
+    model_state,
+)
+from golden_data import CLASSES, FEATURES, golden_dtype, separable_dataset
 from torch.utils.data import TensorDataset
 
 import equine as eq
@@ -415,6 +420,14 @@ def test_a_min_kde_samples_of_1_pools_a_class_with_one_example() -> None:
     assert kde[1].n == 5 and kde[2].n == 5
 
 
+_POOLED_REFUSAL = (
+    r"^The pooled outlier-score KDE needs at least 2 calibration examples, not all "
+    r"copies of one row, whose OOD distances differ by more than rounding; give "
+    r"more calibration examples with different inputs and OOD distances "
+    r"\(calib_x and calib_y, or a larger calib_frac\)\.$"
+)
+
+
 @pytest.mark.parametrize(
     "ood_dists, calib_y",
     [([0.5], [0]), ([0.5, 0.5, 0.5], [0, 1, 2])],
@@ -424,20 +437,14 @@ def test_the_pooled_kde_refuses_too_few_distinct_distances(ood_dists, calib_y) -
     model, _ = _pooled_model(5, [*range(0, 5), *range(40, 45), *range(80, 85)])
     before = model.outlier_score_kde
     ood_dists = torch.tensor(ood_dists)
-    with pytest.raises(
-        ValueError,
-        match="needs at least 2 calibration OOD distances that differ by more than "
-        "rounding; give more",
-    ):
-        model._fit_outlier_scores(ood_dists, torch.tensor(calib_y), ood_dists.abs())
+    with pytest.raises(ValueError, match=_POOLED_REFUSAL):
+        model._fit_outlier_scores(
+            ood_dists,
+            torch.tensor(calib_y),
+            ood_dists.abs(),
+            torch.arange(len(ood_dists))[:, None],
+        )
     assert model.outlier_score_kde is before
-
-
-_POOLED_REFUSAL = (
-    r"^The pooled outlier-score KDE needs at least 2 calibration OOD distances "
-    r"that differ by more than rounding; give more calibration examples with "
-    r"different OOD distances \(calib_x and calib_y, or a larger calib_frac\)\.$"
-)
 
 
 def _six_at_the_tolerance(dtype, magnitude, first, wider):
@@ -479,12 +486,14 @@ def test_the_pooled_kde_refuses_distances_equal_up_to_rounding(
         dtype, magnitude, first, False
     )
     with pytest.raises(ValueError, match=_POOLED_REFUSAL):
-        model._fit_outlier_scores(ood_dists, calib_y, magnitudes)
+        model._fit_outlier_scores(
+            ood_dists, calib_y, magnitudes, torch.arange(6)[:, None]
+        )
     assert model.outlier_score_kde is before
     ood_dists, magnitudes, calib_y = _six_at_the_tolerance(
         dtype, magnitude, first, True
     )
-    model._fit_outlier_scores(ood_dists, calib_y, magnitudes)
+    model._fit_outlier_scores(ood_dists, calib_y, magnitudes, torch.arange(6)[:, None])
     kde = model.outlier_score_kde
     assert kde[0] is kde[1] is kde[2]
     assert kde[0].dataset[0].tolist() == ood_dists.tolist()
@@ -511,7 +520,10 @@ def test_a_class_equal_up_to_rounding_shares_the_pooled_kde(
         magnitudes = ood_dists.abs()
         magnitudes[2:4] = magnitudes_1[-2:]
         model._fit_outlier_scores(
-            ood_dists, torch.tensor([0, 0, 1, 1, 2, 2]), magnitudes
+            ood_dists,
+            torch.tensor([0, 0, 1, 1, 2, 2]),
+            magnitudes,
+            torch.arange(6)[:, None],
         )
         kde = model.outlier_score_kde
         assert kde[0].n == 2 and kde[2].n == 2
@@ -529,10 +541,14 @@ def test_the_pooled_kde_refuses_a_nan_or_infinite_distance(bad) -> None:
         match="has a NaN or infinite OOD distance; fitting the outlier scores needs "
         "finite values",
     ):
-        model._fit_outlier_scores(ood_dists, calib_y, ood_dists.abs())
+        model._fit_outlier_scores(
+            ood_dists, calib_y, ood_dists.abs(), torch.arange(6)[:, None]
+        )
     assert model.outlier_score_kde is before
     ood_dists[1] = 0.2
-    model._fit_outlier_scores(ood_dists, calib_y, ood_dists.abs())
+    model._fit_outlier_scores(
+        ood_dists, calib_y, ood_dists.abs(), torch.arange(6)[:, None]
+    )
     assert model.outlier_score_kde is not before
 
 
@@ -550,8 +566,78 @@ def test_the_pooled_kde_names_a_non_finite_distance_first(ood_dists, calib_y) ->
         "finite values",
     ):
         ood_dists = torch.tensor(ood_dists)
-        model._fit_outlier_scores(ood_dists, torch.tensor(calib_y), ood_dists.abs())
+        model._fit_outlier_scores(
+            ood_dists,
+            torch.tensor(calib_y),
+            ood_dists.abs(),
+            torch.arange(len(ood_dists))[:, None],
+        )
     assert model.outlier_score_kde is before
+
+
+class _PositionShift(torch.nn.Module):
+    """The first ``CLASSES`` features of each row plus 0.01 times the row's position
+    in its batch."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        steps = torch.arange(len(x), dtype=x.dtype)[:, None]
+        return x[:, :CLASSES] + 0.01 * steps
+
+
+@pytest.mark.parametrize(
+    "dtype, seed, make, options",
+    [
+        (
+            torch.float64,
+            13,
+            lambda: BasicEmbeddingModel(FEATURES, CLASSES),
+            {"pred_cov_type": CovType.FULL, "ood_cov_type": CovType.FULL},
+        ),
+        (torch.float32, 0, _PositionShift, {}),
+    ],
+    ids=["float64-full-seed-13", "position-shift"],
+)
+def test_the_pooled_kde_refuses_a_calibration_set_of_one_repeated_row(
+    dtype, seed, make, options
+) -> None:
+    """With min_kde_samples, update_support refuses a calibration set of 7 copies of
+    one row of class 1 and leaves the model as it was; with the last copy replaced
+    by another row of class 1, or given the calibration rows of a 0.2 split, it
+    fits."""
+    with golden_dtype(dtype):
+        torch.manual_seed(seed)
+        _, x, y = separable_dataset(seed)
+        model = eq.EquineProtonet(make(), CLASSES, min_kde_samples=2, **options)
+        sx, cx, sy, cy = eq.utils.stratified_train_test_split(x, y, test_size=0.2)
+        copies, labels = cx[cy == 1][0].expand(7, -1).clone(), torch.full((7,), 1)
+        before = model_state(model)
+        with pytest.raises(ValueError, match=_POOLED_REFUSAL):
+            model.update_support(sx, sy, calib_x=copies, calib_y=labels)
+        assert_model_unchanged(model, before)
+        copies[-1] = cx[cy == 1][1]
+        model.update_support(sx, sy, calib_x=copies, calib_y=labels)
+        assert sorted(model.outlier_score_kde) == [0, 1, 2]
+        model.update_support(sx, sy, calib_x=cx, calib_y=cy)
+        sizes = [int((cy == label).sum()) for label in range(CLASSES)]
+        assert [kde.n for kde in model.outlier_score_kde.values()] == sizes
+        assert_valid_prediction(model.predict(x), len(x), CLASSES)
+
+
+def test_train_model_refuses_a_calibration_set_of_one_repeated_row() -> None:
+    """With min_kde_samples, train_model on 30 copies of one row labelled 0, 1 and 2
+    in turn refuses the calibration set its 0.2 split takes and leaves the model
+    untrained; on ``separable_dataset`` it fits a KDE per class."""
+    torch.manual_seed(0)
+    _, x, y = separable_dataset()
+    model = eq.EquineProtonet(_PositionShift(), CLASSES, min_kde_samples=2)
+    labels = torch.arange(CLASSES).repeat(10).float()
+    copies = TensorDataset(x[:1].expand(30, -1).clone(), labels)
+    settings = dict(num_episodes=0, calib_frac=0.2, support_size=5)
+    with pytest.raises(ValueError, match=_POOLED_REFUSAL):
+        model.train_model(copies, **settings)
+    assert len(model.support) == 0 and len(model.outlier_score_kde) == 0
+    model.train_model(TensorDataset(x, y.float()), **settings)
+    assert sorted(model.outlier_score_kde) == [0, 1, 2]
 
 
 def test_a_pickle_without_min_kde_samples_restores_none(tmp_path) -> None:

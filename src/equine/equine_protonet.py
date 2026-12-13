@@ -1050,6 +1050,13 @@ class Protonet(torch.nn.Module):
         ``train()``/``eval()``). The covariance type depends on the
         mode: ``pred_cov_type`` in eval mode, ``cov_type`` in training mode.
 
+        In eval mode, a class of 2**15 examples or more is embedded in chunks of
+        2**14 examples starting at each multiple of 2**14, the last chunk taking the
+        rest (2**14 to 2**15 - 1 examples); a smaller class, and every class in
+        training mode, is embedded in one pass. For an embedding model that embeds
+        each example independently of the others in its batch, the chunked
+        embeddings equal those of one pass up to rounding.
+
         Parameters
         ----------
         support : OrderedDict
@@ -1072,8 +1079,15 @@ class Protonet(torch.nn.Module):
             )
             for label, x in support.items()
         )
+
+        def embedded(x: torch.Tensor) -> torch.Tensor:
+            if self.training or x.dim() == 0 or len(x) < 2**15:
+                return self._embeddings(x, _name)
+            cuts = list(range(2**14, len(x) - 2**14 + 1, 2**14))
+            return torch.cat([self._embeddings(c, _name) for c in x.tensor_split(cuts)])
+
         self.support_embeddings = OrderedDict(
-            (label, self._embeddings(x, _name)) for label, x in moved.items()
+            (label, embedded(x)) for label, x in moved.items()
         )
         self.support = moved
 
@@ -2267,7 +2281,11 @@ class EquineProtonet(Equine):
         Computes in eval mode and leaves the model in the mode the caller had it in (via
         ``train()``/``eval()``); it works on a freshly constructed model, which is in
         training mode. Every submodule's mode is restored; an embedding frozen with
-        ``model.embedding_model.eval()`` during fine-tuning stays frozen.
+        ``model.embedding_model.eval()`` during fine-tuning stays frozen. A class of
+        2**15 support examples or more is embedded in chunks of 2**14 examples (see
+        ``Protonet.update_support``); for an embedding model that embeds each example
+        independently of the others in its batch, its embeddings, and the model's
+        predictions, equal those of one pass up to rounding.
 
         Parameters
         ----------
@@ -2609,7 +2627,9 @@ class EquineProtonet(Equine):
         ``utils.load_checkpoint``) and the embedding model is rebuilt from its recipe
         through the architecture registry. The model head takes the weights in the
         file's ``model_head_save``, in their stored dtypes; when it is empty, the head
-        stays as ``Protonet.create_model_head`` builds it (the identity).
+        stays as ``Protonet.create_model_head`` builds it (the identity). The file's
+        support is embedded as ``update_support`` embeds it, a class of 2**15 examples
+        or more in chunks of 2**14 examples.
 
         Parameters
         ----------

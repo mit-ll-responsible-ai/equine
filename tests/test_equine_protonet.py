@@ -3284,6 +3284,66 @@ def test_two_classes_train_and_update_support() -> None:
     assert list(model.get_support()) == [0, 1]
 
 
+def test_a_class_of_2_to_the_15_examples_or_more_is_embedded_in_chunks(
+    tmp_path,
+) -> None:
+    """update_support and load embed a class of 2**15 - 1 support examples in one
+    pass, a class of 2**15 in two passes of 2**14 examples and a class of 2**15 + 1
+    in passes of 2**14 and 2**14 + 1 examples; each class's embeddings equal
+    compute_embeddings of the examples of its passes, concatenated. In training
+    mode, Protonet.update_support embeds each class in one pass."""
+    sizes = [2**15 - 1, 2**15, 2**15 + 1]
+    passes = [[2**15 - 1], [2**14, 2**14], [2**14, 2**14 + 1]]
+    gen = torch.Generator().manual_seed(0)
+    support_x = torch.randn(sum(sizes), 2, generator=gen)
+    support_y = torch.arange(3).repeat_interleave(torch.tensor(sizes))
+    calib_x = torch.randn(9, 2, generator=gen)
+    rows: list[int] = []
+
+    def recorded(embedding: torch.nn.Module) -> torch.nn.Module:
+        embedding.register_forward_pre_hook(lambda _, args: rows.append(len(args[0])))
+        return embedding
+
+    model = eq.EquineProtonet(recorded(eq.MLP(2, [4], 2)), 2)
+    model.update_support(
+        support_x, support_y, calib_x=calib_x, calib_y=torch.arange(9) % 3
+    )
+    assert rows == [*passes[0], *passes[1], *passes[2], 9]
+    path = tmp_path / "m.eq"
+    model.save(path)
+    rows.clear()
+    loaded = eq.EquineProtonet.load(path, embedding_model=recorded(eq.MLP(2, [4], 2)))
+    assert [n for n in rows if n > 1] == [*passes[0], *passes[1], *passes[2]]
+    for fitted in (model, loaded):
+        for label, lengths in enumerate(passes):
+            parts = fitted.support[label].split(lengths)
+            with torch.no_grad():
+                expected = [fitted.model.compute_embeddings(x) for x in parts]
+            assert torch.equal(fitted.support_embeddings[label], torch.cat(expected))
+    rows.clear()
+    loaded.model.train()
+    with torch.no_grad():
+        loaded.model.update_support(loaded.support)
+    assert rows == sizes
+
+
+def test_update_support_passes_a_0d_class_to_the_embedding_in_either_mode() -> None:
+    """In eval mode, as in training mode, Protonet.update_support passes a 0-d class
+    tensor to the embedding model, whose error propagates."""
+    embedding = eq.MLP(2, [4], 2)
+    model = eq.EquineProtonet(embedding, 2)
+
+    def refuse(_, args):
+        raise RuntimeError(f"embedding called with {args[0].dim()} dimensions")
+
+    embedding.register_forward_pre_hook(refuse)
+    support = OrderedDict([(0, torch.tensor(1.0)), (1, torch.ones(3, 2))])
+    for mode in (model.model.train, model.model.eval):
+        mode()
+        with pytest.raises(RuntimeError, match="^embedding called with 0 dimensions$"):
+            model.model.update_support(support)
+
+
 def test_a_query_of_another_rank_that_the_embedding_reads_predicts() -> None:
     """A Protonet over torch.nn.Flatten whose support rows have shape (12,) predicts
     a query of shape (examples, 2, 6) as it predicts the same rows flattened; a

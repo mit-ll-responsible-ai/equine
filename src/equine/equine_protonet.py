@@ -73,6 +73,7 @@ from .utils import (
     _require_tensor,
     _require_weights_dict,
     _require_whole_number_labels,
+    _rows_from_sort,
     _shown,
     _state_dict_mismatch,
     _support_from_file,
@@ -1171,8 +1172,8 @@ def _require_examples_per_class(
     ValueError
         If a class in ``labels`` has fewer than ``minimum`` examples in ``y``.
     """
-    for label in labels:
-        count = int((y == label).sum())
+    for label, rows in zip(labels, _rows_from_sort(y, labels)):
+        count = int((y == label).sum()) if rows is None else len(rows)
         if count < minimum:
             raise ValueError(
                 f"Class {_label_text(label)} has {count} {part} example(s) {where}; "
@@ -1998,17 +1999,20 @@ class EquineProtonet(Equine):
         if self.min_kde_samples is not None:
             self._fit_pooled_outlier_scores(ood_dists, calib_y, ood_magnitudes, calib_x)
             return
-        class_ood_dists = OrderedDict(
-            (label, ood_dists[calib_y == int(label)])
-            for label in self.model.support_embeddings.keys()
-        )
-        for label, dists in class_ood_dists.items():
+        labels = list(self.model.support_embeddings.keys())
+        class_ood_dists = OrderedDict()
+        for label, rows in zip(
+            labels, _rows_from_sort(calib_y, [int(label) for label in labels])
+        ):
+            if rows is None:
+                rows = calib_y == int(label)
+            dists = ood_dists[rows]
             if not bool(torch.isfinite(dists).all()):
                 raise ValueError(
                     f"A calibration example of class {label} has a NaN or infinite "
                     "OOD distance; fitting its outlier score needs finite values."
                 )
-            if _equal_up_to_rounding(dists, ood_magnitudes[calib_y == int(label)]):
+            if _equal_up_to_rounding(dists, ood_magnitudes[rows]):
                 raise ValueError(
                     f"Every calibration example of class {label} has the same OOD "
                     f"distance up to rounding ({float(dists.min())} to "
@@ -2018,6 +2022,7 @@ class EquineProtonet(Equine):
                     "larger calib_frac), or build the model with min_kde_samples to "
                     "share the pooled KDE."
                 )
+            class_ood_dists[label] = dists
         fitted = OrderedDict(
             (label, gaussian_kde(dists.cpu().detach().numpy()))
             for label, dists in class_ood_dists.items()
@@ -2067,8 +2072,12 @@ class EquineProtonet(Equine):
         assert self.min_kde_samples is not None
         pooled = gaussian_kde(ood_dists.cpu().detach().numpy())
         fitted: OrderedDict[int, gaussian_kde] = OrderedDict()
-        for label in self.model.support_embeddings.keys():
-            rows = calib_y == int(label)
+        labels = list(self.model.support_embeddings.keys())
+        for label, rows in zip(
+            labels, _rows_from_sort(calib_y, [int(label) for label in labels])
+        ):
+            if rows is None:
+                rows = calib_y == int(label)
             dists = ood_dists[rows]
             if len(dists) >= self.min_kde_samples and not _equal_up_to_rounding(
                 dists, ood_magnitudes[rows]

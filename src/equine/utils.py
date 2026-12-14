@@ -1700,12 +1700,15 @@ def expected_calibration_error(y_hat: torch.Tensor, y_test: torch.Tensor) -> flo
     return ece
 
 
-def _indices_by_label(y: torch.Tensor, labels: list[Any]) -> Iterator[torch.Tensor]:
+def _rows_from_sort(
+    y: torch.Tensor, labels: list[Any]
+) -> Iterator[torch.Tensor | None]:
     """
-    Yield ``torch.argwhere(y == label).reshape(-1)`` for each of ``labels``, in order.
-    Above 16 labels and for a 1-D ``y``, a label that equals a value of ``y`` (a 0-d
-    CPU tensor by its ``item()``) and that ``y == label`` compares in ``y``'s dtype
-    takes that value's rows from one stable argsort of ``y``.
+    Yield, for each of ``labels`` in order, the rows of ``y`` that
+    ``torch.argwhere(y == label).reshape(-1)`` selects, or None. Above 16 labels and
+    for a 1-D ``y``, a label that equals a value of ``y`` (a 0-d CPU tensor by its
+    ``item()``) and that ``y == label`` compares in ``y``'s dtype takes that value's
+    rows from one stable argsort of ``y``; every other label gives None.
     """
     groups: dict[Any, torch.Tensor] = {}
     if len(labels) > 16 and y.dim() == 1:
@@ -1720,7 +1723,16 @@ def _indices_by_label(y: torch.Tensor, labels: list[Any]) -> Iterator[torch.Tens
         if rows is not None and torch.result_type(y, label) == y.dtype:
             yield rows
         else:
-            yield torch.argwhere(y == label).reshape(-1)
+            yield None
+
+
+def _indices_by_label(y: torch.Tensor, labels: list[Any]) -> Iterator[torch.Tensor]:
+    """
+    Yield ``torch.argwhere(y == label).reshape(-1)`` for each of ``labels``, in order:
+    the rows ``_rows_from_sort`` gives, or the comparison where it gives None.
+    """
+    for label, rows in zip(labels, _rows_from_sort(y, labels)):
+        yield torch.argwhere(y == label).reshape(-1) if rows is None else rows
 
 
 @icontract.require(
@@ -1822,8 +1834,8 @@ def generate_support(
             )
     _require_whole_number_labels(train_y, None, "train_y")
     _require_same_length(train_x, train_y, "train_x", "train_y")
-    for label in selected_labels:
-        count = int((train_y == label).sum())
+    for label, rows in zip(selected_labels, _rows_from_sort(train_y, selected_labels)):
+        count = int((train_y == label).sum()) if rows is None else len(rows)
         if count < support_size:
             shown = _label_text(label)
             repair = f"leave class {shown} out of selected_labels"
@@ -2455,8 +2467,10 @@ def stratified_train_test_split(
     train_indices = []
     test_indices = []
 
-    for cls, test_count in zip(unique_classes, test_counts):
-        cls_indices = torch.where(Y == cls)[0]
+    for cls, rows, test_count in zip(
+        unique_classes, _rows_from_sort(Y, unique_classes.tolist()), test_counts
+    ):
+        cls_indices = torch.where(Y == cls)[0] if rows is None else rows
         cls_indices = cls_indices[torch.randperm(len(cls_indices), device="cpu")]
         test_idx = cls_indices[:test_count]
         train_idx = cls_indices[test_count:]

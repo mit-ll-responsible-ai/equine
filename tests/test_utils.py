@@ -1462,6 +1462,162 @@ def test_generate_support_takes_0_d_tensor_labels_of_many_classes() -> None:
         assert torch.equal(support[int(label)], train_x[rows[:2]])
 
 
+def _labelled_rows(classes, per_class, seed=0):
+    """``per_class`` rows of 4 features for each of ``classes`` classes, interleaved,
+    the features shifted by the class index modulo 5."""
+    y = torch.arange(classes * per_class) % classes
+    x = torch.randn(len(y), 4, generator=torch.Generator().manual_seed(seed))
+    return x + y[:, None] % 5, y
+
+
+def _recorded_label_comparisons(monkeypatch, length):
+    """A list to which each ``t == value`` appends ``value`` when ``t`` is 1-D with at
+    least ``length`` elements and ``value`` is a number or a 0-d tensor."""
+    comparisons = []
+    compare = torch.Tensor.__eq__
+
+    def recorded(self, other):
+        if (
+            self.dim() == 1
+            and len(self) >= length
+            and (not isinstance(other, torch.Tensor) or other.dim() == 0)
+        ):
+            comparisons.append(other)
+        return compare(self, other)
+
+    monkeypatch.setattr(torch.Tensor, "__eq__", recorded)
+    return comparisons
+
+
+_COMPARISONS_PER_CLASS = {
+    "train_model": 7,
+    "update_support": 5,
+    "update_support with calib_x": 4,
+    "update_support with min_kde_samples": 4,
+    "generate_support": 2,
+    "stratified_train_test_split": 1,
+}
+
+
+@pytest.mark.parametrize("classes", [3, 20])
+@pytest.mark.parametrize("call", list(_COMPARISONS_PER_CLASS))
+def test_labels_of_more_than_16_classes_are_not_compared_class_by_class(
+    call, classes, monkeypatch
+) -> None:
+    """With 3 classes each call compares its labels with each class
+    ``_COMPARISONS_PER_CLASS[call]`` times; with 20 classes it compares none."""
+    x, y = _labelled_rows(classes, 300 // classes)
+    calib_x, calib_y = _labelled_rows(classes, 60 // classes, seed=1)
+    torch.manual_seed(0)
+    model = eq.EquineProtonet(
+        eq.MLP(4, [8], 4), 4, min_kde_samples=2 if "min_kde" in call else None
+    )
+    calls = {
+        "train_model": lambda: model.train_model(
+            torch.utils.data.TensorDataset(x, y),
+            num_episodes=2,
+            support_size=3,
+            way=3,
+            episode_size=30,
+        ),
+        "update_support": lambda: model.update_support(x, y, calib_frac=0.2),
+        "update_support with calib_x": lambda: model.update_support(
+            x, y, calib_x=calib_x, calib_y=calib_y
+        ),
+        "update_support with min_kde_samples": lambda: model.update_support(
+            x, y, calib_frac=0.2
+        ),
+        "generate_support": lambda: eq.generate_support(x, y, 3, list(range(classes))),
+        "stratified_train_test_split": lambda: eq.utils.stratified_train_test_split(
+            x, y, 0.2
+        ),
+    }
+    comparisons = _recorded_label_comparisons(monkeypatch, 60)
+    calls[call]()
+    expected = _COMPARISONS_PER_CLASS[call] * classes if classes <= 16 else 0
+    assert len(comparisons) == expected
+
+
+@pytest.mark.parametrize("shape", [(60,), (60, 1)])
+def test_stratified_split_of_20_classes_selects_what_each_comparison_selects(
+    shape,
+) -> None:
+    """The split of 20 classes of 3 rows, with ``Y`` of shape (60,) or (60, 1), and
+    the RNG state after it equal a replay of ``torch.where(Y == label)[0]`` permuted
+    by one ``randperm`` per label in ascending order, its first row calibrating."""
+    X, Y = torch.arange(60)[:, None], (torch.arange(60) % 20).reshape(shape)
+    torch.manual_seed(0)
+    train_x, calib_x, train_y, calib_y = eq.utils.stratified_train_test_split(
+        X, Y, 0.34
+    )
+    state = torch.get_rng_state()
+
+    torch.manual_seed(0)
+    permuted = []
+    for label in range(20):
+        rows = torch.where(Y == label)[0]
+        permuted.append(rows[torch.randperm(len(rows))])
+    train = torch.cat([rows[1:] for rows in permuted])
+    calib = torch.cat([rows[:1] for rows in permuted])
+    assert torch.equal(train_x, X[train]) and torch.equal(train_y, Y[train])
+    assert torch.equal(calib_x, X[calib]) and torch.equal(calib_y, Y[calib])
+    assert torch.equal(torch.get_rng_state(), state)
+
+
+@pytest.mark.parametrize("min_kde_samples", [None, 4])
+def test_outlier_kdes_of_20_classes_hold_the_distances_each_class_selects(
+    min_kde_samples,
+) -> None:
+    """With 20 classes, the outlier-score KDE of each class with at least
+    ``min_kde_samples`` calibration examples (every class when it is None) holds the
+    OOD distances of the rows ``calib_y == label`` selects, in row order, and every
+    other class the pooled KDE of all of them."""
+    x, y = _labelled_rows(20, 15)
+    calib_x, calib_y = _labelled_rows(20, 4, seed=1)
+    calib_x, calib_y = calib_x[:70], calib_y[:70]
+
+    def fitted(min_kde_samples):
+        torch.manual_seed(0)
+        model = eq.EquineProtonet(eq.MLP(4, [8], 4), 4, min_kde_samples=min_kde_samples)
+        model.update_support(x, y, calib_x=calib_x, calib_y=calib_y)
+        return model
+
+    distances = fitted(10**6).outlier_score_kde[0].dataset[0]
+    assert distances.shape == (70,)
+    model = fitted(min_kde_samples)
+    for label in range(20):
+        rows = (calib_y == label).numpy()
+        own = min_kde_samples is None or rows.sum() >= min_kde_samples
+        expected = distances[rows] if own else distances
+        assert np.array_equal(model.outlier_score_kde[label].dataset[0], expected)
+
+
+def test_refusals_of_20_classes_name_each_class_count() -> None:
+    x, y = _labelled_rows(20, 15)
+    calib_x, calib_y = _labelled_rows(20, 3, seed=1)
+    keep = (y != 5) | (torch.arange(len(y)) < 40)
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "Class 5 has 2 example(s) in train_y; support_size 3 needs at least 3; "
+            "pass a support_size of at most 2, or leave class 5 out of "
+            "selected_labels."
+        ),
+    ):
+        eq.generate_support(x[keep], y[keep], 3, list(range(20)))
+    calib_keep = (calib_y != 5) | (torch.arange(len(calib_y)) < 20)
+    model = eq.EquineProtonet(eq.MLP(4, [8], 4), 4)
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "Class 5 has 1 calibration example(s) in calib_y; it needs at least 2."
+        ),
+    ):
+        model.update_support(
+            x, y, calib_x=calib_x[calib_keep], calib_y=calib_y[calib_keep]
+        )
+
+
 def _distinct_in_range(positions, n, k):
     return (
         len(positions) == k

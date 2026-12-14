@@ -973,8 +973,9 @@ class EquineGP(Equine):
             ``{"train_summary": ..., "train_loss": ...}``: the dict
             ``generate_train_summary`` builds, also stored on
             ``self.train_summary``, and a list of floats holding, for each
-            epoch, the mean of that epoch's batch losses, summed on the loss's
-            device in float32 or wider. Plus, when a
+            epoch, the mean of that epoch's batch losses, summed in float32 on
+            the loss's device or, from the epoch's first float64 loss on, in
+            float64 on that loss's device. Plus, when a
             ``validation_dataset`` was given, ``"val_metrics"``: one list per
             metric in ``val_metrics`` holding what its ``compute()`` returned
             after each epoch, usually a tensor (``None`` when ``val_metrics``
@@ -1147,7 +1148,10 @@ class EquineGP(Equine):
                     value = loss.detach().reshape(())
                     if value.dtype != torch.float64:
                         value = value.float()
-                    epoch_loss = epoch_loss.to(value.device) + value
+                    if epoch_loss.dtype == torch.float64:
+                        epoch_loss = epoch_loss + value.to(epoch_loss.device)
+                    else:
+                        epoch_loss = epoch_loss.to(value.device) + value
                     num_batches += 1
                 train_loss.append(epoch_loss.item() / num_batches)
                 _require_finite_parameters(self, "EquineGP.train_model")

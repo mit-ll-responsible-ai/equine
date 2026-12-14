@@ -46,6 +46,11 @@
   registered architecture. A model using it cannot be pickled: torch serializes
   parametrized modules only through `state_dict()`, which `save()` uses;
   `copy.deepcopy` works.
+- `EquineProtonet.train_model` returns each episode's loss, in episode
+  order, as `"train_loss"`, a list of floats (empty when no episode ran). The
+  losses are kept as tensors during training, in float32 or (from the first
+  float64 loss on) float64, and converted to floats once after the last
+  episode. In 0.1.8 it returned no loss.
 
 ### Changed
 - **Python 3.11–3.15.** EQUINE requires Python 3.11 or later and supports

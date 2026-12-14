@@ -1613,7 +1613,11 @@ class EquineProtonet(Equine):
             ``self.train_summary``); ``"calib_x"`` and ``"calib_y"``: the held
             out calibration data and labels as split from ``dataset`` (on its
             device and in its dtypes, without autograd history; the copies moved
-            to the model device are internal).
+            to the model device are internal); ``"train_loss"``: a list of
+            floats holding each episode's loss in episode order, kept in float32
+            on the loss's device or, from the first float64 loss on, in float64 on
+            that loss's device, and read once after the last episode (empty when
+            no episode ran).
 
         Raises
         ------
@@ -1745,7 +1749,10 @@ class EquineProtonet(Equine):
             optimizer = opt_class(self.parameters())
 
             sampler = _EpisodeSampler(train_x, train_y)
-            for _ in tqdm(range(num_episodes)):
+            train_loss = torch.zeros(
+                max(num_episodes, 0), dtype=torch.float32, device=self.device
+            )
+            for episode in tqdm(range(num_episodes)):
                 optimizer.zero_grad()
 
                 support, episode_x, episode_y = sampler.sample(
@@ -1768,6 +1775,12 @@ class EquineProtonet(Equine):
                 )
                 loss_value.backward()
                 optimizer.step()
+                value = loss_value.detach()
+                if train_loss.dtype != torch.float64:
+                    train_loss = train_loss.to(value.device)
+                if value.dtype == torch.float64:
+                    train_loss = train_loss.double()
+                train_loss[episode] = value.to(train_loss.device)
             _require_finite_parameters(self, "EquineProtonet.train_model")
 
             self.eval()
@@ -1809,6 +1822,7 @@ class EquineProtonet(Equine):
             return_dict["train_summary"] = self.train_summary
             return_dict["calib_x"] = calib_x
             return_dict["calib_y"] = calib_y
+            return_dict["train_loss"] = train_loss.tolist()
             return return_dict
         except BaseException:
             self.eval()

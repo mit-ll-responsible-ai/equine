@@ -272,6 +272,14 @@
 - Saved files could contain the training rows that the support examples were
   sliced from, not just the support examples themselves. Support tensors are
   now stored as copies, so a file holds only its support rows.
+- Moving a model with tensors on MPS to the CPU and casting it to float64 in
+  one call (`model.to("cpu", torch.float64)`, the same with keywords or a CPU
+  float64 tensor, or `model.type(torch.DoubleTensor)`) gave the model wrong
+  values, mostly zeros, with EQUINE 0.1.8 and torch 2.14.1; torch 2.15.0 raises
+  `RuntimeError: Undefined type Double`. Both model classes now raise
+  `ValueError` before moving anything, naming the two-step move
+  `model.cpu().double()` (`model.cpu().to(torch.complex128)` for a cast to
+  complex128).
 - Training with `cov_type=CovType.FULL` could write NaN into the
   embedding's weights and then fail in `linalg.svd` when the embedding was
   wider than the support set; a 64-wide embedding at the default

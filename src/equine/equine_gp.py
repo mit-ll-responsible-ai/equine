@@ -1000,9 +1000,11 @@ class EquineGP(Equine):
             indices (0 to ``num_classes - 1``); or
             ``batch_size`` is larger than the number of examples in ``dataset``. The
             model is then unchanged. Also if an epoch's training pass made a parameter
-            NaN or infinite, or a batch of inputs of ``dataset`` or
-            ``validation_dataset`` is input the model cannot use (see ``Equine``);
-            the model is then untrained (see Notes).
+            NaN or infinite, the logits of ``validation_dataset`` hold a NaN or
+            infinite value when ``val_metrics`` is given (checked after each
+            validation pass, before the metrics compute), or a batch of inputs of
+            ``dataset`` or ``validation_dataset`` is input the model cannot use (see
+            ``Equine``); the model is then untrained (see Notes).
 
         Notes
         -----
@@ -1163,14 +1165,29 @@ class EquineGP(Equine):
                 ):
                     for metric in val_metrics:
                         metric.reset()
+                    finite = torch.ones((), dtype=torch.bool, device=self.device)
                     for xs_val, labels_val in val_loader:
                         xs_val = self._input_to_model(xs_val)
                         labels_val = labels_val.to(self.device)
                         yhats_val = self.model(
                             xs_val, self.support, "validation_dataset"
                         )
+                        finite &= torch.isfinite(yhats_val).all()
                         for metric in val_metrics:
                             metric.update(yhats_val, labels_val)
+                    if not bool(finite):
+                        raise ValueError(
+                            "The logits of validation_dataset hold NaN or infinite "
+                            "values: its inputs hold NaN or infinite values or are "
+                            "too large for the model's dtype, the embedding model "
+                            "maps them to NaN or infinite values, or training made "
+                            "the model's weights so large that the logits overflow "
+                            "that dtype. Call train_model again with a "
+                            "validation_dataset without NaN or infinite values, "
+                            "scaled to a smaller range; use an embedding model that "
+                            "maps its inputs to finite values; or train a new model "
+                            "with a lower learning rate."
+                        )
                     for i, metric in enumerate(val_metrics):
                         val_metrics_outputs[i].append(metric.compute())
             if support_x is not None:

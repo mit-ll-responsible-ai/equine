@@ -403,6 +403,103 @@ def test_gp_linear_algebra_runs_on_the_models_device(device, monkeypatch):
     }
 
 
+_DTYPES = {
+    "float32": torch.float32,
+    "float64": torch.float64,
+    "float16": torch.float16,
+    "bfloat16": torch.bfloat16,
+}
+_VALIDATION_CASES = [
+    pytest.param(dtype, value, id=f"{value}-{name}")
+    for value in (float("nan"), float("inf"), float("-inf"), 1e5)
+    for name, dtype in _DTYPES.items()
+]
+_VALIDATION_CASES.append(pytest.param(torch.float16, None, id="head-lr-6e4-float16"))
+
+
+@pytest.mark.parametrize("device", devices())
+@pytest.mark.parametrize("dtype,value", _VALIDATION_CASES)
+def test_gp_train_model_refuses_non_finite_validation_logits(device, dtype, value):
+    """A validation row holding ``value`` in the first of two batches; or, where
+    ``value`` is None, clean validation rows after two SGD steps of learning rate 6e4
+    on the head's weights, which make float16 logits overflow to -inf. Where the
+    logits are NaN or infinite, train_model raises naming validation_dataset before
+    that pass's metric computes and leaves the model untrained, and the repair the
+    message names returns finite metrics: train_model again without that row, with
+    the inputs divided by 100 (for a finite ``value``), or on a new model with
+    learning rate 0.05. Where ``dtype`` holds ``value``, train_model returns."""
+    if device == "mps" and dtype == torch.float64:
+        pytest.skip("MPS has no float64")
+    torch.manual_seed(0)
+    dataset, x, y = separable_dataset()
+
+    def build():
+        return eq.EquineGP(
+            BasicEmbeddingModel(FEATURES, CLASSES),
+            CLASSES,
+            CLASSES,
+            num_random_features=16,
+            device=device,
+        ).to(dtype)
+
+    model = build()
+    x_val, y_val = x[:64].clone(), y[:64]
+    if value is not None:
+        x_val[7, 1] = value
+    metric = torchmetrics.classification.MulticlassAccuracy(CLASSES)
+    computed: list[int] = []
+    compute = metric.compute
+
+    def counting_compute():
+        computed.append(1)
+        return compute()
+
+    metric.compute = counting_compute
+
+    def train(rows, labels, lr):
+        params = model.model.beta.parameters() if value is None else model.parameters()
+        return model.train_model(
+            dataset,
+            torch.nn.CrossEntropyLoss(),
+            torch.optim.SGD(params, lr=lr),
+            num_epochs=2,
+            batch_size=len(dataset) if value is None else 32,
+            validation_dataset=TensorDataset(rows, labels),
+            val_metrics=[metric],
+        )
+
+    if value is not None and bool(torch.isfinite(torch.tensor(value).to(dtype))):
+        result = train(x_val, y_val, 0.05)
+    else:
+        with pytest.raises(ValueError) as refused:
+            train(x_val, y_val, 6e4 if value is None else 0.05)
+        assert str(refused.value) == (
+            "The logits of validation_dataset hold NaN or infinite values: its "
+            "inputs hold NaN or infinite values or are too large for the model's "
+            "dtype, the embedding model maps them to NaN or infinite values, or "
+            "training made the model's weights so large that the logits overflow "
+            "that dtype. Call train_model again with a validation_dataset without "
+            "NaN or infinite values, scaled to a smaller range; use an embedding "
+            "model that maps its inputs to finite values; or train a new model with "
+            "a lower learning rate."
+        )
+        assert len(computed) == (1 if value is None else 0)
+        with pytest.raises(ValueError, match="needs a trained model"):
+            model.predict(x[:5])
+        computed.clear()
+        if value is None:
+            model = build()
+            result = train(x_val, y_val, 0.05)
+        elif value != value or abs(value) == float("inf"):
+            keep = torch.arange(64) != 7
+            result = train(x_val[keep], y_val[keep], 0.05)
+        else:
+            result = train(x_val / 100, y_val, 0.05)
+    assert len(result["val_metrics"][0]) == len(computed) == 2
+    assert all(bool(torch.isfinite(v).all()) for v in result["val_metrics"][0])
+    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
+
+
 def test_gp_inverse_on_the_cpu_is_the_plain_cholesky_inverse():
     """On the CPU the helper is exactly ``cholesky_ex`` then ``cholesky_inverse``."""
     torch.manual_seed(0)

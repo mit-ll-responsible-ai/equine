@@ -689,6 +689,20 @@
   OOD scores under `python -O`); a float16 `EquineProtonet` failed in its KDE
   fit with scipy's `LinAlgError` (with `cov_type=CovType.FULL`,
   `RuntimeError: expected scalar type Float but found Half`).
+- `EquineGP.train_model` with `val_metrics` raises `ValueError`, and leaves
+  the model untrained, when the logits of `validation_dataset` hold NaN or
+  infinite values (its inputs hold NaN or infinite values or are too large for
+  the model's dtype, the embedding model maps them to such values, or training
+  made the weights so large that the logits overflow that dtype), naming
+  `validation_dataset` and the repair: call `train_model` again with a
+  `validation_dataset` without NaN or infinite values, scaled to a smaller
+  range; use an embedding model that maps its inputs to finite values; or
+  train a new model with a lower learning rate. The check runs once after each
+  epoch's validation pass, before the metrics compute. EQUINE 0.1.8 raised
+  nothing and returned the metric values computed on such logits: NaN from a
+  metric summing the softmax probabilities, and from `MulticlassAccuracy` a
+  value that counted each such row as a prediction (0.333 for 3 classes with
+  every row NaN).
 - `EquineProtonet` raises `ValueError` when a distance from an embedding to a
   prototype is NaN or infinite, naming the input (`X`, `support_x`, `calib_x`
   or the training `dataset`) and the repair: inputs without NaN or infinite

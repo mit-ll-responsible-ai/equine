@@ -1001,11 +1001,13 @@ class EquineGP(Equine):
             indices (0 to ``num_classes - 1``); or
             ``batch_size`` is larger than the number of examples in ``dataset``. The
             model is then unchanged. Also if an epoch's training pass made a parameter
-            NaN or infinite, the logits of ``validation_dataset`` hold a NaN or
-            infinite value when ``val_metrics`` is given (checked after each
-            validation pass, before the metrics compute), or a batch of inputs of
-            ``dataset`` or ``validation_dataset`` is input the model cannot use (see
-            ``Equine``); the model is then untrained (see Notes).
+            NaN or infinite, the precision matrix rebuilt after the last epoch holds
+            a NaN or infinite value (checked before the last validation pass), the
+            logits of ``validation_dataset`` hold a NaN or infinite value when
+            ``val_metrics`` is given (checked after each validation pass, before the
+            metrics compute), or a batch of inputs of ``dataset`` or
+            ``validation_dataset`` is input the model cannot use (see ``Equine``); the
+            model is then untrained (see Notes).
 
         Notes
         -----
@@ -1013,7 +1015,8 @@ class EquineGP(Equine):
         inner module. The model is left in eval mode, ready to predict.
 
         After the last epoch's training pass and before its validation pass, the
-        precision matrix is rebuilt with the final weights; the validation passes of
+        precision matrix is rebuilt with the final weights, and a rebuilt matrix that
+        holds a NaN or infinite value raises ``ValueError``; the validation passes of
         earlier epochs use the precision matrix of their own training pass. The
         rebuild resets the precision matrix and passes every example of ``dataset``
         through the model once, in dataset order and in batches of ``batch_size``,
@@ -1160,6 +1163,18 @@ class EquineGP(Equine):
                 self.eval()
                 if epoch == num_epochs - 1:
                     self._rebuild_precision(dataset, batch_size)
+                    if not bool(torch.isfinite(self.model.precision).all()):
+                        raise ValueError(
+                            "The precision matrix rebuilt after the last epoch holds "
+                            "NaN or infinite values: in eval mode the embedding model "
+                            "maps the inputs of dataset to NaN or infinite values, or "
+                            "to values too large for the model's dtype, or training "
+                            "made the model's weights so large that the embeddings "
+                            "overflow that dtype. Train a new model on the inputs of "
+                            "dataset scaled to a smaller range or with a lower "
+                            "learning rate; for a float16 model, train a new model in "
+                            "float32."
+                        )
                 # compute the validation metrics
                 if (
                     validation_dataset is not None

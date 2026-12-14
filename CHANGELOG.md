@@ -470,9 +470,10 @@
   float32 model's scores can change (by at most 6e-8 in the cases measured)
   (#286).
 - `EquineGP.train_model` returns the mean of each epoch's batch losses as
-  `"train_loss"`, a list of floats. It sums the losses on their device and
-  reads the sum once per epoch, where it read every batch's loss from the
-  device and discarded the sum (#298).
+  `"train_loss"`, a list of floats. It sums the losses in float32 on their
+  device or, from an epoch's first float64 loss on, in float64 on that loss's
+  device, and reads the sum once per epoch, where it read every batch's loss
+  from the device and discarded the sum (#298).
 - In evaluation mode (`predict`, and `forward` after `eval()`), `EquineGP`
   computes only the predictive variance of each example, the diagonal of the
   Laplace predictive covariance, instead of the whole batch-by-batch

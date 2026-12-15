@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 import torch
+from conftest import gc_paused
 from safetensors.torch import save_file
 
 import equine as eq
@@ -280,12 +281,19 @@ def test_a_container_reached_along_many_paths_is_refused_quickly_at_save() -> No
     node: Any = [1]
     for _ in range(24):
         node = [node, node]
-    start = time.perf_counter()
-    with pytest.raises(
-        ValueError, match=f"need more than {_model_file.MAX_JSON_BYTES} bytes of JSON"
-    ):
-        _model_file.encode({"equine_format_version": VERSION, "x": node})
-    assert time.perf_counter() - start < 1.0
+    flat = list(range(2**18))
+    with gc_paused():
+        start = time.process_time()
+        _model_file.encode({"equine_format_version": VERSION, "x": flat})
+        flat_time = time.process_time() - start
+        start = time.process_time()
+        with pytest.raises(
+            ValueError,
+            match=f"need more than {_model_file.MAX_JSON_BYTES} bytes of JSON",
+        ):
+            _model_file.encode({"equine_format_version": VERSION, "x": node})
+        elapsed = time.process_time() - start
+    assert elapsed < flat_time
 
 
 def _nested(depth: int, leaf: Any = 1) -> Any:
@@ -393,15 +401,19 @@ def test_dict_keys_whose_hashes_repeat_are_refused_quickly(tmp_path) -> None:
     path = tmp_path / "m.eq"
     labels = {k: k for k in range(60_000)}
     _model_file.write(str(path), {"equine_format_version": VERSION, "x": labels})
-    start = time.process_time()
-    assert _model_file.read(str(path))["x"] == labels
-    read_time = time.process_time() - start
-    colliding = [[k * (2**61 - 1), 0] for k in range(1, 40_001)]
-    _write_raw(path, {"equine_format_version": VERSION, "x": {"__items__": colliding}})
-    start = time.process_time()
-    with pytest.raises(ValueError, match="dict keys whose hashes repeat"):
-        _model_file.read(str(path))
-    assert time.process_time() - start < 10 * read_time
+    with gc_paused():
+        start = time.process_time()
+        assert _model_file.read(str(path))["x"] == labels
+        read_time = time.process_time() - start
+        colliding = [[k * (2**61 - 1), 0] for k in range(1, 40_001)]
+        _write_raw(
+            path, {"equine_format_version": VERSION, "x": {"__items__": colliding}}
+        )
+        start = time.process_time()
+        with pytest.raises(ValueError, match="dict keys whose hashes repeat"):
+            _model_file.read(str(path))
+        elapsed = time.process_time() - start
+    assert elapsed < 10 * read_time
 
 
 def test_a_truncated_model_file_is_not_taken_for_an_old_format(tmp_path) -> None:

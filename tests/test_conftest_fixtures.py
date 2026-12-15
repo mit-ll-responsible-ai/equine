@@ -1,14 +1,17 @@
 # Copyright 2024, MASSACHUSETTS INSTITUTE OF TECHNOLOGY
 # Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
 # SPDX-License-Identifier: MIT
-"""The conftest fixtures that act on a whole test, run in an inner pytest session."""
+"""The conftest fixtures that act on a whole test, run in an inner pytest session, and
+``conftest.gc_paused``."""
 
+import gc
 import os
 import subprocess
 import sys
 from pathlib import Path
 from xml.etree import ElementTree
 
+import conftest
 import pytest
 from conftest import available_devices
 
@@ -125,3 +128,24 @@ def test_the_guard_checks_the_directory_the_session_started_in(tmp_path) -> None
             )
         ]
     }, output
+
+
+def test_gc_paused_turns_the_collector_back_on_only_if_it_was_on() -> None:
+    """The collector is off inside ``gc_paused``'s block. It is on again after a block
+    entered with it on that raised, and still off after a block entered with it off."""
+    was_enabled = gc.isenabled()
+    try:
+        gc.enable()
+        with pytest.raises(RuntimeError), conftest.gc_paused():
+            assert not gc.isenabled()
+            raise RuntimeError
+        assert gc.isenabled()
+        gc.disable()
+        with conftest.gc_paused():
+            assert not gc.isenabled()
+        assert not gc.isenabled()
+    finally:
+        if was_enabled:
+            gc.enable()
+        else:
+            gc.disable()

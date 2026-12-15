@@ -32,6 +32,7 @@ from conftest import (
     assert_on_device,
     assert_predictions_close,
     available_devices,
+    gc_paused,
 )
 from golden_data import golden_dtype, separable_dataset, trained_protonet
 
@@ -1329,15 +1330,23 @@ def test_recipe_that_shares_containers_is_refused_at_save_quickly(
         options = [options, options]
     model, _ = train(_with_options(options))
     path = str(tmp_path / "m.eq")
-    start = time.perf_counter()
-    with pytest.raises(
-        ValueError,
-        match=r"^Cannot save: the model's settings, recipe, feature and label names and "
-        r"train summary need "
-        rf"more than {_model_file.MAX_JSON_BYTES} bytes of JSON; store less",
-    ):
-        model.save(path)
-    assert time.perf_counter() - start < 2.0
+    flat = list(range(2**18))
+    with gc_paused():
+        start = time.process_time()
+        _model_file.encode(
+            {"equine_format_version": _model_file.EQUINE_FORMAT_VERSION, "x": flat}
+        )
+        flat_time = time.process_time() - start
+        start = time.process_time()
+        with pytest.raises(
+            ValueError,
+            match=r"^Cannot save: the model's settings, recipe, feature and label names "
+            r"and train summary need "
+            rf"more than {_model_file.MAX_JSON_BYTES} bytes of JSON; store less",
+        ):
+            model.save(path)
+        elapsed = time.process_time() - start
+    assert elapsed < flat_time
     assert not os.path.exists(path)
 
 

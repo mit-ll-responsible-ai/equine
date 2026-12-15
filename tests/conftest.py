@@ -2,13 +2,16 @@
 # Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
 # SPDX-License-Identifier: MIT
 
+import contextlib
 import copy
+import gc
 import glob
 import io
 import math
 import os
 import tempfile
 import warnings
+from collections.abc import Iterator
 
 import pytest
 import safetensors.torch
@@ -269,6 +272,19 @@ def available_devices() -> list[str]:
     if torch.backends.mps.is_available():
         devices.append("mps")
     return devices
+
+
+@contextlib.contextmanager
+def gc_paused() -> Iterator[None]:
+    """Turn the cyclic garbage collector off for the block, and back on after it if it
+    was on when the block started."""
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
 
 
 def stored_tensors(model: eq.Equine) -> dict[str, torch.Tensor]:

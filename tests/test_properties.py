@@ -32,6 +32,7 @@ from conftest import (
     HAS_MPS,
     MPS_STATUS,
     BasicEmbeddingModel,
+    RecordingEmbedding,
     assert_model_unchanged,
     assert_on_device,
     assert_valid_prediction as assert_valid,
@@ -59,6 +60,7 @@ NAN, INF = float("nan"), float("inf")
 COUNTER = itertools.count()
 # Beartype's refusal of an argument, raised only while contracts are on.
 CONTRACT = BeartypeCallHintParamViolation if __debug__ else ()
+dropout_embedding = functools.partial(RecordingEmbedding, FEATURES, CLASSES)
 
 
 def double_embedding():
@@ -622,20 +624,62 @@ test_round_trip_defects = defects(test_round_trip, ROUND_TRIP)
 
 @both_kinds
 @given(
+    name=st.sampled_from(["predict", "forward", "calibrate"]),
+    training=st.booleans(),
+    frozen=st.booleans(),
+)
+def test_purity(kind, name, training, frozen):
+    """A trained model stores no tensor with a grad_fn. predict, forward and
+    calibration over an embedding with dropout, called in training or eval mode,
+    with the embedding in the same mode or frozen in eval mode: the result is the
+    eval-mode result, only a calibrated temperature changes, every module keeps its
+    mode, and no stored tensor gains a grad_fn or requires_grad. A training-mode
+    forward may be refused instead."""
+    model, x, y = _built(kind, make_embedding=dropout_embedding)
+    assert all(t.grad_fn is None for t in stored_tensors(model).values())
+    model, reference = copy.deepcopy(model), copy.deepcopy(model)
+    expected = call(kind, reference, x, y, name)
+    model.train(training)
+    model.embedding_model.train(training and not frozen)
+    before = {**model_state(model), "temperature": reference.temperature.clone()}
+    grads = {key: t.requires_grad for key, t in stored_tensors(model).items()}
+    if training and name == "forward":
+        with contextlib.suppress(RuntimeError):
+            call(kind, model, x, y, name)
+    else:
+        result = call(kind, model, x, y, name)
+        if name == "predict":
+            assert same(result, expected) and result.classes.grad_fn is None
+        assert name != "forward" or torch.equal(result, expected)
+    assert_model_unchanged(model, before)
+    after = stored_tensors(model)
+    assert grads == {key: t.requires_grad for key, t in after.items()}
+    assert all(t.grad_fn is None for t in after.values())
+
+
+PURITY = {
+    "gp-train-mode-calibrate": ("gp", "calibrate", True, False),
+    "gp-train-mode-forward": ("gp", "forward", True, False),
+}
+test_purity_defects = defects(test_purity, PURITY)
+
+
+@both_kinds
+@given(
     name=st.sampled_from("train_model update_support calibrate save load".split()),
     count=st.integers(min_value=1),
     error=st.sampled_from([RuntimeError, ValueError, KeyboardInterrupt, MemoryError]),
     training=st.booleans(),
 )
 def test_atomicity(kind, name, count, error, training):
-    """A call, in training or eval mode (a calibration in eval mode), whose
-    embedding pass number ``count`` raises (for load, a pass of the embedding model
-    it is given), ``count`` taken modulo the number of passes a clean train_model
-    call makes, or a save over a good file whose new file raises once created (when
-    ``count`` is even) or whose write fails midway, leaves the model, the file and
-    the values of the embedding model given to load as they were; a failed
-    train_model may instead leave a model that refuses and names the repair. A call
-    that the failure does not reach leaves a model that predicts."""
+    """A call, in training or eval mode, whose embedding pass number ``count``
+    raises (for load, a pass of the embedding model it is given), ``count`` taken
+    modulo the number of passes a clean train_model call makes, or a save over a good
+    file whose new file raises once created (when ``count`` is even) or whose write
+    fails midway, leaves the model, the file and the values of the embedding model
+    given to load as they were; a failed train_model may instead leave a model that
+    refuses and names the repair. A call that the failure does not reach leaves a
+    model that predicts."""
 
     class HalfWriter(io.FileIO):
         def __init__(self, *args, **kwargs):
@@ -666,7 +710,7 @@ def test_atomicity(kind, name, count, error, training):
         saved = os.path.join(folder, "saved.eq")
         model.save(saved)
         good, raised = open(saved, "rb").read(), error("injected")
-        model.train(training and name != "calibrate")
+        model.train(training)
         before = model_state(model)
         embedding = valid.get("embedding_model", model.embedding_model)
         kept = copy.deepcopy(embedding.state_dict())
@@ -696,6 +740,7 @@ ATOMICITY = {
     "protonet-train-memory-error": ("protonet", "train_model", 1, MemoryError, False),
     "protonet-train-last-pass-fails": ("protonet", "train_model", 0, ValueError, False),
     "gp-update-support-fails": ("gp", "update_support", 1, RuntimeError, False),
+    "gp-train-mode-calibrate-fails": ("gp", "calibrate", 2, RuntimeError, True),
     "protonet-save-write-fails": ("protonet", "save", 1, RuntimeError, False),
     "save-interrupted-at-open": ("protonet", "save", 2, KeyboardInterrupt, False),
     "load-fails-in-given-embedding": ("protonet", "load", 1, ValueError, False),

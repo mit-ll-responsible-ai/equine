@@ -1459,7 +1459,9 @@ class EquineGP(Equine):
                 for _ in range(num_calibration_epochs):
                     for xs, labels in calibration_loader:
                         _require_whole_number_labels(labels, None, "dataset labels")
-                        _require_class_indices(labels, self.num_outputs, "dataset labels")
+                        _require_class_indices(
+                            labels, self.num_outputs, "dataset labels"
+                        )
                         optimizer.zero_grad()
                         xs = self._input_to_model(xs)
                         if xs.dim() < 2:

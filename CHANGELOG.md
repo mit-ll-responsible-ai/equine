@@ -642,6 +642,33 @@
     EQUINE 0.1.8 ran.
 
   `EquineProtonet(emb_out_dim=-1)` built a model.
+- Labels on another device than the examples they index, and not on the CPU,
+  raise `ValueError` before either is read, naming both, their devices and
+  where to put the labels: `train_y` in `generate_support` and
+  `generate_episode`, `Y` in `stratified_train_test_split`, the labels of
+  `dataset` in `EquineProtonet.train_model` and, with `vis_support`, in
+  `EquineGP.train_model` (before the first epoch), and `support_y` in both
+  `update_support` methods. So do `x` and `cov` on two devices in
+  `mahalanobis_distance_nosq`, and a full `cov` on another device than
+  `X_embed` in `Protonet.compute_distance`, which `predict` calls with a FULL
+  `pred_cov_type` or `ood_cov_type`; with torch 2.14.1 on MPS, the triangular
+  solve both use ends the process with a segmentation fault when given tensors
+  on two devices. EQUINE 0.1.8 raised torch's `RuntimeError` for each
+  (`EquineGP.train_model` after training). Labels
+  on the CPU index examples on any device. `generate_support` also
+  refuses a `shuffled_indexes` entry that is not a 1-D int64 or int32 tensor on
+  `train_y`'s device or the CPU, holds a position outside `train_x`'s rows, or
+  repeats a position among its first `support_size`. EQUINE 0.1.8 put the
+  repeated example in the support twice, counted a negative position from the
+  last row, gave a 2-D entry's class a 3-D support, raised `IndexError` for a
+  position past the last row or a float entry and torch's `RuntimeError` for an
+  entry on MPS with `train_y` on the CPU, and took a list under `python -O`.
+- `EquineProtonet.update_support` fits a model given examples and labels on
+  another device than the model, and `EquineProtonet.train_model` fits a model
+  on MPS given float64 labels on the CPU: both use calibration labels on the CPU
+  where they are and move labels on another device to the model's. EQUINE 0.1.8
+  raised torch's `RuntimeError` in the first case and `TypeError: Cannot
+  convert a MPS Tensor to float64 dtype` in the second.
 - `EquineGP.calibrate_model` on inputs with NaN or infinite logits made the
   temperature NaN; it raises `ValueError` after that epoch, naming those
   inputs or a too large `calibration_lr` as the cause, and keeps the
@@ -697,7 +724,9 @@
   `AssertionError: Precision matrix inversion failed!` (NaN probabilities and
   OOD scores under `python -O`); a float16 `EquineProtonet` failed in its KDE
   fit with scipy's `LinAlgError` (with `cov_type=CovType.FULL`,
-  `RuntimeError: expected scalar type Float but found Half`).
+  `RuntimeError: expected scalar type Float but found Half`). The check takes
+  parameters on more than one device, as in an embedding whose layers are split
+  across the CPU and an accelerator.
 - `EquineGP.train_model` with `val_metrics` raises `ValueError`, and leaves
   the model untrained, when the logits of `validation_dataset` hold NaN or
   infinite values (its inputs hold NaN or infinite values or are too large for

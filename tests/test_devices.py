@@ -15,7 +15,9 @@ counted, so only the CPU case is collected. The tests under
 import contextlib
 import copy
 import os
+import re
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -27,10 +29,12 @@ from conftest import (
     HAS_TORCHSCRIPT,
     MPS_STATUS,
     BasicEmbeddingModel,
+    assert_model_unchanged,
     assert_on_device,
     assert_predictions_close,
     assert_valid_prediction,
     available_devices,
+    model_state,
     skip_without_torchscript,
 )
 from golden_data import CLASSES, FEATURES, ROWS, fixture_query_batch, separable_dataset
@@ -1430,3 +1434,341 @@ def test_every_tensor_factory_equine_calls_names_its_device(tmp_path):
         eq.generate_support(x, y.float(), 3, [0, 1, 2])
         equine.utils._draw(5000, 1)
     assert not calls.lines, "\n".join(sorted(calls.lines))
+
+
+# --- tensors on two devices ---------------------------------------------------
+
+_ON_MPS = [pytest.mark.accelerator, _NEEDS_MPS]
+_META_AND_MPS = [pytest.param("meta"), pytest.param("mps", marks=_ON_MPS)]
+
+
+def _untrained_protonet(embedding=None) -> eq.EquineProtonet:
+    embedding = (
+        BasicEmbeddingModel(FEATURES, CLASSES) if embedding is None else embedding
+    )
+    return eq.EquineProtonet(embedding, CLASSES)
+
+
+def _untrained_gp(embedding=None) -> eq.EquineGP:
+    embedding = (
+        BasicEmbeddingModel(FEATURES, CLASSES) if embedding is None else embedding
+    )
+    return eq.EquineGP(embedding, CLASSES, CLASSES, num_random_features=16)
+
+
+def _gp_train_model_with_support(x, y):
+    model = _untrained_gp()
+    model.train_model(
+        TensorDataset(x, y),
+        torch.nn.CrossEntropyLoss(),
+        torch.optim.SGD(model.parameters(), lr=0.05),
+        1,
+        batch_size=32,
+        vis_support=True,
+        support_size=5,
+    )
+
+
+# Each site: the call, and the names of its examples and labels.
+_LABEL_SITES = {
+    "generate_support": (
+        lambda x, y: eq.generate_support(x, y, 2, [0, 1, 2]),
+        "train_x",
+        "train_y",
+    ),
+    "generate_episode": (
+        lambda x, y: eq.generate_episode(x, y, 2, 3, 9),
+        "train_x",
+        "train_y",
+    ),
+    "stratified_train_test_split": (
+        lambda x, y: equine.utils.stratified_train_test_split(x, y, 0.25),
+        "X",
+        "Y",
+    ),
+    "protonet-train_model": (
+        lambda x, y: _untrained_protonet().train_model(
+            TensorDataset(x, y), num_episodes=2, support_size=5, way=3, episode_size=30
+        ),
+        "dataset inputs",
+        "dataset labels",
+    ),
+    "protonet-update_support": (
+        lambda x, y: _untrained_protonet().update_support(x, y, calib_frac=0.5),
+        "support_x",
+        "support_y",
+    ),
+    "protonet-update_support-calib_x": (
+        lambda x, y: _untrained_protonet().update_support(x, y, calib_x=x, calib_y=y),
+        "support_x",
+        "support_y",
+    ),
+    "gp-update_support": (
+        lambda x, y: _untrained_gp().update_support(x, y, support_size=5),
+        "support_x",
+        "support_y",
+    ),
+    "gp-train_model-vis_support": (
+        _gp_train_model_with_support,
+        "dataset inputs",
+        "dataset labels",
+    ),
+}
+_UTILITIES = ("generate_support", "generate_episode", "stratified_train_test_split")
+
+
+@pytest.mark.parametrize("device", _META_AND_MPS)
+@pytest.mark.parametrize("site", list(_LABEL_SITES))
+def test_labels_on_the_cpu_index_examples_on_another_device(site, device):
+    """Labels on the CPU pass every site's device check with examples on ``device``.
+    On MPS every site runs. On meta the utilities run and the model methods stop at
+    torch's first copy of a meta example."""
+    _, x, y = separable_dataset()
+    call = _LABEL_SITES[site][0]
+    if device == "meta" and site not in _UTILITIES:
+        with pytest.raises(NotImplementedError, match="Cannot copy out of meta tensor"):
+            call(x.to(device), y.float())
+    else:
+        call(x.to(device), y.float())
+
+
+@pytest.mark.parametrize("site", list(_LABEL_SITES))
+@pytest.mark.accelerator
+@_NEEDS_MPS
+def test_labels_on_another_device_are_refused_naming_where_to_put_them(site):
+    """Each site refuses labels on MPS with examples on the CPU, and labels on meta
+    with examples on MPS, naming both, their devices and where to put the labels;
+    the labels on the CPU then run."""
+    _, x, y = separable_dataset()
+    call, x_name, y_name = _LABEL_SITES[site]
+    for x_on, y_on, put in (
+        ("cpu", "mps:0", "cpu"),
+        ("mps:0", "meta", "the CPU or mps:0"),
+    ):
+        message = (
+            f"{y_name} ({y_on}) and {x_name} ({x_on}) are on different devices; put "
+            f"{y_name} on {put}."
+        )
+        with pytest.raises(ValueError, match=re.escape(message)):
+            call(x.to(x_on), y.float().to(y_on))
+    call(x, y.float())
+
+
+@pytest.mark.parametrize("device", _META_AND_MPS)
+def test_gp_train_model_with_vis_support_refuses_labels_on_another_device_first(
+    device,
+):
+    """With ``vis_support``, labels on ``device`` and inputs on the CPU are refused
+    before the first epoch, and the model is unchanged; labels on the CPU then train
+    it, with the inputs on MPS for the MPS case."""
+    _, x, y = separable_dataset()
+    model = _untrained_gp()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.05)
+
+    def train(inputs, labels):
+        model.train_model(
+            TensorDataset(inputs, labels),
+            torch.nn.CrossEntropyLoss(),
+            optimizer,
+            1,
+            batch_size=32,
+            vis_support=True,
+            support_size=5,
+        )
+
+    shown = str(torch.empty(0, device=device).device)
+    message = (
+        f"dataset labels ({shown}) and dataset inputs (cpu) are on different devices; "
+        "put dataset labels on cpu."
+    )
+    before = model_state(model)
+    with pytest.raises(ValueError, match=re.escape(message)):
+        train(x, y.to(device))
+    assert_model_unchanged(model, before)
+    train(x.to("mps") if device == "mps" else x, y)
+    assert [len(rows) for rows in model.get_support().values()] == [5] * CLASSES
+
+
+@pytest.mark.accelerator
+@_NEEDS_MPS
+def test_shuffled_indexes_on_the_cpu_or_the_labels_device():
+    """``generate_support`` takes ``shuffled_indexes`` on the CPU or on ``train_y``'s
+    device, and refuses an entry on MPS with ``train_y`` on the CPU."""
+    _, x, y = separable_dataset()
+    rows = {k: torch.argwhere(y == k).reshape(-1) for k in range(CLASSES)}
+    on_mps = {k: v.to("mps") for k, v in rows.items()}
+    for indexes in (rows, on_mps):
+        support = eq.generate_support(x.to("mps"), y.to("mps"), 2, [0, 1, 2], indexes)
+        assert [v.device.type for v in support.values()] == ["mps"] * CLASSES
+    message = (
+        "shuffled_indexes[0] (mps:0) and train_y (cpu) are on different devices; put "
+        "shuffled_indexes[0] on cpu."
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
+        eq.generate_support(x, y, 2, [0, 1, 2], on_mps)
+
+
+def _two_device_call(case: str, device: str):
+    """Run ``case`` with the tensor its name ends with on ``device`` and the others on
+    the CPU; for "predict-model-moved", the model on ``device`` and its covariance on
+    the CPU."""
+    if case.startswith("nosq"):
+        x, cov = torch.randn(3, 4), torch.eye(3).unsqueeze(0)
+        if case == "nosq-x":
+            return eq.mahalanobis_distance_nosq(x.to(device), cov)
+        return eq.mahalanobis_distance_nosq(x, cov.to(device))
+    full = {"cov_type": eq.CovType.FULL, "pred_cov_type": eq.CovType.FULL}
+    model, x, _ = quick_protonet(**({} if case == "predict-diagonal-cov" else full))
+    inner = model.model
+    embedded = inner.compute_embeddings(x[:5])
+    mu, cov = inner.prototypes, inner.covariance
+    if case == "compute_distance-x":
+        return inner.compute_distance(embedded.to(device), mu.to(device), cov)
+    if case == "compute_distance-cov":
+        return inner.compute_distance(embedded, mu, cov.to(device))
+    if case == "predict-model-moved":
+        model.to(device)
+        inner.covariance = inner.covariance.cpu()
+    else:
+        inner.covariance = inner.covariance.to(device)
+    return model.predict(x[:5])
+
+
+_TWO_DEVICE_CHILD = """
+import sys
+from test_devices import _two_device_call
+try:
+    _two_device_call(*sys.argv[1:])
+except ValueError as err:
+    print(err)
+    sys.exit(3)
+"""
+_TWO_DEVICE_CASES = {
+    "nosq-x": "x",
+    "nosq-cov": "x",
+    "compute_distance-x": "X_embed",
+    "compute_distance-cov": "X_embed",
+    "predict-cov": "X_embed",
+}
+_MPS_ONLY_CASES = {"predict-model-moved": "X_embed", "predict-diagonal-cov": None}
+
+
+@pytest.mark.parametrize(
+    "case, device",
+    [pytest.param(case, "meta", id=f"{case}-meta") for case in _TWO_DEVICE_CASES]
+    + [
+        pytest.param(case, "mps", marks=_ON_MPS, id=f"{case}-mps")
+        for case in {**_TWO_DEVICE_CASES, **_MPS_ONLY_CASES}
+    ],
+)
+def test_vectors_and_a_full_covariance_on_two_devices_are_refused(case, device):
+    """``mahalanobis_distance_nosq`` and ``Protonet.compute_distance`` with a full
+    covariance, called directly or by a FULL ``predict``, refuse vectors and a
+    covariance on two devices before reading either, naming both and the repair. A
+    DIAGONAL covariance on another device is used. On meta the call runs here; on MPS
+    in a child process, whose exit status shows a crash (-11 for SIGSEGV)."""
+    other = {**_TWO_DEVICE_CASES, **_MPS_ONLY_CASES}[case]
+    cov_on, other_on = str(torch.empty(0, device=device).device), "cpu"
+    if case.endswith(("-x", "model-moved")):
+        cov_on, other_on = other_on, cov_on
+    message = (
+        f"cov ({cov_on}) and {other} ({other_on}) are on different devices; put cov "
+        f"on {other_on}."
+    )
+    if device == "meta":
+        with pytest.raises(ValueError, match=re.escape(message)):
+            _two_device_call(case, device)
+        return
+    child = subprocess.run(
+        [sys.executable, "-c", _TWO_DEVICE_CHILD, case, device],
+        cwd=os.path.dirname(__file__),
+        capture_output=True,
+        text=True,
+    )
+    expected = 0 if other is None else 3
+    assert child.returncode == expected, (
+        f"exit {child.returncode}: {child.stderr[-800:]}"
+    )
+    if other is not None:
+        assert child.stdout.strip() == message
+
+
+@pytest.mark.parametrize("device", devices())
+@pytest.mark.parametrize("min_kde_samples", [None, 5], ids=["per-class", "pooled"])
+@pytest.mark.parametrize("fit", ["calib_frac", "calib_x", "train_model"])
+def test_protonet_fits_labels_on_another_device_than_the_model(
+    device, min_kde_samples, fit
+):
+    """A model on the CPU fits examples and labels on ``device``, and a model on
+    ``device`` fits float64 labels on the CPU, in ``update_support`` with
+    ``calib_frac`` or ``calib_x`` and in ``train_model``."""
+    _, x, y = separable_dataset()
+    for model_device, data_device, labels in (
+        ("cpu", device, y.float()),
+        (device, "cpu", y.double()),
+    ):
+        model = eq.EquineProtonet(
+            BasicEmbeddingModel(FEATURES, CLASSES),
+            CLASSES,
+            use_temperature=True,
+            device=model_device,
+            min_kde_samples=min_kde_samples,
+        )
+        x_in, y_in = x.to(data_device), labels.to(data_device)
+        if fit == "train_model":
+            model.train_model(
+                TensorDataset(x_in, y_in),
+                num_episodes=2,
+                support_size=10,
+                way=3,
+                episode_size=30,
+            )
+        else:
+            options = {"calib_frac": 0.5}
+            if fit == "calib_x":
+                options = {"calib_x": x_in[::4], "calib_y": y_in[::4]}
+            model.update_support(x_in, y_in, **options)
+        assert_on_device(model, model_device)
+        assert_valid_prediction(model.predict(x_in[:5]), 5, CLASSES)
+
+
+class _SplitAcrossDevices(torch.nn.Module):
+    """Two linear layers; ``forward`` moves its input to each layer's device and the
+    output to the input's device."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.a = torch.nn.Linear(FEATURES, 8)
+        self.b = torch.nn.Linear(8, CLASSES)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = torch.relu(self.a(x.to(self.a.weight.device)))
+        return self.b(h.to(self.b.weight.device)).to(x.device)
+
+
+@pytest.mark.parametrize("device", devices())
+@pytest.mark.parametrize("kind", ["protonet", "gp"])
+def test_train_model_checks_the_parameters_of_an_embedding_on_two_devices(kind, device):
+    """An embedding whose second layer is moved to ``device`` after the model is built
+    trains, and the model predicts."""
+    torch.manual_seed(0)
+    _, x, y = separable_dataset()
+    build = _untrained_protonet if kind == "protonet" else _untrained_gp
+    model = build(_SplitAcrossDevices())
+    model.embedding_model.b.to(device)
+    if kind == "protonet":
+        model.train_model(
+            TensorDataset(x, y.float()), num_episodes=5, support_size=10, way=3
+        )
+    else:
+        model.train_model(
+            TensorDataset(x, y),
+            torch.nn.CrossEntropyLoss(),
+            torch.optim.SGD(model.parameters(), lr=0.05),
+            num_epochs=2,
+            batch_size=32,
+        )
+    assert {p.device.type for p in model.embedding_model.b.parameters()} == {
+        torch.device(device).type
+    }
+    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)

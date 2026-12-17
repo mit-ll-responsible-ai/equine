@@ -681,7 +681,7 @@ def _require_finite_embeddings(embeddings: torch.Tensor) -> None:
 def _require_finite_parameters(module: torch.nn.Module, what: str) -> None:
     """
     Refuse a module whose parameters that require grad hold a NaN or infinite
-    value, with one read back to the host.
+    value, with one read back to the host for a model on one device.
 
     Raises
     ------
@@ -691,7 +691,9 @@ def _require_finite_parameters(module: torch.nn.Module, what: str) -> None:
     named = [(name, p) for name, p in module.named_parameters() if p.requires_grad]
     if not named:
         return
-    finite = torch.stack([torch.isfinite(p).all() for _, p in named]).tolist()
+    device = named[0][1].device
+    finite = torch.stack([torch.isfinite(p).all().to(device) for _, p in named])
+    finite = finite.tolist()
     if not all(finite):
         raise ValueError(
             f"{what} made the parameter {named[finite.index(False)][0]} NaN or "
@@ -771,6 +773,30 @@ def _require_same_length(
             f"{x_name} has {len(x)} row(s) and {y_name} {len(y)} label(s); give "
             "one label per row."
         )
+
+
+def _require_one_device(
+    a: torch.Tensor, b: torch.Tensor, a_name: str, b_name: str, cpu: bool = False
+) -> None:
+    """
+    Refuse ``b`` on another device than ``a``; with ``cpu``, ``b`` may also be on the
+    CPU. Compares the devices only.
+
+    Raises
+    ------
+    ValueError
+        Naming ``a_name`` and ``b_name``, their devices and the device to put ``b``
+        on.
+    """
+    if b.device == a.device or (cpu and b.device.type == "cpu"):
+        return
+    where = str(a.device)
+    if cpu and a.device.type != "cpu":
+        where = f"the CPU or {a.device}"
+    raise ValueError(
+        f"{b_name} ({b.device}) and {a_name} ({a.device}) are on different devices; "
+        f"put {b_name} on {where}."
+    )
 
 
 def _require_fraction(value: object, name: str) -> None:
@@ -1813,12 +1839,15 @@ def generate_support(
         empty or holds a label more than once; ``train_y`` is not 1-D or, as a
         floating-point tensor, holds a value that is not a whole number;
         ``train_x`` has no row dimension, or ``train_x`` and ``train_y`` hold
-        different numbers of rows; a selected
+        different numbers of rows; ``train_y`` is on another device than
+        ``train_x`` and not on the CPU; a selected
         class has fewer than ``support_size`` examples in ``train_y``;
         ``shuffled_indexes`` does not hold exactly one entry per label in
-        ``selected_labels``, or an entry holds fewer than ``support_size``
-        indexes; or ``shuffled_indexes`` for a label selects no example or an
-        example of another label.
+        ``selected_labels``; an entry is not a 1-D int64 or int32 tensor on
+        ``train_y``'s device or the CPU, holds a position outside ``train_x``'s
+        rows, repeats a position among its first ``support_size`` or holds fewer
+        than ``support_size`` indexes; or ``shuffled_indexes`` for a label selects
+        no example or an example of another label.
     """
     _positive_int(support_size, "support_size")
     _require_instance(selected_labels, list, "selected_labels", "a list of labels")
@@ -1832,8 +1861,9 @@ def generate_support(
                 f"selected_labels holds {_label_text(label)} more than once; give "
                 "each label once."
             )
-    _require_whole_number_labels(train_y, None, "train_y")
     _require_same_length(train_x, train_y, "train_x", "train_y")
+    _require_one_device(train_x, train_y, "train_x", "train_y", cpu=True)
+    _require_whole_number_labels(train_y, None, "train_y")
     for label, rows in zip(selected_labels, _rows_from_sort(train_y, selected_labels)):
         count = int((train_y == label).sum()) if rows is None else len(rows)
         if count < support_size:
@@ -1855,10 +1885,26 @@ def generate_support(
                 f"{_truncate(str(list(shuffled_indexes)), 200)}."
             )
         for label in selected_labels:
-            held = len(shuffled_indexes[label])
+            entry = shuffled_indexes[label]
+            name = f"shuffled_indexes[{_label_text(label)}]"
+            _require_tensor(entry, name)
+            _require_one_device(train_y, entry, "train_y", name, cpu=True)
+            if (
+                entry.dim() != 1
+                or entry.dtype not in (torch.int64, torch.int32)
+                or bool(((entry < 0) | (entry >= len(train_y))).any())
+                or len(torch.unique(entry[:support_size])) < len(entry[:support_size])
+            ):
+                raise ValueError(
+                    f"{name} must be a 1-D tensor of int64 or int32 row positions of "
+                    f"train_x from 0 to {len(train_y) - 1}, its first support_size "
+                    f"({support_size}) distinct; got {entry.dtype} "
+                    f"{_truncate(str(entry.tolist()), 120)}."
+                )
+            held = len(entry)
             if held < support_size:
                 raise ValueError(
-                    f"shuffled_indexes[{_label_text(label)}] holds {held} index(es); "
+                    f"{name} holds {held} index(es); "
                     f"support_size {support_size} needs at least {support_size}; "
                     f"give it at least {support_size} indexes, or pass a smaller "
                     "support_size."
@@ -1921,6 +1967,7 @@ def generate_episode(
         integer; ``train_x`` has fewer than 2 dimensions; ``train_y`` is not
         1-D or, as a floating-point tensor, holds a value that is not a whole
         number; ``train_x`` and ``train_y`` hold different numbers of rows;
+        ``train_y`` is on another device than ``train_x`` and not on the CPU;
         ``way`` exceeds the number of labels; or a class has no more than
         ``support_size`` examples, whichever classes the episode draws. A refusal
         draws no random number.
@@ -1930,6 +1977,7 @@ def generate_episode(
     _positive_int(episode_size, "episode_size")
     _require_rows(train_x, "train_x")
     _require_same_length(train_x, train_y, "train_x", "train_y")
+    _require_one_device(train_x, train_y, "train_x", "train_y", cpu=True)
     labels, counts = torch.unique(train_y, return_counts=True)
     _require_whole_number_labels(train_y, labels.tolist(), "train_y")
     if way > len(labels):
@@ -2346,7 +2394,8 @@ def mahalanobis_distance_nosq(x: torch.Tensor, cov: torch.Tensor) -> torch.Tenso
     Raises
     ------
     ValueError
-        If ``x`` or ``cov`` is not a real-valued tensor, ``cov`` does not have shape
+        If ``x`` or ``cov`` is not a real-valued tensor, ``x`` and ``cov`` are on
+        different devices, ``cov`` does not have shape
         ``(classes, dim, dim)`` or holds a NaN or infinite value, ``x`` does not
         have one of the shapes above for that ``cov``, or a distance is NaN or
         infinite. Under ``torch.func.vmap`` these checks cover the whole batch.
@@ -2376,6 +2425,7 @@ def mahalanobis_distance_nosq(x: torch.Tensor, cov: torch.Tensor) -> torch.Tenso
             f"(1, {dim}, examples), ({dim}, examples) or ({dim},) for a cov of shape "
             f"{tuple(cov.shape)}; got shape {tuple(x.shape)}."
         )
+    _require_one_device(x, cov, "x", "cov")
     # Tensor._is_all_true also reduces over a torch.func.vmap batch.
     if not bool(torch.isfinite(cov)._is_all_true()):
         raise ValueError(
@@ -2449,13 +2499,15 @@ def stratified_train_test_split(
     ------
     ValueError
         If ``X`` or ``Y`` has no row dimension, ``Y`` does not hold one label per
-        row of ``X`` or holds NaN, or ``test_size`` is 0.0, 1.0 or outside (0, 1).
+        row of ``X``, is on another device than ``X`` and not on the CPU, or holds
+        NaN, or ``test_size`` is 0.0, 1.0 or outside (0, 1).
         An ``int`` ``test_size`` raises it under ``python -O`` only.
     beartype.roar.BeartypeCallHintParamViolation
         If ``test_size`` is not a float, an ``int`` included, while contracts are
         on.
     """
     _require_same_length(X, Y, "X", "Y")
+    _require_one_device(X, Y, "X", "Y", cpu=True)
     if bool(torch.isnan(Y).any()):
         raise ValueError(
             "Y holds NaN, which no label equals, so its rows would be in neither "

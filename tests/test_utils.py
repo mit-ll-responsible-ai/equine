@@ -174,6 +174,19 @@ def _no_row_dimension_message(name):
     )
 
 
+def _on_meta_message(name, other):
+    return (
+        f"{name} (meta) and {other} (cpu) are on different devices; put {name} on cpu."
+    )
+
+
+def _entry_message(got):
+    return (
+        "shuffled_indexes[0] must be a 1-D tensor of int64 or int32 row positions of "
+        f"train_x from 0 to 11, its first support_size (2) distinct; got {got}."
+    )
+
+
 @pytest.mark.parametrize(
     ("changes", "message", "repair"),
     [
@@ -296,6 +309,58 @@ def _no_row_dimension_message(name):
             {"shuffled_indexes": _rows_of(_ROWS_Y, [0, 1])},
             id="shuffled_indexes-with-another-label",
         ),
+        pytest.param(
+            {"train_y": _ROWS_Y.float().to("meta")},
+            _on_meta_message("train_y", "train_x"),
+            {"train_y": _ROWS_Y.float()},
+            id="train_y-on-another-device",
+        ),
+        *[
+            pytest.param(
+                {"shuffled_indexes": {**_rows_of(_ROWS_Y, [0, 1, 2]), 0: entry}},
+                message,
+                {"shuffled_indexes": {**_rows_of(_ROWS_Y, [0, 1, 2]), 0: repaired}},
+                id=f"shuffled_indexes-{name}",
+            )
+            for name, entry, message, repaired in (
+                (
+                    "on-another-device",
+                    torch.tensor([0, 1], device="meta"),
+                    _on_meta_message("shuffled_indexes[0]", "train_y"),
+                    torch.tensor([0, 1]),
+                ),
+                (
+                    "repeating-in-its-head",
+                    torch.tensor([0, 0, 1]),
+                    _entry_message("torch.int64 [0, 0, 1]"),
+                    torch.tensor([0, 1, 1]),
+                ),
+                (
+                    "past-the-last-row",
+                    torch.tensor([0, 1, 12]),
+                    _entry_message("torch.int64 [0, 1, 12]"),
+                    torch.tensor([0, 1, 3]),
+                ),
+                (
+                    "negative",
+                    torch.tensor([0, 1, -1]),
+                    _entry_message("torch.int64 [0, 1, -1]"),
+                    torch.tensor([0, 1]),
+                ),
+                (
+                    "of-floats",
+                    torch.tensor([0.0, 1.0]),
+                    _entry_message("torch.float32 [0.0, 1.0]"),
+                    torch.tensor([0, 1], dtype=torch.int32),
+                ),
+                (
+                    "2-d",
+                    torch.tensor([[0, 1], [2, 3]]),
+                    _entry_message("torch.int64 [[0, 1], [2, 3]]"),
+                    torch.tensor([0, 1, 2, 3]),
+                ),
+            )
+        ],
     ],
 )
 def test_generate_support_refuses_bad_input(changes, message, repair) -> None:
@@ -319,7 +384,7 @@ def test_generate_support_refuses_bad_input(changes, message, repair) -> None:
     with pytest.raises(ValueError, match=re.escape(message)):
         eq.generate_support(**args)
     assert torch.equal(torch.get_rng_state(), rng), "the refusal drew random numbers"
-    assert all(torch.equal(t, b) for t, b in zip(tensors, before))
+    assert all(t.is_meta or torch.equal(t, b) for t, b in zip(tensors, before))
 
     args.update(repair)
     support = eq.generate_support(**args)
@@ -340,6 +405,36 @@ def test_generate_support_accepts_a_support_of_every_row(train_y, support_size) 
     assert list(support) == labels
     rows = torch.cat(list(support.values()))
     assert sorted(rows[:, 0].tolist()) == train_x[:, 0].tolist()
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        pytest.param(
+            BeartypeCallHintParamViolation,
+            None,
+            marks=pytest.mark.contracts,
+            id="contracts-on",
+        ),
+        pytest.param(
+            ValueError,
+            "shuffled_indexes[0] must be a torch.Tensor; got list.",
+            marks=pytest.mark.skipif(
+                __debug__, reason="beartype refuses a list entry first"
+            ),
+            id="python-O",
+        ),
+    ],
+)
+def test_generate_support_refuses_shuffled_indexes_of_lists(error, message) -> None:
+    """Entries that are lists are a type error while contracts are on and a
+    ``ValueError`` under python -O; the tensors the message asks for draw the
+    support."""
+    rows = _rows_of(_ROWS_Y, [0, 1, 2])
+    lists = {label: entry.tolist() for label, entry in rows.items()}
+    with pytest.raises(error, match=None if message is None else re.escape(message)):
+        eq.generate_support(_ROWS_X, _ROWS_Y, 2, [0, 1, 2], lists)
+    assert list(eq.generate_support(_ROWS_X, _ROWS_Y, 2, [0, 1, 2], rows)) == [0, 1, 2]
 
 
 @pytest.mark.parametrize(
@@ -412,6 +507,12 @@ def test_generate_support_accepts_a_support_of_every_row(train_y, support_size) 
             {"train_y": _ROWS_Y.float()},
             id="fractional-labels",
         ),
+        pytest.param(
+            {"train_y": _ROWS_Y.to("meta")},
+            _on_meta_message("train_y", "train_x"),
+            {"train_y": _ROWS_Y},
+            id="train_y-on-another-device",
+        ),
     ],
 )
 def test_generate_episode_refuses_bad_input(changes, message, repair) -> None:
@@ -431,7 +532,7 @@ def test_generate_episode_refuses_bad_input(changes, message, repair) -> None:
         eq.generate_episode(**args)
     assert torch.equal(torch.get_rng_state(), rng), "the refusal drew random numbers"
     assert torch.equal(args["train_x"], before[0])
-    assert torch.equal(args["train_y"], before[1])
+    assert args["train_y"].is_meta or torch.equal(args["train_y"], before[1])
 
     args.update(repair)
     support, query_x, query_y = eq.generate_episode(**args)
@@ -695,6 +796,12 @@ _SPLIT_Y = torch.tensor([0] * 10 + [1] * 10)
             {"X": _SPLIT_X},
             id="0-d-X",
         ),
+        pytest.param(
+            {"Y": _SPLIT_Y.to("meta")},
+            _on_meta_message("Y", "X"),
+            {"Y": _SPLIT_Y},
+            id="Y-on-another-device",
+        ),
         *[
             pytest.param(
                 {"test_size": test_size},
@@ -716,7 +823,7 @@ def test_stratified_split_refuses_bad_input(changes, message, repair) -> None:
     with pytest.raises(ValueError, match=re.escape(message)):
         eq.utils.stratified_train_test_split(**args)
     assert torch.equal(torch.get_rng_state(), rng), "the refusal drew random numbers"
-    assert all(torch.equal(args[key], value) for key, value in before.items())
+    assert all(v.is_meta or torch.equal(args[k], v) for k, v in before.items())
 
     args.update(repair)
     train_x, test_x, train_y, test_y = eq.utils.stratified_train_test_split(**args)

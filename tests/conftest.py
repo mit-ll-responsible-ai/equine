@@ -30,12 +30,25 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
+HAS_TORCHSCRIPT = all(hasattr(torch.jit, name) for name in ("script", "save", "load"))
+
+
+def skip_without_torchscript() -> None:
+    """Skip the calling test on a torch whose ``torch.jit`` lacks TorchScript."""
+    if not HAS_TORCHSCRIPT:
+        pytest.skip(
+            "needs TorchScript (torch.jit.script, save and load), which this torch "
+            "does not have; run on torch 2.15 or earlier"
+        )
+
+
 def script_module(module: torch.nn.Module) -> torch.jit.ScriptModule:
     """``torch.jit.script`` for the tests' TorchScript embeddings.
 
     On Python 3.14+ each submodule gets its class annotations copied onto the instance
     before scripting.
     """
+    skip_without_torchscript()
     if sys.version_info >= (3, 14):
         for submodule in module.modules():
             if "__annotations__" not in submodule.__dict__:
@@ -49,6 +62,7 @@ def script_module(module: torch.nn.Module) -> torch.jit.ScriptModule:
 
 def archive_tensor(module: torch.nn.Module) -> torch.Tensor:
     """A scripted copy of ``module`` as the ``uint8`` tensor a file stores."""
+    skip_without_torchscript()
     buffer = io.BytesIO()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", FutureWarning)

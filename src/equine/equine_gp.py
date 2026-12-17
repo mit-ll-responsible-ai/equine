@@ -55,6 +55,7 @@ from .utils import (
     _require_instance,
     _require_matching_weights,
     _require_names,
+    _require_one_device,
     _require_path,
     _require_same_length,
     _require_stored_support,
@@ -993,7 +994,8 @@ class EquineGP(Equine):
             ``val_metrics`` is given without a ``validation_dataset``, or holds an
             object that is not a torchmetrics ``Metric``;
             ``inputs, labels = dataset[:]`` raises, or gives labels that are not a
-            tensor or, when ``vis_support`` is True, inputs that are not a tensor;
+            tensor or, when ``vis_support`` is True, inputs that are not a tensor or
+            labels on another device than the inputs and not on the CPU;
             ``dataset`` holds no example, or its examples are single numbers; the
             feature or label names do not match the data or the number of classes;
             the labels of ``dataset``, or of ``validation_dataset`` when
@@ -1080,7 +1082,11 @@ class EquineGP(Equine):
                 f"{type(train_y).__name__}"
             )
             raise ValueError(needs.format(type(dataset).__name__, problem))
-        if not vis_support:
+        if vis_support:
+            _require_one_device(
+                support_x, train_y, "dataset inputs", "dataset labels", cpu=True
+            )
+        else:
             support_x = None
         num_data = _require_examples_in(dataset)
         example = dataset[0][0]
@@ -1306,7 +1312,8 @@ class EquineGP(Equine):
             If ``support_size`` is not a positive integer; ``support_x`` is not a
             tensor, or ``support_y`` not a real-valued one; either has no row
             dimension; ``support_x`` and ``support_y`` hold different numbers of
-            examples, or none;
+            examples, or none; ``support_y`` is on another device than
+            ``support_x`` and not on the CPU;
             ``support_y`` is not 1-D or holds a label that is not a whole number
             or not a class index (0 to ``num_classes - 1``); or ``support_x`` is
             input the model cannot use (see ``Equine``). The model is then
@@ -1325,6 +1332,7 @@ class EquineGP(Equine):
             )
         _positive_int(support_size, "support_size")
         _require_same_length(support_x, support_y, "support_x", "support_y")
+        _require_one_device(support_x, support_y, "support_x", "support_y", cpu=True)
         if support_y.shape[0] == 0:
             raise ValueError(
                 "support_x and support_y hold no examples; give at least one example "

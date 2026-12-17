@@ -234,7 +234,7 @@ def _current_layout(checkpoint: dict[str, Any]) -> dict[str, Any]:
     The file's ``init_temperature``, the calibrated temperature, becomes the float32
     ``temperature`` tensor (a value that is not a finite number is stored as it is),
     and ``init_temperature`` the constructor's default, 1.0. An EquineGP's Laplace
-    covariance is ``_covariance_from`` its precision, in the dtype it computes it in.
+    covariance is ``_covariance_from`` its precision, in the dtype it returns.
     An empty ``modelType`` string in a dictionary ``train_summary`` becomes the name of
     the class the layout loads as: EquineGP with a ``laplace_model_save``, else
     EquineProtonet.

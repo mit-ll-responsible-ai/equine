@@ -447,10 +447,146 @@ def test_gp_trained_under_autocast_keeps_a_positive_definite_precision(device):
     assert bool(torch.isfinite(model.predict(x[:20]).ood_scores).all())
 
 
+def _equal_rows_gp(device, x, batch_size, features, **train_kwargs):
+    """A float32 GP over ``Linear(4, 4)`` with ``features`` random features, and a
+    function training it for one epoch on ``x`` (labels alternating 0, 1) with Adam."""
+    torch.manual_seed(0)
+    data = TensorDataset(x, torch.arange(len(x)) % 2)
+    model = eq.EquineGP(
+        torch.nn.Linear(4, 4), 4, 2, num_random_features=features, device=device
+    )
+
+    def train():
+        kwargs = {"num_epochs": 1, **train_kwargs}
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+        loss = torch.nn.CrossEntropyLoss()
+        return model.train_model(data, loss, optimizer, batch_size=batch_size, **kwargs)
+
+    return model, data, train
+
+
+def _repair(model, device):
+    """Apply the repair a refused GP's message names: ``model.cpu().double()`` on
+    MPS, ``model.double()`` elsewhere."""
+    if device == "mps":
+        model.cpu().double()
+    else:
+        model.double()
+    return "model.cpu().double()" if device == "mps" else "model.double()"
+
+
+@pytest.mark.parametrize("device", devices())
+@pytest.mark.parametrize(
+    "x, batch_size, features",
+    [
+        (torch.zeros(16384, 4), 16384, 256),
+        (3.0 * (torch.arange(10_000) % 2)[:, None].float().repeat(1, 4), 4096, 1024),
+    ],
+    ids=["16384-equal-rows", "two-inputs"],
+)
+def test_gp_trained_on_equal_rows_keeps_a_positive_definite_precision(
+    device, x, batch_size, features
+):
+    """A float32 GP trained on many equal rows (16,384 in one batch; or 10,000 rows
+    of two inputs in batches of 4,096) keeps a precision matrix whose smallest
+    eigenvalue is at least 0.99, and predicts OOD scores within 1e-4 of a float64
+    copy on the CPU whose precision matrix is rebuilt on the same rows. On MPS,
+    where the matrix is summed in float32, train_model refuses the model naming
+    ``model.cpu().double()``, and the model repaired that way trains and does the same."""
+    model, data, train = _equal_rows_gp(device, x, batch_size, features)
+    if device == "mps":
+        with pytest.raises(ValueError, match=re.escape("call model.cpu().double()")):
+            train()
+        _repair(model, device)
+    train()
+    assert torch.linalg.eigvalsh(model.model.precision.cpu().double()).min() >= 0.99
+    queries = torch.cat([x[:8], 40 * torch.rand(8, 4) - 20])
+    reference = copy.deepcopy(model).cpu().double()
+    reference._rebuild_precision(TensorDataset(x.double(), data.tensors[1]), batch_size)
+    expected = reference.predict(queries.double()).ood_scores
+    scores = model.predict(queries).ood_scores.cpu().double()
+    assert (scores - expected).abs().max() <= 1e-4
+
+
+@pytest.mark.parametrize("device", devices())
+@pytest.mark.parametrize("validated", [False, True], ids=["one-epoch", "validated"])
+def test_gp_whose_precision_has_no_cholesky_factor_is_refused(device, validated):
+    """16,384 equal rows with ``rff.feature_scale`` 0.02 sum to a float32 precision
+    matrix without a Cholesky factor. train_model refuses it after the rebuild, or
+    with a ``validation_dataset`` before the first epoch's validation pass, and leaves
+    the model untrained; the repair the refusal names, applied to the model, trains
+    and predicts."""
+    extra = {}
+    if validated:
+        accuracy = torchmetrics.classification.MulticlassAccuracy(num_classes=2)
+        zeros = TensorDataset(torch.zeros(64, 4), torch.arange(64) % 2)
+        extra = {
+            "num_epochs": 2,
+            "validation_dataset": zeros,
+            "val_metrics": [accuracy],
+        }
+    model, data, train = _equal_rows_gp(
+        device, torch.zeros(16384, 4), 16384, 256, **extra
+    )
+    model.model.rff.feature_scale.fill_(0.02)
+    with pytest.raises(ValueError, match="then train_model again") as refused:
+        train()
+    assert model.model.num_data == 0
+    with pytest.raises(ValueError, match="needs a trained model"):
+        model.predict(data.tensors[0][:4])
+    repair = _repair(model, device)
+    assert f"call {repair}, then" in str(refused.value)
+    train()
+    assert bool(torch.isfinite(model.predict(data.tensors[0][:4]).ood_scores).all())
+
+
+def test_gp_refuses_a_non_finite_precision_before_a_validation_pass():
+    """With ``rff.feature_scale`` 0 the features and the precision matrix of the
+    first epoch's training pass are infinite, while the weights stay finite (the
+    optimizer steps another tensor); train_model refuses before that epoch's
+    validation pass, naming the non-finite matrix, and leaves the model untrained."""
+    torch.manual_seed(0)
+    x, y = torch.randn(64, 4), torch.arange(64) % 2
+    model = eq.EquineGP(torch.nn.Linear(4, 4), 4, 2, num_random_features=16)
+    model.model.rff.feature_scale.fill_(0.0)
+    with pytest.raises(ValueError, match="precision matrix of the epoch holds NaN"):
+        model.train_model(
+            TensorDataset(x, y),
+            torch.nn.CrossEntropyLoss(),
+            torch.optim.SGD([torch.zeros(1, requires_grad=True)], lr=0.1),
+            num_epochs=2,
+            batch_size=32,
+            validation_dataset=TensorDataset(x, y),
+            val_metrics=[torchmetrics.classification.MulticlassAccuracy(num_classes=2)],
+        )
+    assert model.model.num_data == 0
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not HAS_MPS, reason=MPS_STATUS)
+def test_a_training_pass_moved_to_mps_and_back_keeps_every_batch():
+    """Training-mode forwards of a ``_Laplace`` on the CPU, then on MPS, then on the
+    CPU again add all three batches to the precision matrix."""
+    torch.manual_seed(0)
+    laplace = eq.equine_gp._Laplace(torch.nn.Identity(), 16, 16, 64, CLASSES, 2.0, 25)
+    laplace.set_training_params(num_data=96, batch_size=32)
+    laplace.train()
+    expected = torch.eye(64, dtype=torch.float64)
+    with torch.no_grad():
+        for device in ("cpu", "mps", "cpu"):
+            laplace.to(device)
+            k = laplace._forward_with_features(torch.randn(32, 16, device=device))[1]
+            expected += k.cpu().double().t() @ k.cpu().double()
+    torch.testing.assert_close(laplace.precision.double(), expected, rtol=0, atol=1e-4)
+
+
 @pytest.mark.parametrize("device", devices())
 def test_gp_linear_algebra_runs_on_the_models_device(device, monkeypatch):
-    """Training and predicting run the GP's inversion and entropy on the model's device, with no copy elsewhere."""
+    """Training and predicting run the GP's inversion and entropy on the model's device,
+    with no copy elsewhere: no tensor leaves the model's device through ``to`` or
+    ``cpu``."""
     seen: set[tuple[str, str]] = set()
+    moves: set[tuple[str, str]] = set()
 
     def recording(real, name):
         def op(x, *args, **kwargs):
@@ -459,15 +595,28 @@ def test_gp_linear_algebra_runs_on_the_models_device(device, monkeypatch):
 
         return op
 
+    def moving(real):
+        def move(self, *args, **kwargs):
+            out = real(self, *args, **kwargs)
+            moves.add((self.device.type, out.device.type))
+            return out
+
+        return move
+
     for module, name in (
         (torch.linalg, "cholesky_ex"),
         (torch, "cholesky_inverse"),
         (torch.special, "entr"),
     ):
         monkeypatch.setattr(module, name, recording(getattr(module, name), name))
+    for name in ("to", "cpu"):
+        monkeypatch.setattr(torch.Tensor, name, moving(getattr(torch.Tensor, name)))
     model, x, _ = _gp(device)
     model.predict(x[:5])
     device_type = torch.device(device).type
+    assert {move for move in moves if move[0] == device_type} <= {
+        (device_type, device_type)
+    }
     assert seen == {
         ("cholesky_ex", device_type),
         ("cholesky_inverse", device_type),

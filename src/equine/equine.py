@@ -102,6 +102,23 @@ def _apply_to_stored_tensors(
             setattr(module, "device", str(reference.device))
 
 
+def _keep_dtypes(
+    module: torch.nn.Module,
+    held: dict[str, torch.Tensor | None],
+    rules: dict[str, Callable[[torch.dtype], torch.dtype]],
+) -> None:
+    """
+    Called from a ``_apply`` after ``nn.Module._apply``, with ``held`` the tensors
+    named in ``rules`` before it: each of them whose new dtype ``d`` has
+    ``rules[name](d) != d`` becomes its held tensor cast to ``rules[name](d)``, on
+    its new device.
+    """
+    for name, before in held.items():
+        after = getattr(module, name)
+        if before is not None and (dtype := rules[name](after.dtype)) != after.dtype:
+            setattr(module, name, before.to(dtype).to(after.device))
+
+
 class Equine(torch.nn.Module, ABC):
     """EQUINE Abstract Base Class (ABC):
     EQUINE is set up to extend torch's nn.Module to enrich it with

@@ -1723,6 +1723,8 @@ class EquineProtonet(Equine):
         that raises, ``KeyboardInterrupt`` included, leaves the temperature as it
         was. ``train_model`` calls this method when ``use_temperature`` is True.
 
+        Calibration uses evaluation mode and restores the previous training modes.
+
         Parameters
         ----------
         calib_x : torch.Tensor
@@ -1776,27 +1778,28 @@ class EquineProtonet(Equine):
         targets = _labels_to_columns(calib_y, self._label_order()).to(self.device)
         # Restored if calibration raises.
         initial_temperature = self.temperature.detach().clone()
-        self.temperature.requires_grad = True
-        try:
-            optimizer = torch.optim.Adam([self.temperature], lr=calibration_lr)
-            for _ in range(num_calibration_epochs):
-                optimizer.zero_grad()
+        with _eval_mode(self):
+            self.temperature.requires_grad = True
+            try:
+                optimizer = torch.optim.Adam([self.temperature], lr=calibration_lr)
+                for _ in range(num_calibration_epochs):
+                    optimizer.zero_grad()
+                    with torch.no_grad():
+                        _, dists = self.model(calib_x, _name="calib_x")
+                    dists = dists.to(self.device) / self.temperature.to(self.device)
+                    loss = torch.nn.functional.cross_entropy(
+                        torch.neg(dists).to(self.device), targets
+                    )
+                    loss.backward()
+                    optimizer.step()
+                    with torch.no_grad():
+                        self.temperature.clamp_(min=MIN_TEMPERATURE)
+            except BaseException:
                 with torch.no_grad():
-                    _, dists = self.model(calib_x, _name="calib_x")
-                dists = dists.to(self.device) / self.temperature.to(self.device)
-                loss = torch.nn.functional.cross_entropy(
-                    torch.neg(dists).to(self.device), targets
-                )
-                loss.backward()
-                optimizer.step()
-                with torch.no_grad():
-                    self.temperature.clamp_(min=MIN_TEMPERATURE)
-        except BaseException:
-            with torch.no_grad():
-                self.temperature.copy_(initial_temperature)
-            raise
-        finally:
-            self.temperature.requires_grad = False
+                    self.temperature.copy_(initial_temperature)
+                raise
+            finally:
+                self.temperature.requires_grad = False
 
     def _fit_outlier_scores(
         self,

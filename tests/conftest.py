@@ -71,6 +71,18 @@ NEEDS_UINT16_SAVE = pytest.mark.skipif(
 )
 
 
+HAS_TORCHSCRIPT = all(hasattr(torch.jit, name) for name in ("script", "save", "load"))
+
+
+def skip_without_torchscript() -> None:
+    """Skip the calling test on a torch whose ``torch.jit`` lacks TorchScript."""
+    if not HAS_TORCHSCRIPT:
+        pytest.skip(
+            "needs TorchScript (torch.jit.script, save and load), which this torch "
+            "does not have; run on torch 2.15 or earlier"
+        )
+
+
 def script_module(module: torch.nn.Module) -> torch.jit.ScriptModule:
     """``torch.jit.script`` for the tests' TorchScript embeddings."""
     with warnings.catch_warnings():
@@ -80,6 +92,7 @@ def script_module(module: torch.nn.Module) -> torch.jit.ScriptModule:
 
 def archive_buffer(module: torch.nn.Module) -> io.BytesIO:
     """A scripted copy of ``module`` as the ``io.BytesIO`` an EQUINE 0.1.x file stores."""
+    skip_without_torchscript()
     buffer = io.BytesIO()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", FutureWarning)

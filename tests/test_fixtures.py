@@ -22,6 +22,7 @@ import shutil
 
 import pytest
 import torch
+from conftest import HAS_TORCHSCRIPT
 from golden_data import fixture_dataset, fixture_query_batch
 
 import equine as eq
@@ -108,13 +109,18 @@ def test_0_1_8_fixture_upgrades_and_predicts_the_same(name, tmp_path) -> None:
     predicts what the 0.1.8 model predicted. The upgraded file holds the calibrated
     temperature (1.0 in both files) as a float32 tensor, the constructor's
     init_temperature 1.0, and for an EquineGP the inverse of its precision matrix
-    plus a jitter of 1e-7 as its covariance."""
+    plus a jitter of 1e-7 as its covariance. On a torch without TorchScript the
+    upgrade refuses the file, naming the missing torch.jit.load."""
     filename, cls = FIXTURES_0_1_8[name]
     with open(_fixture(filename), "rb") as f:
         assert hashlib.sha256(f.read()).hexdigest() == EXPECTED[name]["sha256"]
     path = str(tmp_path / filename)
     shutil.copy(_fixture(filename), path)
     with pytest.warns(FutureWarning, match="deprecated"):
+        if not HAS_TORCHSCRIPT:
+            with pytest.raises(ValueError, match="has no torch.jit.load"):
+                upgrade_model_file(path, eq.MLP(6, [16], 3))
+            return
         assert upgrade_model_file(path, eq.MLP(6, [16], 3)) == path
     upgraded = _model_file.read(path)
     assert torch.equal(upgraded["temperature"], torch.ones(1, dtype=torch.float32))

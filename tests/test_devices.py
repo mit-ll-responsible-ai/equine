@@ -22,11 +22,13 @@ import torch
 import torchmetrics
 from builders import quick_gp, quick_protonet
 from conftest import (
+    HAS_TORCHSCRIPT,
     BasicEmbeddingModel,
     assert_on_device,
     assert_predictions_close,
     assert_valid_prediction,
     available_devices,
+    skip_without_torchscript,
 )
 from golden_data import CLASSES, FEATURES, ROWS, fixture_query_batch, separable_dataset
 from torch.overrides import TorchFunctionMode
@@ -1206,6 +1208,7 @@ def test_each_method_runs_under_the_mps_default_device(
     x, y = _data(device, dtype)
     path = str(tmp_path / "m.eq")
     if method == "upgrade":
+        skip_without_torchscript()
         fixture = os.path.join(_FIXTURES, f"{kind}_0_1_8.eq")
         expected = str(tmp_path / "expected.eq")
         for target in (path, expected):
@@ -1401,8 +1404,9 @@ class _ImplicitDevices(TorchFunctionMode):
 def test_every_tensor_factory_equine_calls_names_its_device(tmp_path):
     """Both models built, trained, calibrated, given a new support, predicting on eight
     copies of the data (which tabulates the outlier scores), saved and loaded by both
-    loaders, both 0.1.8 fixtures upgraded, and the episode, support and randint draws
-    call no tensor factory from ``src/equine`` without ``device=``."""
+    loaders, both 0.1.8 fixtures upgraded (on a torch with TorchScript), and the
+    episode, support and randint draws call no tensor factory from ``src/equine``
+    without ``device=``."""
     path = str(tmp_path / "m.eq")
     with _ImplicitDevices() as calls:
         for build in (
@@ -1416,10 +1420,11 @@ def test_every_tensor_factory_equine_calls_names_its_device(tmp_path):
             model.save(path)
             eq.load_equine_model(path).predict(x[:5])
             type(model).load(path, "cpu").predict(x[:5])
-        for kind in ("protonet", "gp"):
-            shutil.copy(os.path.join(_FIXTURES, f"{kind}_0_1_8.eq"), path)
-            with pytest.warns(FutureWarning, match="deprecated"):
-                upgrade_model_file(path, eq.MLP(6, [16], 3))
+        if HAS_TORCHSCRIPT:
+            for kind in ("protonet", "gp"):
+                shutil.copy(os.path.join(_FIXTURES, f"{kind}_0_1_8.eq"), path)
+                with pytest.warns(FutureWarning, match="deprecated"):
+                    upgrade_model_file(path, eq.MLP(6, [16], 3))
         eq.generate_episode(x, y.float(), 3, 3, 30)
         eq.generate_support(x, y.float(), 3, [0, 1, 2])
         equine.utils._draw(5000, 1)

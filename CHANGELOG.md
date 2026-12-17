@@ -257,6 +257,10 @@
   A refused file is left unchanged, and the refusal names a repair.
   A file written by a development build before format 4 is not converted; save
   the model again, or retrain it.
+- Upgrading a file saved by EQUINE 0.1.x needs torch 2.15 or earlier, because
+  torch 2.16 removed TorchScript. With torch 2.16, `upgrade_model_file` and
+  `python -m equine.upgrade` refuse the file with a message saying that this
+  torch has no `torch.jit.load`, and leave the file unchanged.
 - `load_equine_model` accepts `embedding_model` (keyword-only), like
   `EquineProtonet.load` and `EquineGP.load`.
 - Requires `torch >= 2.14.1`, which has MPS kernels for the Cholesky

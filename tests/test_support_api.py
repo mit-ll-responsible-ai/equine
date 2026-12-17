@@ -202,6 +202,12 @@ def _longer(x: torch.Tensor) -> torch.Tensor:
     return torch.cat([x, x[:10] + 100.0])
 
 
+_SUPPORT_Y_ON_META = (
+    "support_y (meta) and support_x (cpu) are on different devices; put support_y on "
+    "cpu."
+)
+
+
 @pytest.mark.parametrize(
     ("changes", "message", "repair"),
     [
@@ -258,6 +264,22 @@ def _longer(x: torch.Tensor) -> torch.Tensor:
             "one entry per row along its first dimension.",
             lambda x, y: {"support_x": x},
             id="0-d-support_x",
+        ),
+        pytest.param(
+            lambda x, y: {"support_y": y.to("meta")},
+            _SUPPORT_Y_ON_META,
+            lambda x, y: {"support_y": y},
+            id="support_y-on-another-device-calib_frac",
+        ),
+        pytest.param(
+            lambda x, y: {
+                "support_y": y.to("meta"),
+                "calib_frac": None,
+                **_calibration_set(x, y),
+            },
+            _SUPPORT_Y_ON_META,
+            lambda x, y: {"support_y": y},
+            id="support_y-on-another-device-calib_x",
         ),
     ],
 )
@@ -355,6 +377,13 @@ def test_protonet_update_support_refuses_an_int_calib_frac(
             lambda x, y: {"support_x": x, "support_y": y},
             10,
             id="no-examples",
+        ),
+        pytest.param(
+            lambda x, y: {"support_y": y.to("meta")},
+            _SUPPORT_Y_ON_META,
+            lambda x, y: {"support_y": y},
+            10,
+            id="support_y-on-another-device",
         ),
     ],
 )

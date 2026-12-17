@@ -65,6 +65,7 @@ from .utils import (
     _require_init_arguments,
     _require_instance,
     _require_names,
+    _require_one_device,
     _require_path,
     _require_rows,
     _require_same_length,
@@ -837,7 +838,8 @@ class Protonet(torch.nn.Module):
             its covariances to float16 or bfloat16 (see ``_apply``), or holds a NaN or
             infinite value, or a distance is NaN or infinite: the embeddings or the
             prototypes hold a NaN or infinite value, or lie too far apart for the
-            distances' dtype, or a diagonal variance is 0 or below.
+            distances' dtype, or a diagonal variance is 0 or below; or if a full
+            ``cov`` is on another device than ``X_embed``.
         torch.linalg.LinAlgError
             If a full covariance does not factor with the largest jitter (see
             ``utils._cholesky_with_jitter``).
@@ -856,6 +858,8 @@ class Protonet(torch.nn.Module):
                 "model, and a full covariance is not used until it is rebuilt; "
                 f"{_REFIT_AFTER_CAST}."
             )
+        if len(cov.shape) == 3:
+            _require_one_device(X_embed, cov, "X_embed", "cov")
         _queries = torch.unsqueeze(X_embed, 1)  # examples x 1 x dimension
         dtype = torch.promote_types(
             torch.promote_types(mu.dtype, X_embed.dtype), cov.dtype
@@ -1612,8 +1616,9 @@ class EquineProtonet(Equine):
             ``"train_summary"``: the training summary (also kept as
             ``self.train_summary``); ``"calib_x"`` and ``"calib_y"``: the held
             out calibration data and labels as split from ``dataset`` (on its
-            device and in its dtypes, without autograd history; the copies moved
-            to the model device are internal); ``"train_loss"``: a list of
+            device and in its dtypes, without autograd history; the copies of the
+            examples, and of labels off the CPU, that the model moves to its device
+            are internal); ``"train_loss"``: a list of
             floats holding each episode's loss in episode order, kept in float32
             on the loss's device or, from the first float64 loss on, in float64 on
             that loss's device, and read once after the last episode (empty when
@@ -1631,8 +1636,9 @@ class EquineProtonet(Equine):
             (beartype refuses it first unless Python runs with ``-O``); ``dataset`` is
             not a ``TensorDataset``; the inputs of ``dataset`` have fewer than 2
             dimensions or are complex while the model's parameters are real;
-            ``dataset`` has fewer than 2 classes, or its labels are complex, not 1-D or
-            not whole numbers; if ``num_episodes`` is positive and ``way`` is not an
+            ``dataset`` has fewer than 2 classes, or its labels are complex, not 1-D,
+            not whole numbers, or on another device than its inputs and not on the
+            CPU; if ``num_episodes`` is positive and ``way`` is not an
             int between 2 and the number of classes, or ``episode_size`` is not an int
             of at least ``way``; or if the ``calib_frac`` split leaves a class with
             fewer than 2 calibration examples (with ``min_kde_samples`` None; otherwise
@@ -1699,6 +1705,7 @@ class EquineProtonet(Equine):
         X, Y = dataset[:]
         _require_rows(X, "dataset inputs")
         _require_tensor(Y, "dataset labels", real=True)
+        _require_one_device(X, Y, "dataset inputs", "dataset labels", cpu=True)
         labels = torch.unique(Y).tolist()
         if len(labels) < 2:
             raise ValueError(
@@ -1731,11 +1738,14 @@ class EquineProtonet(Equine):
 
         # Episodes and the support are sampled from train_x/train_y on the
         # dataset's device and cross to self.device at the model boundary. The
-        # model uses the calibration split on self.device; the caller's is returned.
+        # model uses the calibration examples on self.device and the calibration
+        # labels on the CPU or self.device; the caller's are returned.
         model_calib_x = _input_to_model(
             calib_x, self.embedding_model, self.device, "dataset"
         )
-        model_calib_y = calib_y.to(self.device)
+        model_calib_y = calib_y
+        if calib_y.device.type != "cpu":
+            model_calib_y = calib_y.to(self.device)
 
         try:
             self.train()
@@ -2371,7 +2381,8 @@ class EquineProtonet(Equine):
             ``label_names`` is not None or a list of strings; if ``support_x`` is
             not a tensor or ``support_y`` not a real-valued one, either has no row
             dimension, or ``support_y`` does not hold one label per row of
-            ``support_x``; if ``support_y`` has
+            ``support_x`` or is on another device than ``support_x`` and not on the
+            CPU; if ``support_y`` has
             fewer than 2 classes, is not 1-D or holds a label that is not a whole
             number; if only one of ``calib_x`` and ``calib_y`` is given; if
             ``calib_y`` is not 1-D, not whole numbers, not
@@ -2414,6 +2425,7 @@ class EquineProtonet(Equine):
             _require_fraction(calib_frac, "calib_frac")
         _require_names(label_names, "label_names")
         _require_same_length(support_x, support_y, "support_x", "support_y")
+        _require_one_device(support_x, support_y, "support_x", "support_y", cpu=True)
         with _eval_mode(self):
             all_labels = torch.unique(support_y).tolist()
             if len(all_labels) < 2:
@@ -2457,6 +2469,8 @@ class EquineProtonet(Equine):
                     calib_x = _input_to_model(
                         calib_x, self.embedding_model, self.device, name
                     )
+                    if calib_y.device.type != "cpu":
+                        calib_y = calib_y.to(self.device)
                     preds, dists, X_embed = self.model._forward_with_embeddings(
                         calib_x, name
                     )

@@ -1891,6 +1891,11 @@ def _one_class(dataset):
     return torch.utils.data.TensorDataset(x[keep], y[keep])
 
 
+def _labels_on_meta(dataset):
+    x, y = dataset[:]
+    return torch.utils.data.TensorDataset(x, y.to("meta"))
+
+
 def _with_temperature() -> tuple[eq.EquineProtonet, torch.utils.data.TensorDataset]:
     model = eq.EquineProtonet(
         BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, use_temperature=True
@@ -1996,6 +2001,14 @@ _ONE_FEATURE_MESSAGE = (
             )
             for n in (0, 1)
         ],
+        pytest.param(
+            _with_temperature,
+            {"dataset": _labels_on_meta(separable_dataset()[0])},
+            "dataset labels (meta) and dataset inputs (cpu) are on different devices; "
+            "put dataset labels on cpu.",
+            {"dataset": separable_dataset()[0]},
+            id="dataset-labels-on-another-device",
+        ),
     ],
 )
 def test_train_model_refuses_bad_input(build, changes, message, repair) -> None:

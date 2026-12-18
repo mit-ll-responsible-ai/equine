@@ -278,8 +278,10 @@ def write(path: str | os.PathLike[str], checkpoint: dict[str, Any]) -> None:
     Once the file's bytes are built, they are written to a new file with a random
     hidden name in the directory of the file ``path`` resolves to (following links),
     created with the permission bits of the file they replace (less the umask),
-    flushed to disk, given that file's mode, and renamed over it. A
-    failed write leaves the file at ``path`` as it was and removes the new file.
+    flushed to disk, given that file's mode, and renamed over it. The file at
+    ``path`` is always the old file or the complete new one: a write that fails
+    before the rename removes the new file, and an interrupt that arrives as the
+    rename completes is raised with the new file in place.
     Writing needs permission to write the directory, and the file at ``path`` when it
     exists; an OSError creating the new file is raised as the same type and errno,
     naming ``path``, the directory and the repair.
@@ -301,6 +303,10 @@ def write(path: str | os.PathLike[str], checkpoint: dict[str, Any]) -> None:
             f"Cannot save to '{path}': no file can be created in '{directory}' "
             f"({err.strerror}); save to a path in a directory you can write.",
         ) from err
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(partial)
+        raise
     try:
         with file:
             file.write(data)

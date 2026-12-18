@@ -24,6 +24,7 @@ from builders import quick_gp, quick_protonet
 from conftest import (
     BasicEmbeddingModel,
     assert_model_unchanged,
+    assert_valid_prediction,
     calib_frac_message,
     model_state,
     positive_int_message,
@@ -421,6 +422,19 @@ def test_gp_update_support_keeps_every_example_of_a_single_class(support_size) -
     assert list(support) == [0]
     assert sorted(support[0][:, 0].tolist()) == sorted(x[:40, 0].tolist())
     assert model.get_prototypes().shape[0] == 1
+
+
+def test_gp_update_support_gives_one_prototype_row_when_one_example_is_squeezed() -> (
+    None
+):
+    """An embedding that a forward hook makes drop the row dimension of one example
+    gives, at support_size=1, one prototype row of random features per class, and
+    predict(x[:1]) stays valid."""
+    model, x, y = quick_gp()
+    model.embedding_model.register_forward_hook(lambda m, i, out: out.squeeze(0))
+    model.update_support(x, y, support_size=1)
+    assert model.get_prototypes().shape == (CLASSES, model.num_random_features)
+    assert_valid_prediction(model.predict(x[:1]), 1, CLASSES)
 
 
 def _no_support_message(method: str) -> str:

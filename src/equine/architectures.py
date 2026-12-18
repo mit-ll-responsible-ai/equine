@@ -202,7 +202,8 @@ class SpectralResidualMLP(torch.nn.Module):
         Number of residual blocks, by default 1. Must be >= 1 and at most
         ``MAX_HIDDEN_LAYERS``.
     coefficient : float, optional
-        Bound on each residual branch's Lipschitz constant, by default 0.95
+        Bound on each residual branch's Lipschitz constant once torch's
+        power-iteration estimate has converged (see above), by default 0.95
         (SNGP's value). Must be a float strictly between 0 and 1.
 
     Raises
@@ -265,6 +266,10 @@ class SpectralResidualMLP(torch.nn.Module):
             torch.nn.Linear(hidden_size, out_features)
         )
         self.coefficient = coefficient
+
+    def extra_repr(self) -> str:
+        """``coefficient=`` and its value, which ``save`` compares with the recipe's."""
+        return f"coefficient={self.coefficient!r}"
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Project ``x``, apply the residual blocks, and project to the embedding."""

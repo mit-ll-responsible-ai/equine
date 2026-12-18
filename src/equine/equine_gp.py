@@ -61,6 +61,7 @@ from .utils import (
     _require_one_device,
     _require_path,
     _require_same_length,
+    _require_size_copy,
     _require_stored_support,
     _require_support,
     _require_whole_number_labels,
@@ -1834,9 +1835,11 @@ class EquineGP(Equine):
             first example of a class of the support, a label of the support is not a
             class index, the support's classes hold
             examples of different shapes, the model holds a value a model file does
-            not store (see ``equine._model_file``),
-            its ``train_summary`` is not a dictionary with a string ``modelType``,
-            its temperature is not a finite value above 0, a tensor of its
+            not store (see ``equine._model_file``), its ``feature_names`` or
+            ``label_names`` is a string, its ``train_summary`` is not a dictionary
+            whose ``modelType`` is the name of its class, its ``num_deep_features``,
+            ``num_random_features`` or ``num_outputs`` is not the size of its
+            ``_Laplace``, its temperature is not a finite value above 0, a tensor of its
             ``_Laplace`` other than the precision matrix holds a NaN or infinite
             value, or its ``seen_data`` is not above ``num_data`` minus
             ``train_batch_size`` (as after ``model.model.reset_precision_matrix()``).
@@ -1854,6 +1857,9 @@ class EquineGP(Equine):
             raise RuntimeError(
                 "The model has not been trained; call train_model before save."
             )
+        _require_size_copy(self, "num_deep_features", self.model.random_matrix.shape[1])
+        _require_size_copy(self, "num_random_features", self.model.precision.shape[0])
+        _require_size_copy(self, "num_outputs", self.model.beta.weight.shape[0])
         for label in self.support:
             if _int_label(label) not in range(self.num_outputs):
                 raise _model_file._cannot_save(
@@ -1903,15 +1909,17 @@ class EquineGP(Equine):
         save_data: dict[str, Any] = {
             "equine_format_version": EQUINE_FORMAT_VERSION,
             **_embedding_checkpoint(self.embedding_model),
-            "feature_names": _plain_names(self.feature_names),
-            "label_names": _plain_names(self.label_names),
+            "feature_names": _plain_names(self.feature_names, "feature_names"),
+            "label_names": _plain_names(self.label_names, "label_names"),
             "laplace_model_save": laplace_sd,
             "num_data": self.model.num_data,
             "settings": model_settings,
             "support": {int(label): x.detach() for label, x in self.support.items()},
             "temperature": self.temperature,
             "train_batch_size": self.model.train_batch_size,
-            "train_summary": _plain_train_summary(self.train_summary),
+            "train_summary": _plain_train_summary(
+                self.train_summary, type(self).__name__
+            ),
         }
         example = self.model._input_example
         if example is not None and example.dtype in _model_file._DTYPES:
@@ -1951,7 +1959,8 @@ class EquineGP(Equine):
         Returns
         -------
         EquineGP
-            The reconstituted EquineGP object.
+            The reconstituted EquineGP object; its ``train_summary['modelType']`` is
+            the name of ``cls``.
 
         Raises
         ------
@@ -2065,7 +2074,7 @@ class EquineGP(Equine):
 
         eq_model.feature_names = model_save.get("feature_names")
         eq_model.label_names = model_save.get("label_names")
-        eq_model.train_summary = train_summary
+        eq_model.train_summary = {**train_summary, "modelType": cls.__name__}
         eq_model.temperature = temperature.to(eq_model.device)
 
         _adopt_stored_dtypes(

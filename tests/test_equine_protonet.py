@@ -10,6 +10,7 @@ import re
 import threading
 import warnings
 from collections import OrderedDict
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -2848,6 +2849,174 @@ def test_ood_distance_is_checked_at_construction_and_assignment() -> None:
 def test_an_ood_distance_of_the_wrong_type_is_refused_by_beartype() -> None:
     with pytest.raises(BeartypeCallHintParamViolation):
         eq.EquineProtonet(BasicEmbeddingModel(2, 2), 2, ood_distance=1)
+
+
+_EPSILON_REFUSED = (
+    r"^epsilon must be 0, or a number that float32 holds as a finite value above 0, "
+    r"such as 1e-5; got {}; assign 0 or such a number\.$"
+)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [-1e-3, float("nan"), float("inf"), float("-inf"), 1e-46, 5e-324]
+    + [1e39, 1e308, 10**39],
+)
+@pytest.mark.parametrize("owner", ["model", "model.model"])
+def test_epsilon_is_checked_at_assignment(owner, value) -> None:
+    """Assigning ``epsilon`` a value other than 0, or a number that float32 holds as
+    a finite value above 0 (1e39, 1e308 and 10**39 are infinite in float32), through
+    ``model.epsilon`` or ``model.model.epsilon``, raises ValueError naming epsilon,
+    the value and the repair, and leaves epsilon as it was; 0, 1e-45 and 1e-5 are
+    accepted, and with 1e-5 the model fits and predicts."""
+    _, x, y = separable_dataset()
+    model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
+    target = model if owner == "model" else model.model
+    with pytest.raises(
+        ValueError, match=_EPSILON_REFUSED.format(re.escape(repr(float(value))))
+    ):
+        target.epsilon = value
+    assert model.epsilon == DEFAULT_EPSILON
+    for accepted in (0.0, 1e-45, DEFAULT_EPSILON):
+        target.epsilon = accepted
+        assert model.model.epsilon == accepted
+    model.update_support(x, y, calib_frac=0.2)
+    assert_valid_prediction(model.predict(x[:4]), 4, CLASSES)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        0,
+        np.float32(1e-5),
+        torch.tensor(1e-5),
+        torch.tensor([[1e-5]]),
+        torch.tensor(1e-5, requires_grad=True) * 2,
+        Fraction(1, 10**5),
+    ],
+    ids=["int", "numpy-float32", "tensor", "1x1-tensor", "non-leaf-tensor", "fraction"],
+)
+@pytest.mark.parametrize("owner", ["model", "model.model"])
+def test_epsilon_takes_a_real_number_or_a_tensor_of_one_as_a_float(
+    owner, value
+) -> None:
+    """``model.epsilon`` and ``model.model.epsilon`` take an int, a numpy float32,
+    a tensor of one element (also one that requires grad) and a Fraction, with
+    contracts on and off, and store each as a float; True, Fraction(10**400) and
+    10**400 raise the epsilon ValueError."""
+    model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
+    target = model if owner == "model" else model.model
+    target.epsilon = value
+    assert type(model.model.epsilon) is float
+    assert model.epsilon == model.model.epsilon == float(value)
+    for refused, shown in (
+        (True, "a bool"),
+        (Fraction(10**400), "a Fraction"),
+        (10**400, "a int"),
+    ):
+        with pytest.raises(ValueError, match=_EPSILON_REFUSED.format(shown)):
+            target.epsilon = refused
+
+
+def test_an_epsilon_tensor_edited_in_place_after_the_fit_leaves_epsilon_as_it_was(
+    tmp_path,
+) -> None:
+    """A model fitted with epsilon given as a tensor keeps the float it stored when
+    the tensor is filled in place after the fit; it predicts, and its file holds
+    that float."""
+    _, x, y = separable_dataset()
+    model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
+    given = torch.tensor(2e-5)
+    model.model.epsilon = given
+    model.update_support(x, y, calib_frac=0.2)
+    given.fill_(0.1)
+    assert model.model.epsilon == float(torch.tensor(2e-5))
+    assert_valid_prediction(model.predict(x[:4]), 4, CLASSES)
+    path = tmp_path / "m.eq"
+    model.save(path)
+    assert _model_file.read(str(path))["settings"]["epsilon"] == model.model.epsilon
+
+
+def test_epsilon_that_float32_rounds_to_0_is_refused_under_a_float64_default() -> None:
+    """Under a float64 default dtype, which holds 1e-46 above 0, assigning epsilon
+    1e-46 raises the same ValueError as under float32."""
+    with golden_dtype(torch.float64):
+        model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
+        with pytest.raises(ValueError, match=_EPSILON_REFUSED.format("1e-46")):
+            model.model.epsilon = 1e-46
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 3.0, np.int64(3)])
+def test_min_kde_samples_is_checked_at_assignment(value) -> None:
+    """Assigning ``min_kde_samples`` a value other than None or an int of at least 1
+    raises ValueError naming it and the value, and leaves it as it was; None and 2
+    are accepted, and with 2 the model fits and predicts."""
+    _, x, y = separable_dataset()
+    model = eq.EquineProtonet(
+        BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, min_kde_samples=3
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"^min_kde_samples must be a positive integer \(an int >= 1, not a "
+        rf"bool\); got {type(value).__name__}",
+    ):
+        model.min_kde_samples = value
+    assert model.min_kde_samples == 3
+    for accepted in (None, 2):
+        model.min_kde_samples = accepted
+        assert model.min_kde_samples == accepted
+    model.update_support(x, y, calib_frac=0.2)
+    assert_valid_prediction(model.predict(x[:4]), 4, CLASSES)
+
+
+@pytest.mark.parametrize("pred_cov_type", [eq.CovType.DIAGONAL, eq.CovType.FULL])
+def test_a_non_finite_embedding_weight_is_named_where_distances_are_refused(
+    pred_cov_type,
+) -> None:
+    """With a NaN embedding weight set after the fit, ``predict``, ``update_support``
+    and ``predict`` after a float64 cast raise ValueError naming the weight and the
+    repair; after ``load_state_dict`` from the fitted weights and ``update_support``,
+    as the message asks, the model predicts."""
+    _, x, y = separable_dataset()
+    model = eq.EquineProtonet(
+        BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, pred_cov_type=pred_cov_type
+    ).eval()
+    model.update_support(x, y, calib_frac=0.2)
+    fitted = copy.deepcopy(model.embedding_model.state_dict())
+    name, weight = next(iter(model.embedding_model.named_parameters()))
+    with torch.no_grad():
+        weight.view(-1)[0] = float("nan")
+    message = (
+        rf"^The embedding model's parameter {re.escape(name)} holds NaN or infinite "
+        r"values, .*; restore finite weights \(load_state_dict from a good state\) "
+        r"and call update_support, or train a new model\.$"
+    )
+    for call in (
+        lambda: model.predict(x[:4]),
+        lambda: model.update_support(x, y, calib_frac=0.2),
+        lambda: model.double().predict(x[:4].double()),
+    ):
+        with pytest.raises(ValueError, match=message):
+            call()
+    model.float().embedding_model.load_state_dict(fitted)
+    model.update_support(x, y, calib_frac=0.2)
+    assert_valid_prediction(model.predict(x[:4]), 4, CLASSES)
+
+
+def test_a_frozen_non_finite_parameter_is_not_named_where_distances_are_refused() -> (
+    None
+):
+    """A frozen embedding parameter holding NaN, whose embeddings are then NaN, is
+    not named: ``predict`` raises the ValueError naming X and the support."""
+    _, x, y = separable_dataset()
+    model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES).eval()
+    model.update_support(x, y, calib_frac=0.2)
+    _, weight = next(iter(model.embedding_model.named_parameters()))
+    weight.requires_grad_(False)
+    with torch.no_grad():
+        weight.view(-1)[0] = float("nan")
+    with pytest.raises(ValueError, match=r"the embeddings of X or of the support"):
+        model.predict(x[:4])
 
 
 def _outlier_scores_per_sample(model, ood_dists, predictions):

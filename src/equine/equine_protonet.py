@@ -46,7 +46,6 @@ from .utils import (
     _embed_first_examples,
     _embedding_checkpoint,
     _EpisodeSampler,
-    _finite_float,
     _get_shuffle_idxs_by_class,
     _initial_temperature,
     _input_to_model,
@@ -64,6 +63,7 @@ from .utils import (
     _require_emb_out_dim,
     _require_embedded_support,
     _require_entries,
+    _require_epsilon,
     _require_examples,
     _require_finite_parameters,
     _require_finite_weights,
@@ -75,6 +75,7 @@ from .utils import (
     _require_path,
     _require_rows,
     _require_same_length,
+    _require_size_copy,
     _require_stored_support,
     _require_support,
     _require_tensor,
@@ -351,6 +352,19 @@ def _require_cov_reg_type(
         )
 
 
+def _require_finite_embedding_parameters(embedding_model: torch.nn.Module) -> None:
+    """Raise ``ValueError`` naming the first parameter of ``embedding_model`` that
+    requires grad and holds a NaN or infinite value."""
+    for name, parameter in embedding_model.named_parameters():
+        if parameter.requires_grad and not bool(torch.isfinite(parameter).all()):
+            raise ValueError(
+                f"The embedding model's parameter {name} holds NaN or infinite "
+                "values, as after a training step or load_state_dict outside "
+                "train_model; restore finite weights (load_state_dict from a good "
+                "state) and call update_support, or train a new model."
+            )
+
+
 class _LinearHead(torch.nn.Linear):
     """
     ``torch.nn.Linear`` that computes in the dtype of its input: ``forward`` casts
@@ -466,13 +480,28 @@ class Protonet(torch.nn.Module):
         self.model_head: torch.nn.Module = self.create_model_head(emb_out_dim)
         self.model_head.to(device)
 
+    @property
+    def epsilon(self) -> Any:
+        """What is added to the variances and squared distances: 0, or a number that
+        float32 holds as a finite value above 0, stored as a ``float``."""
+        return vars(self)["epsilon"]
+
+    @epsilon.setter
+    def epsilon(self, value: object) -> None:
+        vars(self)["epsilon"] = _require_epsilon(
+            value, "epsilon", "assign 0 or such a number."
+        )
+
     def __setstate__(self, state: dict[str, Any]) -> None:
         """
         Restore a pickled Protonet; a pickle without ``pred_cov_type`` or
-        ``ood_cov_type`` uses the module default for it.
+        ``ood_cov_type`` uses the module default for it. An ``epsilon`` the setter
+        takes is stored as the ``float`` it stores; any other is kept.
         """
         state.setdefault("pred_cov_type", PRED_COV_TYPE)
         state.setdefault("ood_cov_type", OOD_COV_TYPE)
+        with contextlib.suppress(ValueError):
+            state["epsilon"] = _require_epsilon(state.get("epsilon"), "epsilon", "")
         super().__setstate__(state)
 
     def _apply(
@@ -896,7 +925,9 @@ class Protonet(torch.nn.Module):
             infinite value, or a distance is NaN or infinite: the embeddings or the
             prototypes hold a NaN or infinite value, or lie too far apart for the
             distances' dtype, or a diagonal variance is 0 or below; or if a full
-            ``cov`` is on another device than ``X_embed``.
+            ``cov`` is on another device than ``X_embed``. When ``cov`` or a distance
+            holds a NaN or infinite value, a parameter of the embedding model that
+            requires grad and holds one is named first.
         torch.linalg.LinAlgError
             If a full covariance does not factor with the largest jitter (see
             ``utils._cholesky_with_jitter``).
@@ -944,6 +975,7 @@ class Protonet(torch.nn.Module):
         if len(cov.shape) == 2:
             finite = finite & torch.isfinite(cov).all()
         if not bool(finite):
+            _require_finite_embedding_parameters(self.embedding_model)
             self._require_finite_covariance(cov)
             cause = (
                 f"the embeddings of {_name} or of the support hold NaN or infinite "
@@ -994,6 +1026,7 @@ class Protonet(torch.nn.Module):
         or infinite value."""
         if bool(torch.isfinite(cov).all()):
             return
+        _require_finite_embedding_parameters(self.embedding_model)
         working = self._working_dtype()
         wider = " or cast the model to float64 (moving a model on MPS to the CPU first)"
         raise ValueError(
@@ -1502,12 +1535,13 @@ class EquineProtonet(Equine):
         What is added to the variances and squared distances, the model's
         ``Protonet``'s; assigning one sets it there, and a fitted model then
         refuses to predict or save until ``update_support`` or ``train_model``
-        refits it (see ``__init__``).
+        refits it (see ``__init__``). Assigning a value other than 0, or a number
+        that float32 holds as a finite value above 0, raises ``ValueError``.
         """
         return self.model.epsilon
 
     @epsilon.setter
-    def epsilon(self, value: float) -> None:
+    def epsilon(self, value: object) -> None:
         self.model.epsilon = value
 
     @property
@@ -1522,6 +1556,18 @@ class EquineProtonet(Equine):
     def ood_distance(self, value: str) -> None:
         _require_ood_distance(value)
         vars(self)["ood_distance"] = value
+
+    @property
+    def min_kde_samples(self) -> Any:
+        """None or an int of at least 1 (see ``__init__``); assigning another value
+        raises ``ValueError``."""
+        return vars(self)["min_kde_samples"]
+
+    @min_kde_samples.setter
+    def min_kde_samples(self, value: object) -> None:
+        if value is not None:
+            _positive_int(value, "min_kde_samples")
+        vars(self)["min_kde_samples"] = value
 
     @property
     def support(self) -> OrderedDict[int, torch.Tensor]:
@@ -2654,8 +2700,14 @@ class EquineProtonet(Equine):
             support; the support's classes hold examples of different shapes; the
             outlier-score KDEs and the support hold different labels; the
             embedding model is not a registered architecture; an outlier-score KDE
-            has unequal weights; its ``train_summary`` is not a dictionary with a
-            string ``modelType``; its temperature is not a finite value above 0; a
+            has unequal weights; ``model.epsilon`` is not 0, or a number that
+            float32 holds as a finite value above 0, ``min_kde_samples`` is not
+            None or an int of at least 1 (only a pickle can hold such a value),
+            ``emb_out_dim`` is not ``model.model.emb_out_dim``, or
+            ``model.model.cov_type`` is not a ``CovType``; ``feature_names`` or
+            ``label_names`` is a string; its
+            ``train_summary`` is not a dictionary whose ``modelType`` is the name of
+            its class; its temperature is not a finite value above 0; a
             tensor of the model head holds a NaN or infinite value; the model
             holds a value a model file does not store (see ``equine._model_file``);
             or the floating and complex parameters and persistent buffers of the
@@ -2677,7 +2729,7 @@ class EquineProtonet(Equine):
             raise ValueError(_ONE_CLASS)
         _require_cov_reg_type(
             self.model.cov_reg_type,
-            self.cov_type,
+            self.model.cov_type,
             self.model.pred_cov_type,
             name="model.model.cov_reg_type",
             unknown_repair="set it to 'epsilon' or 'shared', then save.",
@@ -2692,6 +2744,21 @@ class EquineProtonet(Equine):
                     "save",
                 )
         self._require_fitted_settings("save")
+        _require_epsilon(
+            self.model.epsilon,
+            "Cannot save: model.epsilon",
+            "assign 0 or such a number, refit with EquineProtonet.update_support or "
+            "train_model, then save.",
+        )
+        if self.min_kde_samples is not None:
+            try:
+                _positive_int(self.min_kde_samples, "model.min_kde_samples")
+            except ValueError as err:
+                raise ValueError(
+                    f"Cannot save: {err} Assign None or such an int, then save."
+                ) from err
+        _require_size_copy(self, "emb_out_dim", self.model.emb_out_dim)
+        _require_cov_type(self.model.cov_type, "Cannot save: model.model.cov_type")
         need = 1 if self.model.pred_cov_type == CovType.UNIT else 2
         for label, rows in self.model.support.items():
             if len(rows) < need:
@@ -2764,8 +2831,8 @@ class EquineProtonet(Equine):
         save_data: dict[str, Any] = {
             "equine_format_version": EQUINE_FORMAT_VERSION,
             **_embedding_checkpoint(self.model.embedding_model),
-            "feature_names": _plain_names(self.feature_names),
-            "label_names": _plain_names(self.label_names),
+            "feature_names": _plain_names(self.feature_names, "feature_names"),
+            "label_names": _plain_names(self.label_names, "label_names"),
             "model_head_save": head,
             "outlier_kde": {
                 int(label): _kde_to_state(kde, f"outlier_score_kde[{label}]")
@@ -2776,7 +2843,9 @@ class EquineProtonet(Equine):
                 int(label): x.detach() for label, x in self.model.support.items()
             },
             "temperature": self.temperature,
-            "train_summary": _plain_train_summary(self.train_summary),
+            "train_summary": _plain_train_summary(
+                self.train_summary, type(self).__name__
+            ),
         }
         return save_data
 
@@ -2816,7 +2885,8 @@ class EquineProtonet(Equine):
         Returns
         -------
         EquineProtonet
-            The reconstituted EquineProtonet object.
+            The reconstituted EquineProtonet object; its
+            ``train_summary['modelType']`` is the name of ``cls``.
 
         Raises
         ------
@@ -2833,8 +2903,9 @@ class EquineProtonet(Equine):
             not the number of features its embedding model outputs, or its
             ``model_head_save`` differs from the model head's weights in names,
             shapes or dtype kinds, or holds an integer or bool value the head's dtype
-            for it cannot hold. If the file's ``settings['epsilon']`` is not a
-            finite number. If a tensor of the file's ``model_head_save`` holds a
+            for it cannot hold. If the file's ``settings['epsilon']`` is not 0, or a
+            number that float32 holds as a finite value above 0. If a tensor of the
+            file's ``model_head_save`` holds a
             NaN or infinite value, or its ``outlier_kde`` and ``support`` hold
             different labels.
         """
@@ -2887,14 +2958,13 @@ class EquineProtonet(Equine):
                 "least 2. Save a model whose support holds 2 classes or more."
             )
         file_settings = model_save["settings"]
-        epsilon: float | None = DEFAULT_EPSILON
+        epsilon = DEFAULT_EPSILON
         if isinstance(file_settings, dict):
             file_settings = dict(file_settings)
-            epsilon = _finite_float(file_settings.pop("epsilon", DEFAULT_EPSILON))
-        if epsilon is None:
-            raise ValueError(
-                "Model file's settings['epsilon'] is not a finite number; "
-                + _model_file._FILE_CHANGED
+            epsilon = _require_epsilon(
+                file_settings.pop("epsilon", DEFAULT_EPSILON),
+                "Model file's settings['epsilon']",
+                _model_file._FILE_CHANGED,
             )
         pred_cov_type = (
             file_settings.get("pred_cov_type", PRED_COV_TYPE.value)
@@ -3024,6 +3094,6 @@ class EquineProtonet(Equine):
         eq_model.label_names = model_save.get("label_names")
         eq_model.outlier_score_kde = outlier_kde
         eq_model._fitted_settings = eq_model._fit_settings()
-        eq_model.train_summary = train_summary
+        eq_model.train_summary = {**train_summary, "modelType": cls.__name__}
 
         return eq_model

@@ -2,6 +2,7 @@
 # Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
 # SPDX-License-Identifier: MIT
 
+import contextlib
 import inspect
 import itertools
 import math
@@ -259,7 +260,8 @@ def _train_summary_from_file(model_save: Mapping[str, Any]) -> dict[str, Any]:
 
 def _unique_tensors(obj: Any) -> list[torch.Tensor]:
     """
-    Every tensor reachable from ``obj`` through dict values, lists and tuples.
+    Every tensor reachable from ``obj`` through dict values, an OrderedDict's
+    ``_metadata``, lists and tuples.
 
     Walks without recursion; other objects are not inspected.
     """
@@ -271,6 +273,7 @@ def _unique_tensors(obj: Any) -> list[torch.Tensor]:
             tensors.append(item)
         elif isinstance(item, dict):
             pending.extend(item.values())
+            pending.append(getattr(item, "_metadata", None))
         elif isinstance(item, (list, tuple)):
             pending.extend(item)
     return tensors
@@ -1524,6 +1527,39 @@ def _load_embedding_weights(
             "Could not load the embedding weights stored in the file: "
             f"{_truncate(_message_or_type(err))}"
         ) from err
+
+
+@contextlib.contextmanager
+def _restored_on_failure(module: Any) -> Iterator[None]:
+    """
+    When the body raises, give each parameter and buffer of ``module``, if a
+    ``torch.nn.Module``, back to its submodule with its device, dtype, values and
+    (a leaf's) ``.grad``, and each submodule its mode; set_extra_state's writes stay.
+    """
+    if not isinstance(module, torch.nn.Module):
+        yield
+        return
+    kept = [
+        (sub, name, tensor, tensor.grad if tensor.is_leaf else None)
+        for sub in module.modules()
+        for store in (sub._parameters, sub._buffers)
+        for name, tensor in store.items()
+        if tensor is not None
+    ]
+    values = [(t, t.data.clone()) for entry in kept for t in entry[2:] if t is not None]
+    modes = [(m, m.training) for m in module.modules()]
+    try:
+        yield
+    except BaseException:
+        for t, data in values:
+            t.data = data
+        for sub, name, tensor, grad in kept:
+            if tensor.is_leaf:
+                tensor.grad = grad
+            setattr(sub, name, tensor)
+        for m, training in modes:
+            m.training = training
+        raise
 
 
 def _rebuild_embedding(

@@ -1257,7 +1257,11 @@ def test_a_bfloat16_gp_sums_its_epoch_loss_in_float32(shape) -> None:
 def test_predict_refuses_a_model_that_has_seen_too_little_data() -> None:
     model = eq.EquineGP(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, CLASSES)
     model.model.set_training_params(120, 32)
-    with pytest.raises(RuntimeError, match="Not seen sufficient data"):
+    with pytest.raises(
+        RuntimeError,
+        match=r"^seen_data \(0\) is not above num_data \(120\) minus train_batch_size "
+        r"\(32\); train the model with train_model\. .* save and EquineGP\.load\.$",
+    ):
         model.predict(torch.rand(2, FEATURES))
 
 

@@ -329,13 +329,17 @@ ASSIGNED = st.none() | st.sampled_from([*ASSIGNED, ("epsilon", 0.5)])
 # A NaN or infinity and the index of the floating-point tensor it goes into (of
 # the GP's Laplace module, precision and the feature extractor's weights excluded,
 # or of the Protonet's head), or a state: the examples of the support's second class
-# cut to one feature fewer in the dictionary get_support() returns ("column"), the
-# GP's precision matrix reset (any other state, or "column" on a GP without a
-# support), or the Protonet's support cut to one class ("state"), its first class cut
-# to one example fewer than pred_cov_type needs ("rows"), its examples cut to one
-# feature fewer ("width"), or its relative_mahal (even index) or use_temperature set
-# to 1 ("flag").
-FAULTS = st.sampled_from([NAN, -INF, "state", "rows", "width", "flag", "column"])
+# cut to one feature fewer in the dictionary get_support() returns ("column"), a
+# key 0.5, -1 or CLASSES (by index modulo 3) added to that dictionary with the
+# first class's rows ("key"), the GP's precision matrix reset (any other state, or
+# "column" or "key" on a GP without a support), or the Protonet's support cut to one
+# class ("state"), its first class cut to one example fewer than pred_cov_type needs
+# ("rows"), its examples cut to one feature fewer ("width"), its relative_mahal
+# (even index) or use_temperature set to 1 ("flag"), or 0.1 added to its embedding
+# model's first weight (even index) or a NaN put into its first class's last support
+# row ("embedding").
+FAULTS = ["state", "rows", "width", "flag", "column", "key", "embedding"]
+FAULTS = st.sampled_from([NAN, -INF, *FAULTS])
 FAULTS = st.tuples(FAULTS, st.integers())
 
 
@@ -353,8 +357,19 @@ def spoil(model, fault, index):
         label = list(support)[1]
         support[label] = support[label][:, :-1]
         return
+    if fault == "key" and len(model.support if gp else inner.support) > 0:
+        support = model.get_support()
+        support[(0.5, -1, CLASSES)[index % 3]] = next(iter(support.values()))
+        return
     if isinstance(fault, str) and gp:
         return inner.reset_precision_matrix()
+    if fault == "embedding":
+        with torch.no_grad():
+            if index % 2:
+                next(iter(inner.support.values()))[-1].view(-1)[0] = NAN
+            else:
+                next(model.embedding_model.parameters()).view(-1)[0] += 0.1
+        return
     if fault == "flag":
         return setattr(model, ("relative_mahal", "use_temperature")[index % 2], 1)
     if fault == "state":
@@ -392,7 +407,9 @@ def test_round_trip(kind, options, assigned, refit, untrained, fault):
     """A calibrated model built with generated options, or an untrained one (a
     Protonet given its support), loads from its file, through either loader and
     again after a second save, with the same settings, stored tensors and
-    predictions. With a setting (refitted or not) or an embedding buffer assigned
+    predictions (a GP's support embeddings and prototypes are those load computes
+    from its support with the file's weights). With a setting (refitted or not) or
+    an embedding buffer assigned
     after training it does the same. A model that refuses to save writes no file,
     with ValueError, or with a RuntimeError that save documents (untrained; or
     LinAlgError for a precision or covariance that does not invert)."""
@@ -497,6 +514,18 @@ ROUND_TRIP = {
     "narrow-support-rows": ("protonet", {}, None, False, False, ("width", 0)),
     "narrow-second-class-protonet": ("protonet", {}, None, False, False, ("column", 0)),
     "narrow-second-class-gp": ("gp", {}, None, False, False, ("column", 0)),
+    "gp-fractional-support-key": ("gp", {}, None, False, False, ("key", 0)),
+    "gp-negative-support-key": ("gp", {}, None, False, False, ("key", 1)),
+    "gp-support-key-past-the-classes": ("gp", {}, None, False, False, ("key", 2)),
+    "protonet-embedding-weight-changed": (
+        "protonet",
+        {},
+        None,
+        False,
+        False,
+        ("embedding", 0),
+    ),
+    "protonet-nan-support-row": ("protonet", {}, None, False, False, ("embedding", 1)),
 }
 test_round_trip_defects = defects(test_round_trip, ROUND_TRIP)
 

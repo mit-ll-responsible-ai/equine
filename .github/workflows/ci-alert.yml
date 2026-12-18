@@ -41,6 +41,6 @@ jobs:
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$message"
           else
-            gh issue create --title "$TITLE" --body "$message"
+            gh issue create --title "$TITLE" --body "$message" --assignee martinez-hub
           fi
         fi

@@ -966,16 +966,18 @@ def test_a_float64_gp_computes_predict_in_float64() -> None:
 
 
 def test_a_float32_gp_computes_predict_in_float32() -> None:
-    """A float32 GP's covariance is the inverse of its precision plus a float32
-    jitter, and its OOD scores are the float32 entropy ratio of its probabilities,
-    clamped to [0, 1]."""
+    """On the CPU, a float32 GP keeps no float64 sum after train_model, its
+    covariance is the float32 rounding of the inverse of its float32 precision
+    matrix plus a float64 jitter, computed in float64, and its OOD scores are the
+    float32 entropy ratio of its probabilities, clamped to [0, 1]."""
     model, x, _ = quick_gp()
+    assert model.model._wide is None
     output = model.predict(x)
     precision = model.model.precision
-    jitter = 1e-7 * torch.eye(16, dtype=torch.float32)
-    assert torch.equal(
-        model.model.covariance, eq.equine_gp._inverse_via_cholesky(precision + jitter)
-    )
+    assert precision.dtype == torch.float32
+    jitter = 1e-7 * torch.eye(16, dtype=torch.float64)
+    inverse = eq.equine_gp._inverse_via_cholesky(precision.double() + jitter)
+    assert torch.equal(model.model.covariance, inverse.float())
     uniform = torch.ones(CLASSES, dtype=torch.float32) / CLASSES
     entropy = torch.special.entr(output.classes).sum(1)
     expected = (entropy / torch.special.entr(uniform).sum()).clamp(0, 1)
@@ -1009,14 +1011,81 @@ def test_a_bfloat16_gp_computes_ood_scores_in_float32() -> None:
     assert bool(((scores >= 0) & (scores <= 1)).all())
 
 
-def test_a_gp_cast_to_bfloat16_after_training_predicts() -> None:
-    """A trained GP cast to bfloat16, whose precision matrix is then bfloat16,
-    predicts with OOD scores in [0, 1]."""
-    model, x, _ = quick_gp()
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_a_gp_cast_to_bfloat16_after_training_predicts(seed) -> None:
+    """A trained GP with 1,024 random features cast to bfloat16 keeps its precision
+    matrix and covariance in float32 and predicts finite probabilities with OOD
+    scores in [0, 1]; cast on to float16, both are still float32."""
+    model, x, _ = quick_gp(num_random_features=1024, seed=seed)
     model.to(torch.bfloat16)
-    assert model.model.precision.dtype == torch.bfloat16
-    scores = model.predict(x.bfloat16()).ood_scores
-    assert bool(((scores >= 0) & (scores <= 1)).all())
+    laplace = model.model
+    assert laplace.precision.dtype == laplace.covariance.dtype == torch.float32
+    output = model.predict(x.bfloat16())
+    assert bool(torch.isfinite(output.classes).all())
+    assert bool(((output.ood_scores >= 0) & (output.ood_scores <= 1)).all())
+    model.half()
+    assert laplace.precision.dtype == laplace.covariance.dtype == torch.float32
+
+
+def test_a_gp_trained_in_bfloat16_with_1024_random_features_predicts() -> None:
+    """A GP with 1,024 random features trained in bfloat16 keeps a float32
+    covariance and predicts finite probabilities."""
+    model, x, _ = quick_gp(num_random_features=1024, dtype=torch.bfloat16)
+    assert model.model.covariance.dtype == torch.float32
+    assert bool(torch.isfinite(model.predict(x).classes).all())
+
+
+def test_a_float64_gp_refusal_names_a_feature_scale_that_trains() -> None:
+    """A float64 GP whose random features reach 1e7 (``rff.feature_scale`` 1e-7)
+    over 16,384 equal rows in one batch is refused, naming
+    ``model.model.rff.feature_scale.fill_(2.0)``; with that repair the
+    model trains and predicts."""
+    torch.manual_seed(0)
+    x, y = torch.zeros(16384, 4, dtype=torch.float64), torch.arange(16384) % 2
+    model = eq.EquineGP(torch.nn.Linear(4, 4), 4, 2, num_random_features=256)
+    model.double().model.rff.feature_scale.fill_(1e-7)
+
+    def train():
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+        loss = torch.nn.CrossEntropyLoss()
+        data = torch.utils.data.TensorDataset(x, y)
+        model.train_model(data, loss, optimizer, 1, batch_size=16384)
+
+    repair = "call model.model.rff.feature_scale.fill_(2.0) (or a larger value), then"
+    with pytest.raises(ValueError, match=re.escape(repair)):
+        train()
+    assert model.model.num_data == 0
+    model.model.rff.feature_scale.fill_(2.0)
+    train()
+    assert bool(torch.isfinite(model.predict(x[:4]).ood_scores).all())
+
+
+def test_train_model_factors_the_precision_matrix_with_its_jitter() -> None:
+    """A float32 GP whose precision matrix has a zero eigenvalue, which has a
+    Cholesky factor once the 1e-7 jitter ``predict`` adds is added, is not refused,
+    and predict inverts it."""
+    model, x, _ = quick_gp()
+    model.model.precision = torch.diag(torch.tensor([1.0] * 15 + [0.0]))
+    model._require_usable_precision(True)
+    model.model.recompute_covariance = True
+    assert bool(torch.isfinite(model.predict(x).ood_scores).all())
+
+
+def test_load_state_dict_in_a_training_pass_restarts_the_float64_sum() -> None:
+    """A training-mode forward after ``load_state_dict`` adds its batch to the
+    loaded precision matrix, not to the float64 sum of the batches added before
+    the load."""
+    torch.manual_seed(0)
+    laplace = eq.equine_gp._Laplace(torch.nn.Identity(), 16, 16, 64, CLASSES, 2.0, 25)
+    loaded = {key: value.clone() for key, value in laplace.state_dict().items()}
+    laplace.set_training_params(num_data=64, batch_size=32)
+    laplace.train()
+    with torch.no_grad():
+        laplace(torch.randn(32, 16))
+        laplace.load_state_dict(loaded)
+        k = laplace._forward_with_features(torch.randn(32, 16))[1].double()
+    expected = loaded["precision"].double() + k.t() @ k
+    torch.testing.assert_close(laplace.precision.double(), expected, rtol=1e-6, atol=0)
 
 
 def test_nearly_equal_logits_keep_ood_scores_at_most_one() -> None:

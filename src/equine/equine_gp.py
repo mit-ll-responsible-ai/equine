@@ -24,7 +24,7 @@ from torchmetrics.metric import Metric
 from tqdm import tqdm
 
 from . import _model_file
-from .equine import MIN_TEMPERATURE, Equine, EquineOutput, _eval_mode
+from .equine import MIN_TEMPERATURE, Equine, EquineOutput, _eval_mode, _keep_dtypes
 from .registry import _describe_error, _positive_int, _truncate
 from .utils import (
     _FILE_REPAIR,
@@ -233,27 +233,41 @@ def _inverse_via_cholesky(a: torch.Tensor) -> torch.Tensor:
     return torch.cholesky_inverse(u)
 
 
+def _jittered(precision: torch.Tensor) -> torch.Tensor:
+    """``precision`` plus a diagonal jitter of 1e-7, in the dtype that ``precision``'s
+    dtype and float64 (float32 on MPS) promote to."""
+    wide = torch.float32 if precision.device.type == "mps" else torch.float64
+    dtype = torch.promote_types(precision.dtype, wide)
+    eye = torch.eye(precision.shape[1], dtype=dtype, device=precision.device)
+    return precision.to(dtype) + 1e-7 * eye
+
+
 def _covariance_from(precision: torch.Tensor) -> torch.Tensor:
     """
-    The inverse of ``precision`` plus a diagonal jitter of 1e-7, in the dtype that
-    ``precision``'s dtype and float32 promote to.
+    The inverse of ``_jittered(precision)``, in the dtype that ``precision``'s dtype
+    and float32 promote to.
 
     Raises
     ------
     torch.linalg.LinAlgError
         As ``_inverse_via_cholesky`` does.
     """
-    jitter = 1e-7 * torch.eye(
-        precision.shape[1],
-        dtype=torch.promote_types(precision.dtype, torch.float32),
-        device=precision.device,
-    )
-    return _inverse_via_cholesky(precision + jitter)
+    dtype = torch.promote_types(precision.dtype, torch.float32)
+    return _inverse_via_cholesky(_jittered(precision)).to(dtype)
+
+
+# The dtype each of these _Laplace buffers keeps when a cast gives it dtype d.
+_KEPT_DTYPES: dict[str, Callable[[torch.dtype], torch.dtype]] = dict.fromkeys(
+    ("precision", "covariance"),
+    lambda d: torch.float32 if d in (torch.float16, torch.bfloat16) else d,
+)
 
 
 def _sync_seen_count(module: "_Laplace", incompatible_keys: Any) -> None:
-    """``load_state_dict`` post hook: the Python ``_seen_count`` follows the loaded ``seen_data``."""
+    """``load_state_dict`` post hook: the Python ``_seen_count`` follows the loaded
+    ``seen_data``, and ``_wide`` is dropped."""
     module._seen_count = int(module.seen_data)
+    module._wide = None
 
 
 class _Laplace(torch.nn.Module):
@@ -263,6 +277,9 @@ class _Laplace(torch.nn.Module):
 
     random_matrix: torch.Tensor
     covariance: torch.Tensor
+    # Off MPS, the float64 sum the training-mode forwards of a pass add to; precision
+    # is its cast.
+    _wide: torch.Tensor | None = None
     # The tensor _set_covariance last copied into the covariance buffer.
     _unrounded: torch.Tensor | None = None
     # Zero rows of the shape and dtype of the batches train_model last trained on,
@@ -364,7 +381,7 @@ class _Laplace(torch.nn.Module):
         """
         Reset the precision matrix to the identity matrix times the ridge penalty,
         in the dtype that the ``beta`` weights' dtype, the default dtype and float32
-        promote to.
+        promote to, and drop ``_wide``.
         """
         dtype = torch.promote_types(self.beta.weight.dtype, torch.get_default_dtype())
         dtype = torch.promote_types(dtype, torch.float32)
@@ -372,9 +389,24 @@ class _Laplace(torch.nn.Module):
             self.precision.shape[0], dtype=dtype, device=self.precision.device
         )
         self.precision: torch.Tensor = identity * self.ridge_penalty
+        self._wide = None
         self.seen_data: torch.Tensor = torch.tensor(0, device=self.precision.device)
         self._seen_count = 0
         self.recompute_covariance = True
+
+    def _apply(
+        self, fn: Callable[[torch.Tensor], torch.Tensor], recurse: bool = True
+    ) -> "_Laplace":
+        """
+        ``nn.Module._apply``, after which the buffers named in ``_KEPT_DTYPES`` keep
+        the dtypes its rules give (see ``equine._keep_dtypes``) and ``_wide`` is
+        dropped.
+        """
+        held = {name: getattr(self, name) for name in _KEPT_DTYPES}
+        super()._apply(fn, recurse)
+        _keep_dtypes(self, held, _KEPT_DTYPES)
+        self._wide = None
+        return self
 
     def _refresh_covariance(self) -> None:
         """``_set_covariance(_covariance_from(precision))``."""
@@ -495,6 +527,26 @@ class _Laplace(torch.nn.Module):
         """
         return self._forward_with_features(x, support, name)[0]
 
+    def _add_to_precision(self, k: torch.Tensor) -> None:
+        """
+        Add ``k.t() @ k`` to the precision matrix: on MPS in place, in its dtype;
+        elsewhere to ``_wide`` in float64 (complex128 for a complex precision), built
+        from ``precision`` when it is None, and ``precision`` becomes its cast.
+        """
+        if k.device.type == "mps":
+            k = k.to(self.precision.dtype)
+            self.precision.addmm_(k.t(), k)
+            return
+        if self._wide is None:
+            dtype = torch.promote_types(self.precision.dtype, torch.float64)
+            self._wide = self.precision.to(dtype)
+        k = k.to(self._wide.dtype)
+        if k.device.type == "cpu":
+            self._wide += k.t().contiguous() @ k
+        else:
+            self._wide.addmm_(k.t(), k)
+        self.precision.copy_(self._wide)
+
     def _forward_with_features(
         self,
         x: torch.Tensor,
@@ -538,12 +590,7 @@ class _Laplace(torch.nn.Module):
 
         if self.training:
             # Detached: the stored precision carries no autograd graph.
-            k_detached = k.detach().to(self.precision.dtype)
-            if k_detached.device.type == "cpu":
-                with torch.autocast("cpu", enabled=False):
-                    self.precision += k_detached.t().contiguous() @ k_detached
-            else:
-                self.precision.addmm_(k_detached.t(), k_detached)
+            self._add_to_precision(k.detach())
             # Marks any covariance cached since the last reset as stale.
             self.recompute_covariance = True
             self.seen_data += rows
@@ -556,9 +603,13 @@ class _Laplace(torch.nn.Module):
                 self._refresh_covariance()
 
             with torch.no_grad():
-                # The diagonal of k @ covariance @ k.T * ridge_penalty.
-                pred_var = ((k @ self.covariance) * k).sum(-1) * self.ridge_penalty
-            pred = self.mean_field_logits(pred, pred_var, self.mean_field_factor)
+                # The diagonal of k @ covariance @ k.T * ridge_penalty, in the
+                # covariance's dtype, then cast to the logits' dtype.
+                kc = k.to(self.covariance.dtype)
+                pred_var = ((kc @ self.covariance) * kc).sum(-1) * self.ridge_penalty
+            pred = self.mean_field_logits(
+                pred, pred_var.to(pred.dtype), self.mean_field_factor
+            )
 
         return pred, k
 
@@ -1003,8 +1054,10 @@ class EquineGP(Equine):
             indices (0 to ``num_classes - 1``); or
             ``batch_size`` is larger than the number of examples in ``dataset``. The
             model is then unchanged. Also if an epoch's training pass made a parameter
-            NaN or infinite, the precision matrix rebuilt after the last epoch holds
-            a NaN or infinite value (checked before the last validation pass), the
+            NaN or infinite, the precision matrix rebuilt after the last epoch, or
+            before a validation pass the epoch's, holds a NaN or infinite value or
+            has no Cholesky factor with the jitter ``predict`` adds (too many nearly
+            equal rows for its dtype; the message names a float64 model), the
             logits of ``validation_dataset`` hold a NaN or infinite value when
             ``val_metrics`` is given (checked after each validation pass, before the
             metrics compute), or a batch of inputs of ``dataset`` or
@@ -1018,9 +1071,10 @@ class EquineGP(Equine):
 
         After the last epoch's training pass and before its validation pass, the
         precision matrix is rebuilt with the final weights, and a rebuilt matrix that
-        holds a NaN or infinite value raises ``ValueError``; the validation passes of
-        earlier epochs use the precision matrix of their own training pass. The
-        rebuild resets the precision matrix and passes every example of ``dataset``
+        holds a NaN or infinite value or that ``predict`` could not invert raises
+        ``ValueError`` (checked before each validation pass too); the validation
+        passes of earlier epochs use the precision matrix of their own training pass.
+        The rebuild resets the precision matrix and passes every example of ``dataset``
         through the model once, in dataset order and in batches of ``batch_size``,
         under ``torch.no_grad()``. The embedding model runs in eval mode and only the
         Laplace head adds the features to the precision matrix. The rebuild's batch
@@ -1167,20 +1221,11 @@ class EquineGP(Equine):
                 if scheduler is not None:
                     scheduler.step()
                 self.eval()
-                if epoch == num_epochs - 1:
+                last = epoch == num_epochs - 1
+                if last:
                     self._rebuild_precision(dataset, batch_size)
-                    if not bool(torch.isfinite(self.model.precision).all()):
-                        raise ValueError(
-                            "The precision matrix rebuilt after the last epoch holds "
-                            "NaN or infinite values: in eval mode the embedding model "
-                            "maps the inputs of dataset to NaN or infinite values, or "
-                            "to values too large for the model's dtype, or training "
-                            "made the model's weights so large that the embeddings "
-                            "overflow that dtype. Train a new model on the inputs of "
-                            "dataset scaled to a smaller range or with a lower "
-                            "learning rate; for a float16 model, train a new model in "
-                            "float32."
-                        )
+                if last or val_metrics_outputs is not None:
+                    self._require_usable_precision(last)
                 # compute the validation metrics
                 if (
                     validation_dataset is not None
@@ -1255,7 +1300,8 @@ class EquineGP(Equine):
         batch's features to the precision matrix: the embedding model's BatchNorm
         statistics are not updated and its dropout is off. The batch loader draws
         from a generator of its own, not from the global one. The head is back in
-        eval mode afterwards, also when the pass raises.
+        eval mode afterwards, also when the pass raises. A pass that returns drops
+        ``_Laplace._wide``.
         """
         self.eval()
         self.model.reset_precision_matrix()
@@ -1270,8 +1316,54 @@ class EquineGP(Equine):
             with torch.no_grad():
                 for xs, _ in loader:
                     self.model(self._input_to_model(xs), self.support, "dataset")
+            self.model._wide = None
         finally:
             self.model.training = False
+
+    def _require_usable_precision(self, rebuilt: bool) -> None:
+        """
+        Refuse with a ValueError a precision matrix (the one ``_rebuild_precision``
+        built when ``rebuilt``, else this epoch's training pass's) that holds a NaN or
+        infinite value, or whose ``_jittered`` copy, the matrix ``predict`` inverts,
+        has no Cholesky factor. The message names the repair: for the second,
+        ``model.double()``, or ``model.cpu().double()`` on MPS, and for a float64 or
+        complex128 precision matrix ``model.model.rff.feature_scale.fill_`` with
+        ``EquineGP.feature_scale`` or a larger value.
+        """
+        precision = self.model.precision
+        if not bool(torch.isfinite(precision).all()):
+            raise ValueError(
+                "The precision matrix "
+                + ("rebuilt after the last epoch" if rebuilt else "of the epoch")
+                + " holds NaN or infinite values: in "
+                + ("eval" if rebuilt else "training")
+                + " mode the embedding model maps the inputs of dataset to NaN or "
+                "infinite values, or to values too large for the model's dtype, or "
+                "training made the model's weights so large that the embeddings "
+                "overflow that dtype. Train a new model on the inputs of dataset "
+                "scaled to a smaller range or with a lower learning rate; for a "
+                "float16 model, train a new model in float32."
+            )
+        if int(torch.linalg.cholesky_ex(_jittered(precision)).info) != 0:
+            cause = (
+                f"The {precision.dtype} precision matrix summed over dataset, plus the "
+                "jitter predict adds, has no Cholesky factor: dataset holds too many "
+                f"rows whose features are nearly equal for a {precision.dtype} "
+                f"precision matrix on {precision.device.type}. "
+            )
+            if precision.dtype in (torch.float64, torch.complex128):
+                scale = abs(float(self.model.rff.feature_scale))
+                raise ValueError(
+                    f"{cause}Its random features reach {1 / scale:.3g} in magnitude (1 / "
+                    "model.model.rff.feature_scale): call model.model.rff.feature_scale"
+                    f".fill_({self.feature_scale}) (or a larger value), then train_model "
+                    "again."
+                )
+            mps = precision.device.type == "mps"
+            raise ValueError(
+                f"{cause}Train a float64 model: call "
+                f"model.{'cpu().' if mps else ''}double(), then train_model again."
+            )
 
     def update_support(
         self,
@@ -1946,9 +2038,10 @@ class EquineGP(Equine):
         _require_covariance(laplace_save["covariance"])
         _require_trained_laplace(model_save)
         eq_model.model.load_state_dict(laplace_save, strict=False)
-        # The covariance buffer gets beta.weight's dtype.
+        # The covariance buffer gets the dtype _KEPT_DTYPES gives beta.weight's dtype.
         covariance = eq_model.model.covariance
-        covariance.data = covariance.data.to(eq_model.model.beta.weight.dtype)
+        dtype = _KEPT_DTYPES["covariance"](eq_model.model.beta.weight.dtype)
+        covariance.data = covariance.data.to(dtype)
         eq_model.model._set_covariance(laplace_save["covariance"])
 
         eq_model.model.set_training_params(num_data, batch_size)

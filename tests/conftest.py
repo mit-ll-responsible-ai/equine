@@ -238,7 +238,7 @@ def assert_valid_prediction(
 
 
 def available_devices() -> list[str]:
-    """CPU plus whichever accelerator this machine has. CI (Ubuntu) has none."""
+    """CPU plus whichever accelerator this machine has. CI (Ubuntu, macOS) has none."""
     devices = ["cpu"]
     if torch.cuda.is_available():
         devices.append("cuda")

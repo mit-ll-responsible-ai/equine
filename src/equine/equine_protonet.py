@@ -47,6 +47,7 @@ from .utils import (
     _finite_float,
     _get_shuffle_idxs_by_class,
     _input_to_model,
+    _label_mask,
     _label_text,
     _labels_to_columns,
     _load_checkpoint_for_device,
@@ -83,6 +84,7 @@ from .utils import (
     _support_from_file,
     _train_summary_from_file,
     _unembedded_support,
+    _unheld_label_hint,
     generate_support,
     generate_train_summary,
     stratified_train_test_split,
@@ -1231,11 +1233,11 @@ def _require_examples_per_class(
         If a class in ``labels`` has fewer than ``minimum`` examples in ``y``.
     """
     for label, rows in zip(labels, _rows_from_sort(y, labels)):
-        count = int((y == label).sum()) if rows is None else len(rows)
+        count = int(_label_mask(y, label).sum()) if rows is None else len(rows)
         if count < minimum:
             raise ValueError(
                 f"Class {_label_text(label)} has {count} {part} example(s) {where}; "
-                f"it needs at least {minimum}."
+                f"it needs at least {minimum}." + _unheld_label_hint(y, label)
             )
 
 
@@ -2093,7 +2095,7 @@ class EquineProtonet(Equine):
             labels, _rows_from_sort(calib_y, [int(label) for label in labels])
         ):
             if rows is None:
-                rows = calib_y == int(label)
+                rows = _label_mask(calib_y, label)
             dists = ood_dists[rows]
             if not bool(torch.isfinite(dists).all()):
                 raise ValueError(
@@ -2165,7 +2167,7 @@ class EquineProtonet(Equine):
             labels, _rows_from_sort(calib_y, [int(label) for label in labels])
         ):
             if rows is None:
-                rows = calib_y == int(label)
+                rows = _label_mask(calib_y, label)
             dists = ood_dists[rows]
             if len(dists) >= self.min_kde_samples and not _equal_up_to_rounding(
                 dists, ood_magnitudes[rows]

@@ -4,6 +4,7 @@
 """The model file format: what ``_model_file.encode`` writes and ``read`` accepts."""
 
 import errno
+import io
 import json
 import math
 import os
@@ -516,6 +517,44 @@ def test_write_names_the_path_its_directory_and_the_repair_when_it_cannot_create
     assert str(err.value).endswith("; save to a path in a directory you can write.")
     assert [p.name for p in tmp_path.iterdir()] == ["folder"] * (parent != "missing")
     assert parent != "read-only" or not any(folder.iterdir())
+
+
+def test_write_interrupted_as_it_creates_its_new_file_removes_it(
+    tmp_path, monkeypatch
+) -> None:
+    """A KeyboardInterrupt raised once ``open`` has created the new file leaves the
+    folder holding only the model, as it was."""
+    path = tmp_path / "m.eq"
+    _model_file.write(str(path), {"equine_format_version": VERSION, "x": torch.ones(2)})
+    before = path.read_bytes()
+
+    class Interrupted(io.FileIO):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self.close()
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(_model_file, "open", Interrupted, raising=False)
+    with pytest.raises(KeyboardInterrupt):
+        _model_file.write(str(path), {"equine_format_version": VERSION})
+
+    assert [p.name for p in tmp_path.iterdir()] == ["m.eq"]
+    assert path.read_bytes() == before
+
+
+def test_write_leaves_a_file_at_the_random_name_it_draws(tmp_path, monkeypatch) -> None:
+    """When a file already exists at the drawn name, the write raises FileExistsError
+    naming the repair and leaves that file and the model as they were."""
+    path = tmp_path / "m.eq"
+    path.write_bytes(b"old")
+    taken = tmp_path / ".taken.saving"
+    taken.write_bytes(b"someone else's")
+    monkeypatch.setattr(_model_file, "token_hex", lambda nbytes: "taken")
+    with pytest.raises(FileExistsError, match="save to a path in a directory you can"):
+        _model_file.write(str(path), {"equine_format_version": VERSION})
+
+    assert path.read_bytes() == b"old"
+    assert taken.read_bytes() == b"someone else's"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="os.pathconf is POSIX only")

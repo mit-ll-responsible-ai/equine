@@ -33,9 +33,11 @@ from .utils import (
     _adopt_stored_dtypes,
     _checked_settings,
     _checked_temperature,
+    _divided_by_temperature,
     _embed,
     _embedding_checkpoint,
     _get_shuffle_idxs_by_class,
+    _initial_temperature,
     _input_to_model,
     _int_label,
     _load_checkpoint_for_device,
@@ -916,10 +918,10 @@ class EquineGP(Equine):
             first unless Python runs with ``-O``). If ``emb_out_dim``,
             ``num_classes`` or ``num_random_features`` is not a positive integer, or
             ``num_classes`` is 1. If ``init_temperature``
-            is not a float of at least ``MIN_TEMPERATURE`` (1e-3) that the default
-            dtype holds as a finite value, ``device`` is not a device this machine
-            has, or ``feature_names`` or ``label_names`` is not None or a list of
-            strings.
+            is not a float of at least ``MIN_TEMPERATURE`` (1e-3) that float32
+            (float64 under a float64 default dtype) holds as a finite value,
+            ``device`` is not a device this machine has, or ``feature_names`` or
+            ``label_names`` is not None or a list of strings.
         """
         _require_init_arguments(
             embedding_model, init_temperature, device, feature_names, label_names
@@ -947,10 +949,7 @@ class EquineGP(Equine):
         self.ridge_penalty = 1
         self.feature_scale: float = 2.0
         self.init_temperature = init_temperature
-        self.register_buffer(
-            "temperature",
-            torch.Tensor(self.init_temperature * torch.ones(1, device="cpu")),
-        )
+        self.register_buffer("temperature", _initial_temperature(self.init_temperature))
         self.model: _Laplace = _Laplace(
             self.embedding_model,
             self.num_deep_features,
@@ -1621,8 +1620,10 @@ class EquineGP(Equine):
             or not a class index (0 to ``num_classes - 1``), a batch of inputs is
             input the model cannot use (see ``Equine``) or of one number per example,
             or an epoch made the temperature NaN or infinite, and the temperature is
-            then restored. An ``int`` or bool ``calibration_lr`` raises it under
-            ``python -O`` only.
+            then restored. If the temperature is not a floating-point tensor of shape
+            (1,) holding a finite value above 0 (see ``utils._checked_temperature``),
+            before anything changes. An ``int`` or bool ``calibration_lr`` raises it
+            under ``python -O`` only.
         beartype.roar.BeartypeCallHintParamViolation
             If ``num_calibration_epochs`` is not an int, or ``calibration_lr`` is
             not a float (an ``int`` or bool included), while contracts are on.
@@ -1633,6 +1634,7 @@ class EquineGP(Equine):
         _positive_int(calibration_batch_size, "calibration_batch_size")
         _require_examples_in(dataset)
         self._require_trained_for("calibrate_model")
+        _checked_temperature({"temperature": self.temperature}, "calibrate")
 
         calibration_loader = _batch_loader(
             dataset, calibration_batch_size, shuffle=True
@@ -1702,15 +1704,19 @@ class EquineGP(Equine):
         Returns
         -------
         torch.Tensor
-            Logits divided by ``temperature``, shape (examples, classes).
+            Logits divided by ``temperature``, shape (examples, classes), in float32
+            for a float16 or bfloat16 model.
 
         Raises
         ------
         ValueError
-            If ``X`` is empty or the model has not been trained; the Laplace
-            buffers are then unchanged. Also if the embeddings of ``X`` hold a NaN
-            or infinite value, or ``X`` is input the model cannot use (see
-            ``Equine``).
+            If ``X`` is empty or the model has not been trained, or, in training
+            mode, the temperature is not a floating-point tensor of shape (1,)
+            holding a finite value above 0; the Laplace buffers are then unchanged.
+            Also if the embeddings of ``X`` hold a NaN or infinite value, ``X`` is
+            input the model cannot use (see ``Equine``), or the temperature is not
+            such a tensor or the logits divided by it overflow (see
+            ``utils._divided_by_temperature``).
         RuntimeError
             In training mode, if the batch would take the rows in the Laplace
             precision matrix above the training set's size (every batch does after
@@ -1719,22 +1725,23 @@ class EquineGP(Equine):
         """
         _require_examples(X, "forward")
         self._require_trained_for("forward")
+        if self.training:
+            _checked_temperature({"temperature": self.temperature}, "call forward")
         logits, embeddings = self._forward_with_embeddings(X)
         _require_finite_embeddings(embeddings)
-        return logits
+        return _divided_by_temperature(logits, self.temperature, "call forward")
 
     def _forward_with_embeddings(
         self, X: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
-        ``forward`` that also returns its embeddings.
+        The logits of ``X``, not divided by ``temperature``, and its embeddings.
 
         The embeddings are ``compute_embeddings(X)``, with a single unbatched
         example given a batch dimension of one.
         """
         X = self._input_to_model(X)
-        logits, embeddings = self.model._forward_with_features(X, self.support)
-        return logits / self.temperature, embeddings
+        return self.model._forward_with_features(X, self.support)
 
     @icontract.ensure(
         lambda result: torch.all((0 <= result.ood_scores) & (result.ood_scores <= 1.0))
@@ -1766,7 +1773,7 @@ class EquineGP(Equine):
         ValueError
             If ``X`` is empty, the model has not been trained, or the embeddings of
             ``X`` hold a NaN or infinite value; or if ``X`` is input the model cannot
-            use (see ``Equine``).
+            use (see ``Equine``); or as ``forward`` refuses the temperature.
         """
         _require_examples(X, "predict")
         self._require_trained_for("predict")
@@ -1774,24 +1781,20 @@ class EquineGP(Equine):
         with _eval_mode(self), torch.no_grad():
             logits, embeddings = self._forward_with_embeddings(X)
             _require_finite_embeddings(embeddings)
-            preds = torch.softmax(logits, dim=1)
-            # The OOD score is computed in float32 or wider, clamped to [0, 1], and
-            # takes the predictions' dtype.
-            score_dtype = torch.promote_types(preds.dtype, torch.float32)
-            probs = (
-                preds
-                if preds.dtype == score_dtype
-                else torch.softmax(logits.to(score_dtype), dim=1)
-            )
+            scaled = _divided_by_temperature(logits, self.temperature, "predict")
+            # The probabilities and the OOD score are computed in float32 or wider,
+            # the score clamped to [0, 1]; both take the logits' dtype.
+            score_dtype = torch.promote_types(scaled.dtype, torch.float32)
+            probs = torch.softmax(scaled.to(score_dtype), dim=1)
             equiprobable = (
                 torch.ones(self.num_outputs, dtype=score_dtype, device=logits.device)
                 / self.num_outputs
             )
             max_entropy = torch.sum(torch.special.entr(equiprobable))
             entropy = torch.sum(torch.special.entr(probs), dim=1)
-            ood_score = (entropy / max_entropy).clamp(0, 1).to(preds.dtype)
+            ood_score = (entropy / max_entropy).clamp(0, 1).to(logits.dtype)
         eq_out = EquineOutput(
-            classes=preds, ood_scores=ood_score, embeddings=embeddings
+            classes=probs.to(logits.dtype), ood_scores=ood_score, embeddings=embeddings
         )
 
         self.validate_feature_label_names(X.shape[-1], self.num_outputs)
@@ -1850,7 +1853,7 @@ class EquineGP(Equine):
         )
         checkpoint = self._to_checkpoint()
         _require_stored_support(checkpoint["support"], "EquineGP.update_support")
-        _checked_temperature(checkpoint, saving=True)
+        _checked_temperature(checkpoint, "save")
         _require_trained_laplace(checkpoint, saving=True)
         _model_file.write(path, checkpoint)
 

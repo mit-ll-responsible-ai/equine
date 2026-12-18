@@ -397,6 +397,47 @@ def test_temperature_restarts_rounded_through_the_default_dtype() -> None:
     )
 
 
+@pytest.mark.parametrize("value", [math.nan, 1e-40, 5e-4, 1e300, 1, True], ids=str)
+def test_train_model_refuses_an_init_temperature_the_constructor_refuses(value):
+    """With use_temperature, train_model refuses an init_temperature that is NaN,
+    below 1e-3, infinite in float32, an int or a bool before anything changes,
+    naming it; after ``model.init_temperature = 1.0`` it trains."""
+    model, x, y = quick_protonet(use_temperature=True)
+    state, expected = model_state(model), model.predict(x)
+    model.init_temperature = value
+    data = torch.utils.data.TensorDataset(x, y)
+    refusal = r"^model\.init_temperature must be a float from 0\.001 .* such as 1\.0"
+    with pytest.raises(
+        ValueError, match=rf"{refusal}, .*; got {re.escape(repr(value))}"
+    ):
+        model.train_model(data, 1, num_calibration_epochs=0)
+    assert_model_unchanged(model, state)
+    assert torch.equal(model.predict(x).classes, expected.classes)
+    model.init_temperature = 1.0
+    model.train_model(data, 1, num_calibration_epochs=0)
+    assert model.temperature.item() == 1.0
+
+
+def test_train_model_restarts_a_float16_temperature_in_float32() -> None:
+    """train_model with use_temperature restarts a temperature assigned in float16
+    from init_temperature 1e-3 in float32."""
+    model, x, y = quick_protonet(use_temperature=True, init_temperature=1e-3)
+    model.temperature = model.temperature.half()
+    model.train_model(torch.utils.data.TensorDataset(x, y), 1, num_calibration_epochs=0)
+    assert model.temperature.dtype == torch.float32
+    assert model.temperature.item() == float(torch.tensor(1e-3))
+
+
+def test_train_model_without_use_temperature_takes_any_init_temperature() -> None:
+    """Without use_temperature, train_model trains a model whose init_temperature is
+    5e-4 and leaves its temperature as it was."""
+    model, x, y = quick_protonet()
+    before = model.temperature.clone()
+    model.init_temperature = 5e-4
+    model.train_model(torch.utils.data.TensorDataset(x, y), 1)
+    assert torch.equal(model.temperature, before)
+
+
 @pytest.mark.parametrize(
     "use_temperature", [True, False], ids=["use_temperature", "no_temperature"]
 )
@@ -722,6 +763,60 @@ def test_a_diagonal_protonet_cast_to_half_and_back_predicts(device, dtype) -> No
     reference = model.predict(queries)
     out = model.to(dtype).float().predict(queries)
     torch.testing.assert_close(out.classes, reference.classes, rtol=0, atol=4e-3)
+
+
+def _float16_after_fitting(**options) -> tuple[eq.EquineProtonet, torch.Tensor]:
+    """A Protonet with use_temperature on an identity ``Linear(4, 4)``, given its
+    support in float32 (classes 20 apart, of standard deviation 0.5), cast to float16;
+    with its float32 probabilities for a query whose float16 distances divided by
+    1e-3 overflow float16."""
+    x, y = _spread_classes(0.5, 40, seed=1, spacing=20.0)
+    model = eq.EquineProtonet(_identity_linear(), 4, use_temperature=True, **options)
+    model.update_support(x, y, calib_frac=0.5)
+    expected = model.predict(torch.tensor([[20.0, 80.0, 0.0, 0.0]])).classes
+    return model.half(), expected
+
+
+@pytest.mark.parametrize("ood_distance", ["rmd_sq", "rmd_sqrt"])
+def test_a_float16_protonet_divides_by_its_temperature_in_float32(ood_distance):
+    """A Protonet with init_temperature 1e-3 given its support in float32 and cast to
+    float16 keeps a float32 temperature: predict and forward give the float32
+    model's probabilities in float16, and predict float16 OOD scores. Given a
+    float16 temperature, predict refuses the overflow naming the repair; following
+    it, the model predicts."""
+    query = torch.tensor([[20.0, 80.0, 0.0, 0.0]]).half()
+    model, expected = _float16_after_fitting(
+        init_temperature=1e-3, ood_distance=ood_distance
+    )
+    out, forward = model.predict(query), model(query)
+    assert torch.equal(out.classes, expected.half())
+    assert torch.equal(forward, expected.half())
+    assert out.classes.dtype == forward.dtype == out.ood_scores.dtype == torch.float16
+    assert model.temperature.dtype == torch.float32
+    model.temperature = model.temperature.half()
+    with pytest.raises(ValueError, match=r"^Cannot predict: dividing by .*float16; "):
+        model.predict(query)
+    model.temperature = torch.ones(1, device=model.device)
+    assert_valid_prediction(model.predict(query), 1, 3)
+
+
+def test_a_float16_protonet_calibrates_a_float32_temperature() -> None:
+    """A Protonet given its support in float32 and cast to float16 calibrates its
+    float32 temperature to a finite value and predicts. Given a float16 temperature,
+    in which Adam's eps is 0, calibration is refused and restored, naming the repair;
+    following it, the model calibrates."""
+    model, _ = _float16_after_fitting()
+    x, y = _spread_classes(0.5, 40, seed=1, spacing=20.0)
+    model.calibrate_temperature(x.half(), y, 2, 0.01)
+    assert bool(torch.isfinite(model.temperature).all())
+    assert_valid_prediction(model.predict(x.half()), len(x), 3)
+    model.temperature = torch.ones(1, dtype=torch.float16)
+    with pytest.raises(ValueError, match=r"model\.temperature\.float\(\)\.$"):
+        model.calibrate_temperature(x.half(), y, 2, 0.01)
+    assert torch.equal(model.temperature, torch.ones(1, dtype=torch.float16))
+    model.temperature = model.temperature.float()
+    model.calibrate_temperature(x.half(), y, 2, 0.01)
+    assert bool(torch.isfinite(model.temperature).all())
 
 
 @pytest.mark.parametrize("device", available_devices())

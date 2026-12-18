@@ -9,7 +9,11 @@
   (`None` keeps DIAGONAL). Saved only when not the default.
 - **`update_support(calib_x=, calib_y=)`**: an explicit calibration set for
   the outlier scores, so the whole support is kept and the split is
-  reproducible. Keyword-only; both or neither.
+  reproducible. Keyword-only; both or neither. Each class takes the rows of
+  `calib_y` equal to its label exactly, so a class that `calib_y`'s dtype
+  cannot hold (2049 in float16) has none. `update_support`'s refusal of a
+  class with too few calibration examples then adds `The dtype float16 holds
+  no 2049; pass int64 labels.` when int64 holds the class.
 - **`EquineProtonet(min_kde_samples=k)`**: a class with fewer than `k`
   calibration examples, or whose calibration OOD distances are equal up to
   rounding (as defined under Fixed; a single example's always are), shares
@@ -708,6 +712,17 @@
   `load_state_dict` does not copy, `predict` raises a `RuntimeError` naming the
   repair (`train_model`, or `save` and `EquineGP.load`), where EQUINE 0.1.8
   raised `AssertionError: Not seen sufficient data for precision matrix`.
+- `generate_support` compares each selected label with `train_y` exactly.
+  EQUINE 0.1.8 compared them in `train_y`'s dtype, or in the default dtype for
+  a float label and integer labels, so float16 took 2049.0 as 2048 and float32
+  took 16777217.0 as 16777216, and it raised `AssertionError: Not enough
+  support for label 2049.0` (under `python -O`, it could return another
+  class's examples). `generate_episode` builds its query labels as
+  `torch.long`; EQUINE 0.1.8 built them in the default dtype, so under a
+  bfloat16 default an episode of 258 classes labelled its last class's queries
+  256, not 257. `EquineProtonet.train_model` and `update_support` fit floating
+  labels at or above 2**63, and the model saves, loads and predicts; EQUINE
+  0.1.8's `train_model` raised `OverflowError: int too big to convert`.
 - `EquineGP.calibrate_model` on inputs with NaN or infinite logits made the
   temperature NaN; it raises `ValueError` after that epoch, naming those
   inputs or a too large `calibration_lr` as the cause, and keeps the
@@ -1068,6 +1083,9 @@
   column `j` is the `j`-th label of `get_support()`; OOD scores, temperature
   calibration and the summary map columns to labels through it, and
   `generate_model_metrics` takes a keyword-only `label_order` to do the same.
+  Each label maps to the column whose label it equals exactly; a column label
+  that the labels' dtype cannot hold (16777217 for float32 labels) matches
+  none.
   `update_support` with a different label set drops the outlier-score KDEs of
   labels no longer in the support, and `predict` on a model or file whose
   support has a label without a KDE raises `ValueError` naming it (refit with
@@ -1310,7 +1328,10 @@
   the entry's length, and `support_size`, and says what to pass
   (`Class 0 has 4 example(s) in train_y; support_size 5 needs at least 5;
   pass a support_size of at most 4, or leave class 0 out of
-  selected_labels.`). A `test_size` of 0.0, 1.0 or outside (0, 1) raises
+  selected_labels.`). A selected label that `train_y`'s dtype cannot hold
+  has 0 examples, and when int64 holds the label the message adds `The dtype
+  float16 holds no 2049; pass int64 labels.`
+  A `test_size` of 0.0, 1.0 or outside (0, 1) raises
   `ValueError` in both modes; an `int` `test_size` is a type error while
   contracts are on (beartype's `BeartypeCallHintParamViolation`) and
   `ValueError` under `python -O`. EQUINE 0.1.8 behaved the same, except

@@ -1766,11 +1766,10 @@ def _rows_from_sort(
     y: torch.Tensor, labels: list[Any]
 ) -> Iterator[torch.Tensor | None]:
     """
-    Yield, for each of ``labels`` in order, the rows of ``y`` that
-    ``torch.argwhere(y == label).reshape(-1)`` selects, or None. Above 16 labels and
-    for a 1-D ``y``, a label that equals a value of ``y`` (a 0-d CPU tensor by its
-    ``item()``) and that ``y == label`` compares in ``y``'s dtype takes that value's
-    rows from one stable argsort of ``y``; every other label gives None.
+    Yield, for each of ``labels`` in order, the rows of ``y`` whose value equals the
+    label exactly, in ascending order, or None. Above 16 labels and for a 1-D ``y``,
+    a label that equals a value of ``y`` (a 0-d CPU tensor by its ``item()``) takes
+    that value's rows from one stable argsort of ``y``; every other label gives None.
     """
     groups: dict[Any, torch.Tensor] = {}
     if len(labels) > 16 and y.dim() == 1:
@@ -1781,20 +1780,50 @@ def _rows_from_sort(
         key = label
         if isinstance(label, torch.Tensor) and label.dim() == 0 and label.is_cpu:
             key = label.item()
-        rows = groups.get(key) if isinstance(key, (int, float)) else None
-        if rows is not None and torch.result_type(y, label) == y.dtype:
-            yield rows
-        else:
-            yield None
+        yield groups.get(key) if isinstance(key, (int, float)) else None
+
+
+def _label_in_dtype(label: Any, dtype: torch.dtype) -> torch.Tensor | None:
+    """
+    ``label`` (a number, or a tensor or numpy scalar whose ``item()`` is one) as a
+    0-d CPU tensor of ``dtype``, or None when ``dtype`` does not hold it exactly.
+    """
+    try:
+        value = label.item() if hasattr(label, "item") else label
+        held = torch.tensor(value, dtype=dtype, device="cpu")
+        return held if held.item() == value else None
+    except (TypeError, ValueError, RuntimeError, OverflowError):
+        return None
+
+
+def _label_mask(y: torch.Tensor, label: Any) -> torch.Tensor:
+    """The rows of ``y`` whose value equals ``label`` exactly, as a bool mask."""
+    held = _label_in_dtype(label, y.dtype)
+    return torch.zeros_like(y, dtype=torch.bool) if held is None else y == held
+
+
+def _unheld_label_hint(y: torch.Tensor, label: Any) -> str:
+    """
+    " The dtype <dtype> holds no <label>; pass int64 labels." when int64 holds
+    ``label`` and ``y``'s dtype does not; otherwise "".
+    """
+    if (
+        _label_in_dtype(label, y.dtype) is not None
+        or _label_in_dtype(label, torch.int64) is None
+    ):
+        return ""
+    dtype = str(y.dtype).removeprefix("torch.")
+    return f" The dtype {dtype} holds no {_label_text(label)}; pass int64 labels."
 
 
 def _indices_by_label(y: torch.Tensor, labels: list[Any]) -> Iterator[torch.Tensor]:
     """
-    Yield ``torch.argwhere(y == label).reshape(-1)`` for each of ``labels``, in order:
-    the rows ``_rows_from_sort`` gives, or the comparison where it gives None.
+    Yield, for each of ``labels`` in order, the rows of ``y`` whose value equals the
+    label exactly: the rows ``_rows_from_sort`` gives, or ``_label_mask``'s where it
+    gives None.
     """
     for label, rows in zip(labels, _rows_from_sort(y, labels)):
-        yield torch.argwhere(y == label).reshape(-1) if rows is None else rows
+        yield torch.argwhere(_label_mask(y, label)).flatten() if rows is None else rows
 
 
 @icontract.require(
@@ -1901,7 +1930,7 @@ def generate_support(
     _require_one_device(train_x, train_y, "train_x", "train_y", cpu=True)
     _require_whole_number_labels(train_y, None, "train_y")
     for label, rows in zip(selected_labels, _rows_from_sort(train_y, selected_labels)):
-        count = int((train_y == label).sum()) if rows is None else len(rows)
+        count = int(_label_mask(train_y, label).sum()) if rows is None else len(rows)
         if count < support_size:
             shown = _label_text(label)
             repair = f"leave class {shown} out of selected_labels"
@@ -1910,6 +1939,7 @@ def generate_support(
             raise ValueError(
                 f"Class {shown} has {count} example(s) in train_y; support_size "
                 f"{support_size} needs at least {support_size}; {repair}."
+                + _unheld_label_hint(train_y, label)
             )
     if shuffled_indexes is not None:
         if len(shuffled_indexes) != len(selected_labels) or any(
@@ -2048,13 +2078,17 @@ def generate_episode(
         query_idxs = shuffled[support_size:]
 
         episode_data_list.append(train_x[query_idxs])
-        episode_label_list.append(torch.Tensor([episode_label] * len(query_idxs)))
+        episode_label_list.append(
+            torch.full(
+                (len(query_idxs),), episode_label, dtype=torch.long, device="cpu"
+            )
+        )
         episode_support[episode_label] = train_x[shuffled[:support_size]]
 
     episode_x = torch.concat(episode_data_list)
     episode_y = torch.concat(episode_label_list)
 
-    return episode_support, episode_x, episode_y.to(torch.long)
+    return episode_support, episode_x, episode_y
 
 
 def _draw(n: int, k: int) -> torch.Tensor:
@@ -2129,6 +2163,7 @@ class _EpisodeSampler:
 def _labels_to_columns(y: torch.Tensor, label_order: list[int]) -> torch.Tensor:
     """
     The column of each label in ``y``, where column ``j`` holds ``label_order[j]``.
+    A label equals ``label_order[j]`` only when ``y``'s dtype holds that value exactly.
 
     Parameters
     ----------
@@ -2147,7 +2182,10 @@ def _labels_to_columns(y: torch.Tensor, label_order: list[int]) -> torch.Tensor:
     ValueError
         If ``y`` holds a value that is not in ``label_order``.
     """
-    order = torch.tensor(label_order, device=y.device)
+    held = [_label_in_dtype(label, y.dtype) for label in label_order]
+    kept = [(j, h.item()) for j, h in enumerate(held) if h is not None]
+    order = torch.tensor([v for _, v in kept], dtype=y.dtype, device=y.device)
+    columns = torch.tensor([j for j, _ in kept], dtype=torch.long, device=y.device)
     matches = y.reshape(-1, 1) == order
     unknown = ~matches.any(dim=1)
     if bool(unknown.any()):
@@ -2156,7 +2194,7 @@ def _labels_to_columns(y: torch.Tensor, label_order: list[int]) -> torch.Tensor:
             f"Labels {shown} are not among the class labels "
             f"{_truncate(str(label_order), 200)}."
         )
-    return matches.long().argmax(dim=1)
+    return columns[matches.long().argmax(dim=1)] if len(columns) else columns
 
 
 @beartype

@@ -643,6 +643,11 @@ _BATCH_DTYPES = frozenset(
 )
 
 
+def _class_means(embeddings: Mapping[Any, torch.Tensor]) -> torch.Tensor:
+    """The mean of each class's ``embeddings``, stacked in their order."""
+    return torch.stack([e.mean(dim=0) for e in embeddings.values()])
+
+
 def _row_major_batch(batch: Sequence[torch.Tensor]) -> list[torch.Tensor]:
     """The tensors of ``batch``, each contiguous, with row-major strides."""
     return [tensor.contiguous().view(-1).view(tensor.shape) for tensor in batch]
@@ -1070,8 +1075,9 @@ class EquineGP(Equine):
             logits of ``validation_dataset`` hold a NaN or infinite value when
             ``val_metrics`` is given (checked after each validation pass, before the
             metrics compute), or a batch of inputs of ``dataset`` or
-            ``validation_dataset`` is input the model cannot use (see ``Equine``); the
-            model is then untrained (see Notes).
+            ``validation_dataset`` is input the model cannot use (see ``Equine``) or
+            embeds to another number of rows than examples; the model is then
+            untrained (see Notes).
 
         Notes
         -----
@@ -1417,8 +1423,9 @@ class EquineGP(Equine):
             ``support_x`` and not on the CPU;
             ``support_y`` is not 1-D or holds a label that is not a whole number
             or not a class index (0 to ``num_classes - 1``); or ``support_x`` is
-            input the model cannot use (see ``Equine``). The model is then
-            unchanged, as it is when an embedding pass raises.
+            input the model cannot use (see ``Equine``) or a class of it embeds to
+            another number of rows than examples. The model is then unchanged, as it
+            is when an embedding pass raises.
         """
         if args:
             raise TypeError(
@@ -1462,8 +1469,10 @@ class EquineGP(Equine):
                     (label, self._embeddings(x, "support_x"))
                     for label, x in support.items()
                 )
-            self.support, self.support_embeddings = support, embeddings
-            self.prototypes = self._prototypes_from_embeddings()
+            prototypes = _class_means(embeddings)
+            vars(self).update(
+                support=support, support_embeddings=embeddings, prototypes=prototypes
+            )
 
     def compute_embeddings(self, x: torch.Tensor) -> torch.Tensor:
         """
@@ -1507,7 +1516,8 @@ class EquineGP(Equine):
         Raises
         ------
         ValueError
-            If the model has no support.
+            If the model has no support, or a class of it embeds to another number of
+            rows than examples.
         """
         self._require_support_for("compute_prototypes")
         embeddings = [self.compute_embeddings(x) for x in self.support.values()]
@@ -1515,7 +1525,7 @@ class EquineGP(Equine):
 
     def _prototypes_from_embeddings(self) -> torch.Tensor:
         """Mean of ``self.support_embeddings`` per class, in support order; embeds nothing."""
-        return torch.stack([e.mean(dim=0) for e in self.support_embeddings.values()])
+        return _class_means(self.support_embeddings)
 
     def get_support(self) -> OrderedDict[int, torch.Tensor]:
         """
@@ -1619,7 +1629,8 @@ class EquineGP(Equine):
             the labels of a batch are not 1-D or hold a label that is not a whole number
             or not a class index (0 to ``num_classes - 1``), a batch of inputs is
             input the model cannot use (see ``Equine``) or of one number per example,
-            or an epoch made the temperature NaN or infinite, and the temperature is
+            or embeds to another number of rows than examples, or an epoch made the
+            temperature NaN or infinite, and the temperature is
             then restored. If the temperature is not a floating-point tensor of shape
             (1,) holding a finite value above 0 (see ``utils._checked_temperature``),
             before anything changes. An ``int`` or bool ``calibration_lr`` raises it
@@ -1714,7 +1725,8 @@ class EquineGP(Equine):
             mode, the temperature is not a floating-point tensor of shape (1,)
             holding a finite value above 0; the Laplace buffers are then unchanged.
             Also if the embeddings of ``X`` hold a NaN or infinite value, ``X`` is
-            input the model cannot use (see ``Equine``), or the temperature is not
+            input the model cannot use (see ``Equine``), such as one embedded to
+            another number of rows than examples, or the temperature is not
             such a tensor or the logits divided by it overflow (see
             ``utils._divided_by_temperature``).
         RuntimeError
@@ -1773,7 +1785,8 @@ class EquineGP(Equine):
         ValueError
             If ``X`` is empty, the model has not been trained, or the embeddings of
             ``X`` hold a NaN or infinite value; or if ``X`` is input the model cannot
-            use (see ``Equine``); or as ``forward`` refuses the temperature.
+            use (see ``Equine``), such as one embedded to another number of rows than
+            examples; or as ``forward`` refuses the temperature.
         """
         _require_examples(X, "predict")
         self._require_trained_for("predict")

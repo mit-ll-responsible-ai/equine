@@ -250,6 +250,42 @@ def test_update_support_keeps_a_class_with_one_example() -> None:
     assert [len(rows) for rows in model.get_support().values()] == [5, 1]
 
 
+@pytest.mark.parametrize(
+    "error", [RuntimeError("injected"), KeyboardInterrupt()], ids=["error", "interrupt"]
+)
+def test_update_support_leaves_the_model_as_it_was_when_a_later_step_fails(
+    error,
+) -> None:
+    """An error or a KeyboardInterrupt where the prototypes are stacked, after the
+    embedding pass, leaves the support, its embeddings and the prototypes as they
+    were: the same objects, with the same values."""
+    model, x, y = quick_gp(vis_support=True)
+    names = ("support", "support_embeddings", "prototypes")
+    held, before = [getattr(model, name) for name in names], model_state(model)
+
+    def fail(*args, **kwargs):
+        raise error
+
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(type(error)):
+        patch.setattr(torch, "stack", fail)
+        model.update_support(x[10:], y[10:], support_size=3)
+    assert all(getattr(model, name) is was for name, was in zip(names, held))
+    assert_model_unchanged(model, before)
+
+
+def test_update_support_fits_uneven_classes_whose_embedding_squeezes_one() -> None:
+    """An embedding that a forward hook makes drop the row dimension of one example
+    fits one example of class 0 and three of class 1: one embedding row per example
+    and one prototype row per class."""
+    model, x, y = quick_gp(vis_support=True)
+    model.embedding_model.register_forward_hook(lambda m, i, out: out.squeeze(0))
+    support_x = torch.cat([x[y == 0][:1], x[y == 1][:3]])
+    model.update_support(support_x, torch.tensor([0, 1, 1, 1]), support_size=5)
+    shapes = {label: tuple(e.shape) for label, e in model.support_embeddings.items()}
+    assert shapes == {0: (1, 16), 1: (3, 16)}
+    assert model.get_prototypes().shape == (2, 16)
+
+
 def test_laplace_refuses_more_rows_than_num_data_in_one_epoch() -> None:
     model, x, _ = quick_gp()
     model.model.train()

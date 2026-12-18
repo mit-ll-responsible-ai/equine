@@ -8,7 +8,13 @@ import math
 import pytest
 import torch
 from builders import quick_gp, quick_protonet
-from conftest import BasicEmbeddingModel, assert_valid_prediction, stored_tensors
+from conftest import (
+    BasicEmbeddingModel,
+    assert_model_unchanged,
+    assert_valid_prediction,
+    model_state,
+    stored_tensors,
+)
 from golden_data import CLASSES, FEATURES, golden_dtype, separable_dataset
 from torchmetrics.classification import MulticlassAccuracy
 
@@ -749,3 +755,160 @@ def test_update_support_names_the_argument_its_calibration_rows_come_from(name) 
     calib = dict(calib_frac=0.2) if name == "support_x" else dict(calib_x=x, calib_y=y)
     with pytest.raises(ValueError, match=f"for {name}, .* not one row per example"):
         model.update_support(x, y, **calib)
+
+
+@pytest.mark.parametrize("pool", ["first-row", "1-d-mean"])
+@pytest.mark.parametrize("kind", ["protonet", "gp"])
+def test_an_embedding_that_pools_the_batch_is_refused(kind, pool) -> None:
+    """A forward hook added after the fit that pools 5 examples into one row, or into
+    one 1-D embedding, makes predict and forward refuse X naming the 5 examples; the
+    model predicts again once the hook is removed."""
+    model, x, _ = (quick_protonet if kind == "protonet" else quick_gp)()
+    pooled = (lambda out: out[:1]) if pool == "first-row" else (lambda out: out.mean(0))
+    hook = model.embedding_model.register_forward_hook(lambda m, i, out: pooled(out))
+    message = r"outputs shape \((1, 3|3,)\) for the 5 example\(s\) of X, not one row "
+    message += r"per example; make it output one row per example\.$"
+    for call in (model.predict, model):
+        with pytest.raises(ValueError, match=message):
+            call(x[:5])
+    hook.remove()
+    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
+
+
+@pytest.mark.parametrize("kind", ["protonet", "gp"])
+def test_a_batch_of_one_whose_embedding_drops_its_row_dimension_keeps_it(kind) -> None:
+    """compute_embeddings of one example in a batch, whose embedding a forward hook
+    squeezes to 1-D, returns the row it returns without the hook."""
+    model, x, _ = (quick_protonet if kind == "protonet" else quick_gp)()
+    embed = (model.model if kind == "protonet" else model).compute_embeddings
+    expected = embed(x[:1])
+    model.embedding_model.register_forward_hook(lambda m, i, out: out.squeeze(0))
+    assert torch.equal(embed(x[:1]), expected)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["protonet-unit", "protonet-diagonal", "gp-train_model", "gp-update_support"],
+)
+def test_support_and_training_inputs_hold_one_example_per_row_without_a_reference(
+    case,
+) -> None:
+    """A model with no support and no input example, whose embedding a forward hook
+    cuts to the first row, refuses a class of support_x, or the first batch of
+    dataset, naming its rows; update_support leaves the model as it was."""
+    _, x, y = separable_dataset()
+    name, rows = "support_x", 20
+    if case.startswith("protonet"):
+        unit = {"pred_cov_type": eq.CovType.UNIT} if case == "protonet-unit" else {}
+        embedding = BasicEmbeddingModel(FEATURES, CLASSES)
+        model = eq.EquineProtonet(embedding, CLASSES, **unit).eval()
+        call = functools.partial(model.update_support, x, y.float(), calib_frac=0.5)
+    elif case == "gp-train_model":
+        name, rows, data = "dataset", 32, torch.utils.data.TensorDataset(x, y)
+        embedding = BasicEmbeddingModel(FEATURES, CLASSES)
+        model = eq.EquineGP(embedding, CLASSES, CLASSES, num_random_features=16)
+        loss, opt = torch.nn.CrossEntropyLoss(), torch.optim.SGD(model.parameters())
+        fit = dict(num_epochs=1, batch_size=32)
+        call = functools.partial(model.train_model, data, loss, opt, **fit)
+    else:
+        model, x, y = quick_gp()
+        del vars(model.model)["_input_example"]
+        rows, call = 5, functools.partial(model.update_support, x, y, support_size=5)
+    model.embedding_model.register_forward_hook(lambda m, i, out: out[:1])
+    before = model_state(model)
+    message = (
+        rf"\(1, 3\) for the {rows} example\(s\) of {name}, not one row per example"
+    )
+    with pytest.raises(ValueError, match=message):
+        call()
+    if case != "gp-train_model":
+        assert_model_unchanged(model, before)
+
+
+class _ChannelMeans(torch.nn.Module):
+    """A convolution, then the mean of each output channel: shape (4,) for one
+    unbatched example. With ``batch``, a 3-D input first gets a batch dimension."""
+
+    def __init__(self, channels: int, batch: bool = False) -> None:
+        super().__init__()
+        self.conv, self.batch = torch.nn.Conv2d(channels, 4, 3, padding=1), batch
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.batch and x.dim() == 3:
+            x = x.unsqueeze(0)
+        return self.conv(x).mean((-2, -1))
+
+
+class _RowMean(torch.nn.Linear):
+    """The mean over the second-to-last dimension, then the linear layer."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return super().forward(x.mean(-2))
+
+
+def _gp_without_a_reference(make, shape):
+    """``(model, x)``: a GP trained on 40 examples of ``shape`` in 2 classes, then
+    left with no support and no input example, and those examples."""
+    y = torch.arange(40) % 2
+    x = torch.randn(40, *shape) + y.view(-1, *[1] * len(shape))
+    model, x, _ = quick_gp(make, data=(x, y), emb_out_dim=4, num_classes=2)
+    del vars(model.model)["_input_example"]
+    assert not model.support
+    return model, x
+
+
+@pytest.mark.parametrize(
+    ("make", "shape"),
+    [
+        (lambda: _ChannelMeans(3), (3, 5, 5)),
+        (lambda: _ChannelMeans(3, batch=True), (3, 5, 5)),
+        (lambda: _ChannelMeans(1), (1, 5, 5)),
+        (lambda: _RowMean(5, 4), (3, 5)),
+    ],
+    ids=["image", "image-batched-inside", "one-channel", "sequence"],
+)
+def test_a_gp_without_a_reference_predicts_one_unbatched_example(make, shape) -> None:
+    """A trained GP with no support and no input example takes one unbatched example
+    of 2 or more dimensions: predict and forward give what they give for it with a
+    batch dimension of one."""
+    model, x = _gp_without_a_reference(make, shape)
+    one, batch = x[0], x[0].unsqueeze(0)
+    torch.testing.assert_close(model.predict(one).classes, model.predict(batch).classes)
+    torch.testing.assert_close(model(one), model(batch))
+
+
+@pytest.mark.parametrize("reference", ["gp-support", "gp-input-example", "protonet"])
+def test_a_model_with_a_reference_predicts_one_unbatched_example(reference) -> None:
+    """A trained model with a support, or a GP with only the input example it trained
+    on, takes one unbatched example of fewer dimensions than its examples: predict
+    and forward give what they give for it with a batch dimension of one."""
+    y = torch.arange(60) % 3
+    x = torch.randn(60, 3, 5, 5) + y.view(-1, 1, 1, 1)
+    build = quick_protonet if reference == "protonet" else quick_gp
+    model, x, y = build(lambda: _ChannelMeans(3), data=(x, y), emb_out_dim=4)
+    if reference == "gp-support":
+        del vars(model.model)["_input_example"]
+        model.update_support(x, y, support_size=5)
+    one, batch = x[0], x[:1]
+    torch.testing.assert_close(model.predict(one).classes, model.predict(batch).classes)
+    torch.testing.assert_close(model(one), model(batch))
+
+
+def test_a_gp_without_a_reference_checks_x_once_it_has_a_support() -> None:
+    """After update_support, a GP with no input example refuses an X whose embedding
+    a forward hook pools into one row."""
+    model, x = _gp_without_a_reference(lambda: _ChannelMeans(3), (3, 5, 5))
+    model.update_support(x, torch.arange(40) % 2, support_size=5)
+    model.embedding_model.register_forward_hook(
+        lambda m, i, out: out.mean(0, keepdim=True)
+    )
+    with pytest.raises(ValueError, match=r"for the 5 example\(s\) of X, not one row"):
+        model.predict(x[:5])
+
+
+def test_a_protonet_without_a_support_embeds_one_unbatched_example() -> None:
+    """compute_embeddings of a Protonet with no support takes one unbatched example
+    of 3 dimensions as one example."""
+    embed = eq.EquineProtonet(_ChannelMeans(3), 4).model.compute_embeddings
+    x = torch.randn(2, 3, 5, 5)
+    torch.testing.assert_close(embed(x[0]), embed(x[:1])[0])

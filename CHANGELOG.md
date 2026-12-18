@@ -640,13 +640,20 @@
     mat1 and mat2 must have the same dtype`); a first fit, and an `EquineGP`
     without a support loaded from a file upgraded from 0.1.x or without
     `input_example`, still pass on the embedding model's error;
-  - an `X`, `support_x`, `calib_x` or `dataset` whose examples an
-    `EquineProtonet`'s embedding model maps to more than one row each, or to
-    rows with an extra dimension; for examples shaped like the support's, the
-    refusal says to make the embedding model output one row per example (when
-    such output starts after the fit, as with a forward hook added then, EQUINE
-    0.1.8's `forward` and `calibrate_temperature` ran without an error, giving
-    other probabilities and another temperature than without the hook);
+  - an `X`, `support_x`, `calib_x`, `dataset` or `validation_dataset` whose
+    examples the embedding model maps to another number of rows than examples,
+    as one that pools the batch does, or an `EquineProtonet`'s maps to rows
+    with an extra dimension; for examples shaped like the support's, the
+    refusal says to make the embedding model output one row per example. The
+    rows are counted for the support, calibration and training inputs, and for
+    the `X` of `predict` and `forward` when the model has a support or the
+    input example it trained on. When such output started after the fit, as
+    with a forward hook added then, EQUINE 0.1.8's `EquineProtonet.forward`
+    and `calibrate_temperature` ran without an error on rows with an extra
+    dimension, giving other probabilities and another temperature than without
+    the hook; on a hook that keeps the first row, `predict` and `forward`
+    returned one row for five examples in both models and
+    `EquineGP.update_support` stored one embedding row per class;
   - inputs of one number per example in `EquineGP.train_model` (`IndexError`)
     and `calibrate_model` (`RuntimeError`), and a 0-d `support_y` in
     `EquineGP.update_support` (`TypeError`; under `python -O` it was taken);
@@ -1110,6 +1117,15 @@
   training rows and added a constant to every entry of the precision
   matrix. Both now treat it as a batch of one, as `EquineProtonet.predict`
   does (#247).
+- An embedding model that drops the batch dimension of a batch of one example
+  (output shape `(features,)`) gave `EquineGP.update_support` with
+  `support_size=1` prototypes of shape `(classes,)` without an error, and
+  `EquineGP.compute_embeddings(x[:1])` and `Protonet.compute_embeddings(x[:1])`
+  returned a 1-D tensor. Such an output now gets its row dimension back where
+  the rows are counted (see the refusal of another number of rows than
+  examples): the prototypes hold one row of random features per class, also
+  when a class has a single support example, and `compute_embeddings(x[:1])`
+  of a model with a support or the input example it trained on returns one row.
 - `EquineProtonet` assumed its class labels were 0 to C-1. With other labels,
   such as `{1, 2, 3}` or `{0, 2, 5}`, `predict` raised `KeyError` or scored OOD
   with another class's KDE; `train_model` on a model built with

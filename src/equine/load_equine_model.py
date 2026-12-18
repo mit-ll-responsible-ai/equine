@@ -14,6 +14,7 @@ from .registry import _truncate
 from .utils import (
     _load_checkpoint_for_device,
     _require_path,
+    _restored_on_failure,
     _train_summary_from_file,
 )
 
@@ -37,7 +38,9 @@ def load_equine_model(
     embedding_model : torch.nn.Module | None
         Keyword-only. Use this module as the embedding architecture instead of
         rebuilding it from the file's recipe; the file's weights are loaded
-        into it, and its floating-point tensors take their stored dtypes.
+        into it, and its floating-point tensors take their stored dtypes. A load
+        that raises leaves its tensors, their ``.grad`` and its modes as they were;
+        what its ``set_extra_state`` wrote stays.
 
     Returns
     -------
@@ -79,6 +82,5 @@ def load_equine_model(
             f"Unknown model type {_truncate(repr(model_type), 80)}; load the file with "
             "the load() of the class that saved it."
         )
-    return classes[model_type]._from_checkpoint(
-        model_save, device, embedding_model=embedding_model
-    )
+    with _restored_on_failure(embedding_model):
+        return classes[model_type]._from_checkpoint(model_save, device, embedding_model)

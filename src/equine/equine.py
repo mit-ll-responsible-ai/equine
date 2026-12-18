@@ -20,6 +20,14 @@ from .equine_output import EquineOutput
 MIN_TEMPERATURE = 1e-3  # the smallest temperature calibration leaves
 
 
+def _temperature_dtype(dtype: torch.dtype) -> torch.dtype:
+    """The dtype of the temperature of a model of ``dtype``: float64 for float64 and
+    complex128, float32 for any other."""
+    return (
+        torch.float64 if dtype in (torch.float64, torch.complex128) else torch.float32
+    )
+
+
 @contextlib.contextmanager
 def _eval_mode(module: torch.nn.Module):
     """Run the body with ``module`` in eval mode, then restore every submodule's mode.
@@ -240,10 +248,15 @@ class Equine(torch.nn.Module, ABC):
 
         ``to``, ``cpu``, ``cuda`` and the dtype casts call it. ``model.to(device)``
         moves every tensor the model keeps and updates ``device`` (see
-        ``_apply_to_stored_tensors``).
+        ``_apply_to_stored_tensors``). The ``temperature`` buffer then takes
+        ``_temperature_dtype`` of the dtype the cast gave it, cast from the tensor it
+        held before (see ``_keep_dtypes``): float32 for a float16, bfloat16, float32
+        or complex64 model, float64 for a float64 or complex128 one.
         """
+        held = {n: t for n, t in self._buffers.items() if n == "temperature"}
         super()._apply(fn, recurse)
         _apply_to_stored_tensors(self, fn, recurse)
+        _keep_dtypes(self, held, {"temperature": _temperature_dtype})
         return self
 
     def to(self, *args: Any, **kwargs: Any) -> Self:
@@ -285,7 +298,8 @@ class Equine(torch.nn.Module, ABC):
         -------
         torch.Tensor
             The output of the model, which depends on the subclass:
-            ``EquineGP`` returns logits divided by ``temperature``;
+            ``EquineGP`` returns logits divided by ``temperature``, in float32
+            for a float16 or bfloat16 model;
             ``EquineProtonet`` returns class probabilities, the softmax of the
             negated distances to the class prototypes, with the distances
             divided by ``temperature`` first when ``use_temperature`` is True.

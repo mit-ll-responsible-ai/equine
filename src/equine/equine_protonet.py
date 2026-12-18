@@ -28,6 +28,7 @@ from .equine import (
     EquineOutput,
     _apply_to_stored_tensors,
     _eval_mode,
+    _temperature_dtype,
 )
 from .registry import _describe_error, _positive_int, _truncate
 from .utils import (
@@ -39,6 +40,7 @@ from .utils import (
     _checked_settings,
     _checked_temperature,
     _cholesky_with_jitter,
+    _divided_by_temperature,
     _dtype_kind_mismatch,
     _embed,
     _embed_first_examples,
@@ -46,6 +48,7 @@ from .utils import (
     _EpisodeSampler,
     _finite_float,
     _get_shuffle_idxs_by_class,
+    _initial_temperature,
     _input_to_model,
     _label_mask,
     _label_text,
@@ -1386,11 +1389,12 @@ class EquineProtonet(Equine):
         ------
         ValueError
             If ``embedding_model`` is not a ``torch.nn.Module``, ``init_temperature``
-            is not a float of at least ``MIN_TEMPERATURE`` (1e-3) that the default
-            dtype holds as a finite value, ``device`` is not a device this machine
-            has, ``feature_names`` or ``label_names`` is not None or a list of
-            strings, ``emb_out_dim`` is not a positive integer, ``relative_mahal`` or
-            ``use_temperature`` is not True or False,
+            is not a float of at least ``MIN_TEMPERATURE`` (1e-3) that float32
+            (float64 under a float64 default dtype) holds as a finite value,
+            ``device`` is not a device this machine has, ``feature_names`` or
+            ``label_names`` is not None or a list of strings, ``emb_out_dim`` is not
+            a positive integer, ``relative_mahal`` or ``use_temperature`` is not True
+            or False,
             or ``cov_type``, ``pred_cov_type`` or ``ood_cov_type`` is not a
             ``CovType`` member (beartype refuses these first unless Python runs
             with ``-O``). If ``ood_distance`` is not ``"rmd_sq"`` or ``"rmd_sqrt"``, or
@@ -1440,10 +1444,7 @@ class EquineProtonet(Equine):
         self.model_summary: dict[str, Any] = dict()
         self.use_temperature = use_temperature
         self.init_temperature = init_temperature
-        self.register_buffer(
-            "temperature",
-            torch.Tensor(self.init_temperature * torch.ones(1, device="cpu")),
-        )
+        self.register_buffer("temperature", _initial_temperature(self.init_temperature))
 
         self.model: Protonet = Protonet(
             embedding_model,
@@ -1620,6 +1621,9 @@ class EquineProtonet(Equine):
             cast of the fitted model (see ``Protonet.compute_distance``).
             If ``X`` is float64 on MPS and the embedding model has no parameters,
             or is input the model cannot use (see ``Equine``).
+            With ``use_temperature``, if the temperature is not a floating-point
+            tensor of shape (1,) holding a finite value above 0, or the distances
+            divided by it overflow (see ``utils._divided_by_temperature``).
         torch.linalg.LinAlgError
             If a FULL covariance does not factor (see ``Protonet.compute_distance``).
         """
@@ -1627,7 +1631,8 @@ class EquineProtonet(Equine):
         self._require_fitted_settings("forward")
         preds, dists = self.model(X)
         if self.use_temperature:
-            preds = torch.softmax(torch.negative(dists / self.temperature), dim=1)
+            scaled = _divided_by_temperature(dists, self.temperature, "call forward")
+            preds = torch.softmax(torch.negative(scaled), dim=1).to(preds.dtype)
         return preds
 
     def train_model(
@@ -1710,7 +1715,9 @@ class EquineProtonet(Equine):
             fewer than 2 calibration examples (with ``min_kde_samples`` None; otherwise
             such a class shares the pooled KDE) or too few training examples (more than
             ``support_size`` when ``num_episodes`` is positive, ``support_size``
-            otherwise); the model is then unchanged. An ``int`` ``calib_frac``, or an
+            otherwise); or, with ``use_temperature``, if ``init_temperature`` is not
+            one the constructor accepts (``model.init_temperature = 1.0`` is); the
+            model is then unchanged. An ``int`` ``calib_frac``, or an
             ``int`` or bool ``calibration_lr``, raises it under ``python -O`` only.
             Also, if the inputs of ``dataset`` are input the model cannot use in
             another way (see ``Equine``), training made a parameter NaN or infinite,
@@ -1756,6 +1763,11 @@ class EquineProtonet(Equine):
         _require_calibration_settings(
             num_calibration_epochs, calibration_lr, self.temperature.dtype
         )
+        restart = None
+        if self.use_temperature:
+            restart = _initial_temperature(
+                self.init_temperature, "model.init_temperature"
+            )
         _require_instance(loss_fn, Callable, "loss_fn", _LOSS_EXAMPLE)
         _require_instance(
             opt_class,
@@ -1816,11 +1828,10 @@ class EquineProtonet(Equine):
         try:
             self.train()
 
-            if self.use_temperature:
-                # Rounded through the default dtype, then widened to the buffer's dtype.
-                self.temperature = torch.full(
-                    (1,), self.init_temperature, device=self.temperature.device
-                ).to(self.temperature.dtype)
+            if restart is not None:
+                # init_temperature in _temperature_dtype of the buffer's dtype.
+                dtype = _temperature_dtype(self.temperature.dtype)
+                self.temperature = restart.to(dtype).to(self.temperature.device)
 
             optimizer = opt_class(self.parameters())
 
@@ -2004,6 +2015,10 @@ class EquineProtonet(Equine):
             ``Protonet.compute_distance``).
             If ``calib_x`` is float64 on MPS and the embedding model has no
             parameters.
+            If the temperature is not a floating-point tensor of shape (1,) holding a
+            finite value above 0 (see ``utils._checked_temperature``), before
+            anything changes; or an epoch made it NaN or infinite, and it is then
+            restored.
         torch.linalg.LinAlgError
             If a FULL covariance does not factor (see ``Protonet.compute_distance``).
         beartype.roar.BeartypeCallHintParamViolation
@@ -2020,6 +2035,7 @@ class EquineProtonet(Equine):
                 "before calibrate_temperature."
             )
         self._require_fitted_settings("calibrate_temperature")
+        _checked_temperature({"temperature": self.temperature}, "calibrate")
         calib_x = _input_to_model(calib_x, self.embedding_model, self.device, "calib_x")
         targets = _labels_to_columns(calib_y, self._label_order()).to(self.device)
         # Restored if calibration raises.
@@ -2039,6 +2055,14 @@ class EquineProtonet(Equine):
                 optimizer.step()
                 with torch.no_grad():
                     self.temperature.clamp_(min=MIN_TEMPERATURE)
+                if not bool(torch.isfinite(self.temperature).all()):
+                    raise ValueError(
+                        "The temperature became NaN or infinite: calibration_lr "
+                        f"({calibration_lr}) is too large, or the temperature is "
+                        "float16, in which Adam's eps of 1e-8 is 0. Pass a smaller "
+                        "calibration_lr, such as 0.01; a float16 temperature becomes "
+                        "float32 with model.temperature = model.temperature.float()."
+                    )
         except BaseException:
             with torch.no_grad():
                 self.temperature.copy_(initial_temperature)
@@ -2370,6 +2394,7 @@ class EquineProtonet(Equine):
             to float16 or bfloat16 (see ``Protonet.compute_distance``).
             If ``X`` is float64 on MPS and the embedding model has no parameters,
             or is input the model cannot use (see ``Equine``).
+            With ``use_temperature``, as ``forward`` refuses the temperature.
         torch.linalg.LinAlgError
             If a FULL covariance does not factor (see ``Protonet.compute_distance``).
         """
@@ -2379,14 +2404,14 @@ class EquineProtonet(Equine):
         with _eval_mode(self), torch.no_grad():
             preds, dists, X_embed = self.model._forward_with_embeddings(X)
             if self.use_temperature:
-                scaled = dists / self.temperature
-                preds = torch.softmax(torch.negative(scaled), dim=1)
+                scaled = _divided_by_temperature(dists, self.temperature, "predict")
+                preds = torch.softmax(torch.negative(scaled), dim=1).to(preds.dtype)
                 # "rmd_sq" reads the unscaled distances; "rmd_sqrt" reads the
                 # scaled ones.
                 if self.ood_distance == "rmd_sqrt":
                     dists = scaled
             ood_dist = self._ood_dist_and_magnitude(X_embed, preds, dists)[0]
-            ood_scores = self._compute_outlier_scores(ood_dist, preds)
+            ood_scores = self._compute_outlier_scores(ood_dist, preds).to(preds.dtype)
 
         self.validate_feature_label_names(X.shape[-1], preds.shape[-1])
 
@@ -2691,7 +2716,7 @@ class EquineProtonet(Equine):
             )
         checkpoint = self._to_checkpoint()
         _require_stored_support(checkpoint["support"], "EquineProtonet.update_support")
-        _checked_temperature(checkpoint, saving=True)
+        _checked_temperature(checkpoint, "save")
         _require_finite_weights(checkpoint["model_head_save"], "model_head_save", True)
         fitted = self.model._fitted_weights
         with _eval_mode(self.model):

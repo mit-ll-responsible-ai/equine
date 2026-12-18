@@ -3,12 +3,13 @@
 # SPDX-License-Identifier: MIT
 import copy
 import functools
+import math
 
 import pytest
 import torch
 from builders import quick_gp, quick_protonet
 from conftest import BasicEmbeddingModel, assert_valid_prediction, stored_tensors
-from golden_data import CLASSES, FEATURES, separable_dataset
+from golden_data import CLASSES, FEATURES, golden_dtype, separable_dataset
 from torchmetrics.classification import MulticlassAccuracy
 
 import equine as eq
@@ -280,10 +281,11 @@ def test_a_model_loaded_from_a_file_keeps_no_autograd_history(build, tmp_path) -
     ],
     ids=["protonet", "gp"],
 )
+@pytest.mark.parametrize("dtype", [None, torch.bfloat16], ids=["float32", "bfloat16"])
 def test_calibration_keeps_the_temperature_at_or_above_the_floor(
-    monkeypatch, build, calibrate
+    monkeypatch, build, calibrate, dtype
 ) -> None:
-    model, x, y = build()
+    model, x, y = build(dtype=dtype)
     used = []
     cross_entropy = torch.nn.functional.cross_entropy
 
@@ -339,6 +341,169 @@ def test_a_gp_temperature_made_infinite_names_calibration_lr_as_a_cause() -> Non
     model, x, y = quick_gp()
     with pytest.raises(ValueError, match="or calibration_lr .* is too large"):
         _calibrate(model, x, y, calibration_lr=1e37, num_calibration_epochs=5)
+
+
+def test_a_protonet_temperature_made_infinite_names_calibration_lr_as_a_cause() -> None:
+    """A Protonet calibrated on mislabelled examples at calibration_lr 3e37 makes its
+    temperature infinite: the epoch is refused naming calibration_lr, the temperature
+    is restored, and at calibration_lr 0.01 it calibrates."""
+    model, x, y = quick_protonet(use_temperature=True)
+    before, wrong = model.temperature.clone(), (y + 1) % CLASSES
+    with pytest.raises(ValueError, match=r"calibration_lr \(3e\+37\) is too large"):
+        model.calibrate_temperature(x, wrong, 20, 3e37)
+    assert torch.equal(model.temperature, before)
+    model.calibrate_temperature(x, wrong, 20, 0.01)
+    assert bool(torch.isfinite(model.temperature).all())
+
+
+_UNUSABLE = (
+    r"the model's temperature must be a floating-point tensor of shape \(1,\) "
+    r"holding a finite value above 0, but it is a tensor of dtype float32 holding "
+)
+_REPAIR = (
+    r"; assign a temperature of at least 0\.001, such as "
+    r"model\.temperature = torch\.ones\(1, device=model\.device\), then "
+)
+_SCALED = [functools.partial(quick_protonet, use_temperature=True), quick_gp]
+
+
+@pytest.mark.parametrize(
+    "build",
+    [functools.partial(_SCALED[0], ood_distance="rmd_sqrt"), quick_gp],
+    ids=["protonet", "gp"],
+)
+@pytest.mark.parametrize("value", [math.nan, 0.0, -0.5, -1.0, math.inf, 1e-40], ids=str)
+def test_a_temperature_the_outputs_cannot_be_divided_by_is_refused(build, value):
+    """predict and forward refuse a temperature of NaN, 0, -0.5, -1 or infinity, and
+    one of 1e-40, by which the distances or logits overflow, naming the repair;
+    following it, the model predicts."""
+    model, x, _ = build()
+    model.temperature.fill_(value)
+    cause = f"{_UNUSABLE}{value}"
+    if value == 1e-40:
+        cause = r"dividing by the model's temperature \(.*\) overflows torch\.float32"
+    for call, use in ((model.predict, "predict"), (model, "call forward")):
+        with pytest.raises(
+            ValueError, match=rf"^Cannot {use}: {cause}{_REPAIR}{use}\.$"
+        ):
+            call(x)
+    model.temperature = torch.ones(1, device=model.device)
+    assert_valid_prediction(model.predict(x), len(x), CLASSES)
+
+
+@pytest.mark.parametrize("build", _SCALED, ids=["protonet", "gp"])
+def test_a_temperature_float32_cannot_hold_is_refused_after_a_cast(build) -> None:
+    """A model trained under a float64 default dtype with init_temperature 1e300 and
+    cast with float() has an infinite temperature, which predict refuses naming the
+    repair; following it, the model predicts."""
+    with golden_dtype():
+        model, x, _ = build(init_temperature=1e300)
+    model.float()
+    with pytest.raises(ValueError, match=rf"^Cannot predict: {_UNUSABLE}inf{_REPAIR}"):
+        model.predict(x.float())
+    model.temperature = torch.ones(1, device=model.device)
+    assert_valid_prediction(model.predict(x.float()), len(x), CLASSES)
+
+
+@pytest.mark.parametrize("build", _SCALED, ids=["protonet", "gp"])
+def test_calibration_refuses_a_temperature_it_cannot_start_from(build) -> None:
+    """Calibration refuses a NaN temperature before anything changes, naming the
+    repair; following it, the model calibrates."""
+    model, x, y = build()
+    model.temperature.fill_(math.nan)
+    with pytest.raises(
+        ValueError, match=rf"^Cannot calibrate: {_UNUSABLE}nan{_REPAIR}calibrate\.$"
+    ):
+        _calibrate(model, x, y)
+    assert bool(model.temperature.isnan().all())
+    model.temperature = torch.ones(1, device=model.device)
+    _calibrate(model, x, y)
+    assert model.temperature.item() >= MIN_TEMPERATURE
+
+
+@pytest.mark.parametrize("build", [quick_protonet, quick_gp], ids=["protonet", "gp"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=str)
+def test_a_half_cast_keeps_the_temperature_in_float32(build, dtype) -> None:
+    """A model built with init_temperature 1e5, which float16 cannot hold, and cast
+    to float16 or bfloat16 keeps its temperature as float32 1e5 and predicts."""
+    model, x, _ = build(init_temperature=1e5)
+    model.to(dtype)
+    assert model.temperature.dtype == torch.float32
+    assert model.temperature.item() == 1e5
+    assert_valid_prediction(model.predict(x.to(dtype)), len(x), CLASSES)
+
+
+@pytest.mark.parametrize("build", [quick_protonet, quick_gp], ids=["protonet", "gp"])
+@pytest.mark.parametrize(
+    "dtype, kept",
+    [(torch.complex64, torch.float32), (torch.complex128, torch.float64)],
+    ids=["complex64", "complex128"],
+)
+def test_a_complex_cast_keeps_the_temperature_real(build, dtype, kept) -> None:
+    """A model cast to complex64 or complex128 keeps its temperature of 1.0 as a
+    float32 or float64 tensor."""
+    model = build()[0].to(dtype)
+    assert model.temperature.dtype == kept
+    assert model.temperature.item() == 1.0
+
+
+@pytest.mark.parametrize(
+    "cls, sizes", [(eq.EquineProtonet, (CLASSES,)), (eq.EquineGP, (CLASSES, CLASSES))]
+)
+def test_an_init_temperature_float16_rounds_to_infinity_builds_float32(cls, sizes):
+    """Under a float16 default dtype, init_temperature 65519.999 (infinite in float16
+    when rounded through float32) builds a float32 temperature of 65520."""
+    with golden_dtype(torch.float16):
+        model = cls(
+            BasicEmbeddingModel(FEATURES, CLASSES), *sizes, init_temperature=65519.999
+        )
+    assert model.temperature.dtype == torch.float32
+    assert model.temperature.item() == 65520.0
+
+
+def test_the_temperature_division_refuses_only_an_overflow_of_finite_values() -> None:
+    """``_divided_by_temperature`` divides NaN and infinite values without refusing
+    them, refuses a finite value whose quotient overflows, and refuses a temperature
+    of -0.5, None, a complex one or one of shape (1, 1), naming the repair."""
+    from equine.utils import _divided_by_temperature
+
+    values = torch.tensor([[math.inf, math.nan, 3e38]])
+    quotient = _divided_by_temperature(values, torch.full((1,), 2.0), "predict")
+    assert torch.equal(quotient[0, ::2], torch.tensor([math.inf, 1.5e38]))
+    with pytest.raises(
+        ValueError, match=r"^Cannot predict: .* temperature \(0\.5\) overflows"
+    ):
+        _divided_by_temperature(values, torch.full((1,), 0.5), "predict")
+    for temperature, held in [
+        (torch.full((1,), -0.5), "a tensor of dtype float32 holding -0.5"),
+        (None, "a NoneType"),
+        (
+            torch.ones(1, dtype=torch.complex64),
+            r"a tensor of dtype complex64 and shape \(1,\)",
+        ),
+        (torch.ones(1, 1), r"a tensor of dtype float32 and shape \(1, 1\)"),
+    ]:
+        with pytest.raises(ValueError, match=f"but it is {held}; assign a temperature"):
+            _divided_by_temperature(torch.ones(1, 3), temperature, "predict")
+
+
+def test_an_accepted_temperature_division_reads_the_device_once(monkeypatch):
+    """An accepted float32 call of ``_divided_by_temperature`` reads one value from
+    the device (one ``Tensor.__bool__`` or ``Tensor.item``) and returns
+    ``values / temperature``."""
+    from equine.utils import _divided_by_temperature
+
+    reads = []
+    for name in ("__bool__", "item"):
+        read = getattr(torch.Tensor, name)
+        monkeypatch.setattr(
+            torch.Tensor, name, lambda t, n=name, f=read: reads.append(n) or f(t)
+        )
+    values, temperature = torch.ones(2, 3), torch.full((1,), 0.5)
+    quotient = _divided_by_temperature(values, temperature, "predict")
+    monkeypatch.undo()
+    assert len(reads) == 1
+    assert torch.equal(quotient, values / temperature)
 
 
 @pytest.mark.parametrize(

@@ -860,7 +860,7 @@ def test_range_and_finiteness(kind, rows, scale, dtype, cov_type, hot, rate):
         except ValueError as error:
             assert_refusal(error)
         assert all(t.isfinite().all() for t in stored_tensors(model).values())
-        assert model.temperature >= 1e-3
+        assert model.temperature.item() >= 1e-3
         for query in (x, x[:1], -x, x * 1e30, torch.zeros_like(x)):
             try:
                 assert_valid(model.predict(query), len(query), CLASSES)
@@ -872,6 +872,24 @@ RANGE_AND_FINITENESS = {
     "gp-inputs-scaled-1e30": ("gp", 11, 1e30, F32, UNIT, 1.0, 0.01),
     "protonet-full-cov-bfloat16": ("protonet", 14, 1.0, BF16, FULL, 1.0, 0.01),
     "protonet-inputs-scaled-1e-6": ("protonet", 14, 1e-6, F32, UNIT, 1.0, 0.01),
+    "protonet-bfloat16-calibration-floor": (
+        "protonet",
+        14,
+        1.0,
+        BF16,
+        DIAGONAL,
+        1.0,
+        5.0,
+    ),
+    "gp-float16-init-temperature": (
+        "gp",
+        14,
+        1.0,
+        torch.float16,
+        UNIT,
+        65519.999,
+        0.01,
+    ),
 }
 test_range_and_finiteness_defects = defects(
     test_range_and_finiteness, RANGE_AND_FINITENESS
@@ -972,6 +990,7 @@ def test_file_robustness(kind, where, value, fault):
 FILE_ROBUSTNESS = {
     "io-error-while-opening": ("gp", 0, None, True),
     "gp-num-data-none": ("gp", "num_data", None, False),
+    "gp-temperature-1e-40": ("gp", "temperature", torch.full((1,), 1e-40), False),
 }
 test_file_robustness_defects = defects(test_file_robustness, FILE_ROBUSTNESS)
 

@@ -24,7 +24,7 @@ from torchmetrics.classification import (
 
 from . import _model_file
 from ._model_file import EQUINE_FORMAT_VERSION
-from .equine import MIN_TEMPERATURE, Equine, _eval_mode
+from .equine import MIN_TEMPERATURE, Equine, _eval_mode, _temperature_dtype
 from .equine_output import EquineOutput
 from .registry import (
     _check_plain,
@@ -1116,47 +1116,96 @@ def _require_stored_support(support: Any, update_support: str) -> None:
         ) from err
 
 
+_TEMPERATURE_REPAIR = (
+    f"assign a temperature of at least {MIN_TEMPERATURE}, such as "
+    "model.temperature = torch.ones(1, device=model.device)"
+)
+
+
 def _checked_temperature(
-    checkpoint: Mapping[str, Any], saving: bool = False
+    checkpoint: Mapping[str, Any], use: str | None = None
 ) -> torch.Tensor:
     """
-    A checkpoint's ``temperature``: a floating-point tensor of shape (1,) holding a
-    finite value above 0, with a ``settings["init_temperature"]`` that, when it is
-    a number, is finite and above 0. A missing temperature or any other value is
-    refused with a ValueError whose repair is for a model file, or, with
-    ``saving``, for the model being saved.
+    A checkpoint's ``temperature``, cast to ``_temperature_dtype`` of its dtype: a
+    floating-point tensor of shape (1,) holding a finite value above 0, with a
+    ``settings["init_temperature"]`` that, when it is a number, is finite and above
+    0. A missing temperature or any other value is refused with a ValueError whose
+    repair is for a model file, or, with ``use`` (such as ``"save"`` or
+    ``"predict"``), for the model ``use`` is called on.
     """
     value = checkpoint.get("temperature")
     settings = checkpoint.get("settings")
     initial = settings.get("init_temperature") if isinstance(settings, dict) else 1.0
     number = _finite_float(initial) if type(initial) in (int, float) else 1.0
-    rule, calibrate = None, ", or calibrate it again"
+    rule, repair = None, _TEMPERATURE_REPAIR
     if isinstance(value, torch.Tensor):
         held = f"a tensor of dtype {str(value.dtype).removeprefix('torch.')}"
         if not (value.is_floating_point() and value.shape == (1,)):
             held += f" and shape {tuple(value.shape)}"
-        elif not bool(torch.isfinite(value).all() & (value > 0).all()):
+        elif not 0 < value.item() < math.inf:
             held += f" holding {value.item()}"
         elif number is None or number <= 0:
             shown = repr(initial) if isinstance(initial, float) else "an int"
             rule = (
                 f"init_temperature must be a finite number above 0, but it is {shown}"
             )
-            calibrate = ""
+            repair = (
+                "build the model with an init_temperature of at least "
+                f"{MIN_TEMPERATURE}"
+            )
         else:
-            return value
+            return value.to(_temperature_dtype(value.dtype))
     else:
         held = _shown(value) if "temperature" in checkpoint else "missing"
     rule = rule or (
         "temperature must be a floating-point tensor of shape (1,) holding a finite "
         f"value above 0, but it is {held}"
     )
-    if saving:
-        raise ValueError(
-            f"Cannot save: the model's {rule}; build the model with an "
-            f"init_temperature of at least {MIN_TEMPERATURE}{calibrate}, then save."
-        )
+    if use:
+        raise ValueError(f"Cannot {use}: the model's {rule}; {repair}, then {use}.")
     raise ValueError(f"Model file's {rule}; {_model_file._FILE_CHANGED}")
+
+
+def _divided_by_temperature(
+    values: torch.Tensor, temperature: torch.Tensor, use: str
+) -> torch.Tensor:
+    """``values / temperature`` for ``use``. A temperature ``_checked_temperature``
+    refuses, and a quotient that is NaN or infinite where ``values`` is finite, are
+    refused with a ValueError naming the repair."""
+    if not (
+        isinstance(temperature, torch.Tensor)
+        and temperature.is_floating_point()
+        and temperature.shape == (1,)
+    ):
+        _checked_temperature({"temperature": temperature}, use)
+    quotient = values / temperature
+    # Finite only when every quotient is finite and 0 < temperature < inf.
+    if not bool(torch.isfinite(quotient.sum() + temperature.log())):
+        _checked_temperature({"temperature": temperature}, use)
+        if bool((torch.isfinite(values) & ~torch.isfinite(quotient)).any()):
+            raise ValueError(
+                f"Cannot {use}: dividing by the model's temperature "
+                f"({temperature.item()}) overflows {quotient.dtype}; "
+                f"{_TEMPERATURE_REPAIR}, then {use}."
+            )
+    return quotient
+
+
+def _initial_temperature(value: object, name: str = "init_temperature") -> torch.Tensor:
+    """``value`` as the (1,) CPU temperature a model starts from, in
+    ``_temperature_dtype`` of the default dtype. A value that is not a float (an int
+    or a bool is refused) of at least ``MIN_TEMPERATURE`` that this dtype holds as a
+    finite value is refused with a ValueError that calls it ``name``."""
+    dtype = _temperature_dtype(torch.get_default_dtype())
+    if isinstance(value, float) and value >= MIN_TEMPERATURE:
+        built = torch.tensor([value], dtype=dtype, device="cpu")
+        if math.isfinite(built.item()):
+            return built
+    raise ValueError(
+        f"{name} must be a float from {MIN_TEMPERATURE} to the largest finite value "
+        f"of {dtype}, not an int or a bool, such as 1.0, which leaves the outputs "
+        f"unscaled; got {_truncate(repr(value), 80)}."
+    )
 
 
 def _finite_float(value: Any) -> float | None:
@@ -1254,25 +1303,15 @@ def _require_init_arguments(
     ValueError
         If ``embedding_model`` is not a ``torch.nn.Module``; ``init_temperature``
         is not a float (an int or a bool is refused) of at least ``MIN_TEMPERATURE``
-        that the default dtype holds as a finite value; ``device`` is not the name of
-        a device this machine has (see ``_require_device``); or ``feature_names`` or
+        that float32 (float64 under a float64 default dtype) holds as a finite value
+        (see ``_initial_temperature``); ``device`` is not the name of a device this
+        machine has (see ``_require_device``); or ``feature_names`` or
         ``label_names`` is not None or a list of strings.
     """
     _require_instance(
         embedding_model, torch.nn.Module, "embedding_model", _MODULE_EXAMPLE
     )
-    value = init_temperature
-    if not (
-        isinstance(value, float)
-        and value >= MIN_TEMPERATURE
-        and bool(torch.isfinite(torch.tensor(value, device="cpu")))
-    ):
-        raise ValueError(
-            f"init_temperature must be a float from {MIN_TEMPERATURE} to the largest "
-            f"finite value of the default dtype ({torch.get_default_dtype()}), not an "
-            "int or a bool, such as 1.0, which leaves the outputs unscaled; got "
-            f"{_truncate(repr(value), 80)}."
-        )
+    _initial_temperature(init_temperature)
     _require_device({"device": device}, what="device")
     _require_names(feature_names, "feature_names")
     _require_names(label_names, "label_names")

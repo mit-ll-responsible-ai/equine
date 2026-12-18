@@ -1011,6 +1011,60 @@ def test_a_bfloat16_gp_computes_ood_scores_in_float32() -> None:
     assert bool(((scores >= 0) & (scores <= 1)).all())
 
 
+def test_a_float16_gp_at_the_temperature_floor_predicts() -> None:
+    """A float16 GP built with init_temperature 1e-3, whose logits divided by it
+    overflow float16, predicts valid float16 values; its forward returns float32
+    logits."""
+    y = torch.arange(256) % 2
+    x = 0.1 * torch.randn(256, 4) + 4.0 * y[:, None]
+    model = eq.EquineGP(torch.nn.Linear(4, 4), 4, 2, init_temperature=1e-3).half()
+    model.train_model(
+        torch.utils.data.TensorDataset(x.half(), y),
+        torch.nn.CrossEntropyLoss(),
+        torch.optim.Adam(model.parameters(), lr=0.05, eps=1e-4),
+        num_epochs=20,
+        batch_size=32,
+    )
+    out = model.predict(x.half())
+    assert out.classes.dtype == out.ood_scores.dtype == torch.float16
+    assert_valid_prediction(out, len(x), 2)
+    assert model(x.half()).dtype == torch.float32
+
+
+def test_a_float16_gp_with_a_float16_temperature_predicts_in_float32() -> None:
+    """A float16 GP given a float16 temperature of 0.5 predicts the float32 softmax
+    of its logits divided by the temperature, and the float32 entropy ratio of that
+    softmax as its OOD scores, both cast to float16."""
+    model, x, _ = quick_gp()
+    model.half().eval()
+    model.temperature = torch.full((1,), 0.5, dtype=torch.float16)
+    out = model.predict(x.half())
+    with torch.no_grad():
+        logits, _ = model._forward_with_embeddings(x.half())
+    expected = torch.softmax(logits.float() / model.temperature.float(), dim=1)
+    entropy = torch.special.entr(expected).sum(1)
+    uniform = torch.special.entr(torch.ones(CLASSES) / CLASSES).sum()
+    assert torch.equal(out.classes, expected.half())
+    assert torch.equal(out.ood_scores, (entropy / uniform).clamp(0, 1).half())
+
+
+def test_a_training_mode_forward_refuses_the_temperature_before_the_laplace_head():
+    """In training mode, forward refuses a NaN temperature naming the repair before
+    the Laplace head takes in the batch: ``seen_data`` and the precision are
+    unchanged, and after the repair the same call runs."""
+    model, x, _ = quick_gp()
+    model.train()
+    model.model.reset_precision_matrix()
+    model.temperature.fill_(math.nan)
+    seen, precision = model.model.seen_data.clone(), model.model.precision.clone()
+    with pytest.raises(ValueError, match=r"^Cannot call forward: .* holding nan; "):
+        model(x)
+    assert torch.equal(model.model.seen_data, seen)
+    assert torch.equal(model.model.precision, precision)
+    model.temperature = torch.ones(1, device=model.device)
+    assert model(x).shape == (len(x), CLASSES)
+
+
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_a_gp_cast_to_bfloat16_after_training_predicts(seed) -> None:
     """A trained GP with 1,024 random features cast to bfloat16 keeps its precision

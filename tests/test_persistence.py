@@ -516,6 +516,21 @@ def test_the_temperature_round_trips_in_its_dtype(tmp_path, cls, kwargs) -> None
 
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=str)
+def test_a_half_temperature_in_a_file_loads_as_float32(tmp_path, train, cls, dtype):
+    """A file whose temperature is float16 or bfloat16 loads its value as a float32
+    temperature."""
+    model, _ = train(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    stored = torch.full((1,), 1e-3, dtype=dtype)
+    _rewrite(path, temperature=stored)
+    for loaded in (cls.load(path), eq.load_equine_model(path)):
+        assert loaded.temperature.dtype == torch.float32
+        assert torch.equal(loaded.temperature, stored.float())
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
 def test_a_file_temperature_that_save_does_not_write_is_refused(
     tmp_path, train, cls
 ) -> None:
@@ -607,18 +622,20 @@ def test_a_file_descriptor_given_as_the_path_is_refused_unread(
 @pytest.mark.parametrize("train, cls", TRAINERS)
 def test_save_refuses_a_temperature_load_refuses(tmp_path, train, cls) -> None:
     """A model whose temperature is 0, -1 or NaN, or whose init_temperature is set
-    to -1, is refused by save, naming the repair, and nothing is written."""
+    to -1, is refused by save, naming the repair, and nothing is written; given the
+    temperature the repair names, it saves."""
     path = tmp_path / "m.eq"
     for temperature in (0.0, -1.0, float("nan")):
-        model, _ = train(BasicEmbeddingModel(6, 3))
-        model.temperature.fill_(temperature)
+        refused, _ = train(BasicEmbeddingModel(6, 3))
+        refused.temperature.fill_(temperature)
         with pytest.raises(
             ValueError,
             match=r"Cannot save: the model's temperature must be .* holding "
-            rf"{model.temperature.item()}; build the model with an init_temperature "
-            "of at least 0.001, or calibrate it again",
+            rf"{refused.temperature.item()}; assign a temperature of at least 0\.001, "
+            r"such as model\.temperature = torch\.ones\(1, device=model\.device\), "
+            r"then save\.$",
         ):
-            model.save(str(path))
+            refused.save(str(path))
         assert list(tmp_path.iterdir()) == []
     model, _ = train(BasicEmbeddingModel(6, 3))
     model.init_temperature = -1.0
@@ -630,6 +647,9 @@ def test_save_refuses_a_temperature_load_refuses(tmp_path, train, cls) -> None:
     ):
         model.save(str(path))
     assert list(tmp_path.iterdir()) == []
+    refused.temperature = torch.ones(1, device=refused.device)
+    refused.save(str(path))
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])

@@ -326,8 +326,9 @@
   support's classes hold examples of different shapes, and `save()` refuses
   such a model, naming the class, writing nothing; EQUINE 0.1.8 saved and
   loaded one whose embedding model read both shapes.
-- A loaded model keeps its calibrated temperature in its own dtype and reports
-  the `init_temperature` it was built with. `save()` stores the temperature as a
+- A loaded model keeps its calibrated temperature, in float32 or float64 (a
+  file's float16 or bfloat16 temperature loads as float32), and reports the
+  `init_temperature` it was built with. `save()` stores the temperature as a
   tensor and `settings["init_temperature"]` as the constructor's value; EQUINE
   0.1.8 stored only the calibrated value, as `init_temperature`, so a loaded
   model rebuilt its temperature in the default dtype and reported the calibrated
@@ -544,9 +545,14 @@
   labels are read once before training, without drawing from the global random
   number generator.
 - `EquineGP` and `EquineProtonet` refuse an `init_temperature` below 1e-3, NaN,
-  or too large for the default dtype, where EQUINE 0.1.8 built models that
-  predicted NaN or, below 0, reversed the class ranking. Loading still accepts a
-  file's `init_temperature` below 1e-3; `save()` and loading refuse one that is
+  or too large for float32 (float64 under a float64 default dtype), where EQUINE
+  0.1.8 built models that predicted NaN or, below 0, reversed the class ranking.
+  `EquineProtonet.train_model` with `use_temperature`, which restarts the
+  temperature from `init_temperature`, refuses the same values before anything
+  changes, naming `model.init_temperature`; EQUINE 0.1.8 restarted from any
+  value. Loading still accepts a file's `init_temperature` below 1e-3, so a
+  model loaded from such a file needs `model.init_temperature = 1.0` before
+  `train_model` with `use_temperature`; `save()` and loading refuse one that is
   not finite and above 0.
 - `brier_score`, `brier_skill_score`, `expected_calibration_error`,
   `generate_model_metrics` and `generate_model_summary` refuse labels that are
@@ -589,6 +595,9 @@
 - `save()` and the class loaders `EquineGP.load` and `EquineProtonet.load` take
   a `pathlib.Path` or another `os.PathLike` path with contracts on, as under
   `python -O`; with EQUINE 0.1.8 their type hints made beartype refuse one.
+- `EquineGP.forward` on a float16 or bfloat16 model returns float32 logits,
+  which do not overflow at a temperature of 1e-3; EQUINE 0.1.8 returned logits
+  in the model's dtype.
 
 ### Deprecated
 - `equine.upgrade`: it converts files saved by EQUINE 0.1.x in this release and
@@ -849,7 +858,34 @@
 - `EquineProtonet.calibrate_temperature` and `EquineGP.calibrate_model` could
   drive the temperature to zero or below with more epochs or a larger
   learning rate, which reverses every class ranking. Both now keep it at or
-  above 1e-3.
+  above 1e-3, in a bfloat16 model too, whose temperature is float32. A float16
+  model's `calibration_lr` is limited by float32's largest value, the dtype of
+  its temperature.
+- The temperature is float32, or float64 in a float64 or complex128 model,
+  whatever the model's dtype: when the model is built (also under a float16 or
+  bfloat16 default dtype), after a cast such as `half()` or
+  `to(torch.complex64)`, when `EquineProtonet.train_model` restarts it, and when
+  a model is loaded; a float16 or bfloat16 model's file holds a float32
+  temperature. EQUINE 0.1.8 kept it in the model's dtype: `half()` made an
+  `EquineGP`'s temperature of 1e5 infinite, so every prediction was uniform,
+  and its float16 logits divided by a temperature of 1e-3 overflowed to NaN
+  probabilities; float16 calibration made an `EquineProtonet`'s temperature
+  NaN, since Adam's eps of 1e-8 is 0 in float16; and a complex cast made it
+  complex. A float16 or bfloat16 model's `predict`, and
+  `EquineProtonet.forward`, still return the model's dtype.
+- `predict` and `forward` of an `EquineGP`, and of an `EquineProtonet` with
+  `use_temperature`, refuse a temperature that is not a floating-point tensor
+  of shape (1,) holding a finite value above 0, or one by which the distances
+  or logits overflow, with `ValueError` naming the repair
+  (`model.temperature = torch.ones(1, device=model.device)`); EQUINE 0.1.8
+  predicted with it, returning NaN probabilities and OOD scores, uniform
+  probabilities for an infinite temperature, or reversed class rankings for a
+  negative one. In training mode, `EquineGP.forward` refuses a temperature that
+  is not such a tensor before it adds the batch to the precision matrix.
+  `calibrate_temperature` and
+  `calibrate_model` refuse such a temperature before they start, and
+  `EquineProtonet.calibrate_temperature` refuses an epoch that makes it NaN or
+  infinite and restores it, as `EquineGP.calibrate_model` does.
 - With `relative_mahal=False` and a temperature, `EquineProtonet` scored OOD
   on temperature-scaled distances against outlier-score KDEs fitted on
   unscaled ones, so changing the temperature moved the OOD scores (#279).

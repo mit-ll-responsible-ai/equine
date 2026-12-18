@@ -7,16 +7,15 @@ import equine as eq
 
 
 def test_the_inverse_of_the_precision_matrix_is_exactly_symmetric(monkeypatch) -> None:
-    """With torch.cholesky_inverse returning a result that differs from its transpose
-    in the last bits (as on CUDA), the inverse of a symmetric positive-definite matrix
-    is exactly symmetric and still its inverse."""
+    """With torch.cholesky_inverse returning its result with each entry above the
+    diagonal moved one step up with torch.nextafter, the inverse of a symmetric
+    positive-definite matrix is exactly symmetric and still its inverse."""
     inverse = torch.cholesky_inverse
 
     def rounded(u: torch.Tensor) -> torch.Tensor:
         inv = inverse(u)
-        eps = torch.finfo(inv.dtype).eps
-        skew = torch.triu(torch.ones_like(inv), 1) * inv.abs().max() * eps
-        return inv + skew - skew.mT
+        upper = torch.triu(torch.ones_like(inv, dtype=torch.bool), 1)
+        return torch.where(upper, torch.nextafter(inv, inv.new_tensor(torch.inf)), inv)
 
     monkeypatch.setattr(torch, "cholesky_inverse", rounded)
     torch.manual_seed(0)

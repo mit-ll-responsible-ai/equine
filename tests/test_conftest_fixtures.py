@@ -18,8 +18,6 @@ from conftest import available_devices
 RNG_INNER_TEST = """\
 import torch
 
-STATES = []
-
 
 def rng_state():
     if DEVICE == "cpu":
@@ -27,13 +25,19 @@ def rng_state():
     return torch.get_device_module(DEVICE).get_rng_state()
 
 
-def test_reseeds():
-    STATES.append(rng_state())
+def starts_from_seed_0_then_reseeds():
+    state = rng_state()
+    torch.manual_seed(0)
+    assert torch.equal(state, rng_state()), "the test did not start from seed 0"
     torch.manual_seed(1234)
 
 
-def test_starts_from_the_first_tests_state():
-    assert torch.equal(rng_state(), STATES[0]), "the RNG state was not restored"
+def test_first():
+    starts_from_seed_0_then_reseeds()
+
+
+def test_second():
+    starts_from_seed_0_then_reseeds()
 """
 
 STRAY_INNER_TEST = """\
@@ -96,16 +100,12 @@ def _run_inner_session(cwd: Path, report: Path) -> tuple[dict, str]:
         for device in available_devices()
     ],
 )
-def test_the_fixture_restores_the_rng_state_a_test_reseeds(device, tmp_path) -> None:
-    """An inner session runs a test that reseeds torch, then a test that reads
-    ``device``'s RNG state. The second test sees the state the first one
-    started from."""
+def test_every_test_starts_from_seed_0(device, tmp_path) -> None:
+    """An inner session runs two tests that each find ``device``'s RNG state at
+    ``torch.manual_seed(0)``'s, then reseed torch."""
     (tmp_path / "test_inner.py").write_text(f"DEVICE = {device!r}\n" + RNG_INNER_TEST)
     outcomes, output = _run_inner_session(tmp_path, tmp_path / "report.xml")
-    assert outcomes == {
-        "test_reseeds": [],
-        "test_starts_from_the_first_tests_state": [],
-    }, output
+    assert outcomes == {"test_first": [], "test_second": []}, output
 
 
 def test_the_guard_checks_the_directory_the_session_started_in(tmp_path) -> None:

@@ -37,6 +37,7 @@ from .utils import (
     _embedding_checkpoint,
     _get_shuffle_idxs_by_class,
     _input_to_model,
+    _int_label,
     _load_checkpoint_for_device,
     _plain_names,
     _plain_train_summary,
@@ -61,6 +62,7 @@ from .utils import (
     _require_stored_support,
     _require_support,
     _require_whole_number_labels,
+    _restored_on_failure,
     _support_from_file,
     _train_summary_from_file,
     _unembedded_support,
@@ -265,9 +267,10 @@ _KEPT_DTYPES: dict[str, Callable[[torch.dtype], torch.dtype]] = dict.fromkeys(
 
 def _sync_seen_count(module: "_Laplace", incompatible_keys: Any) -> None:
     """``load_state_dict`` post hook: the Python ``_seen_count`` follows the loaded
-    ``seen_data``, and ``_wide`` is dropped."""
+    ``seen_data``, ``_wide`` is dropped and ``recompute_covariance`` is set."""
     module._seen_count = int(module.seen_data)
     module._wide = None
+    module.recompute_covariance = True
 
 
 class _Laplace(torch.nn.Module):
@@ -597,7 +600,14 @@ class _Laplace(torch.nn.Module):
             self._seen_count += rows
         else:
             if self._seen_count <= self.num_data - self.train_batch_size:
-                raise RuntimeError("Not seen sufficient data for precision matrix")
+                raise RuntimeError(
+                    f"seen_data ({self._seen_count}) is not above num_data "
+                    f"({self.num_data}) minus train_batch_size "
+                    f"({self.train_batch_size}); train the model with train_model. "
+                    "load_state_dict copies seen_data, not num_data or "
+                    "train_batch_size: copy a trained EquineGP with save and "
+                    "EquineGP.load."
+                )
 
             if self.recompute_covariance:
                 self._refresh_covariance()
@@ -1805,7 +1815,8 @@ class EquineGP(Equine):
         ------
         ValueError
             If the embedding model is not a registered architecture or raises on the
-            first example of a class of the support, the support's classes hold
+            first example of a class of the support, a label of the support is not a
+            class index, the support's classes hold
             examples of different shapes, the model holds a value a model file does
             not store (see ``equine._model_file``),
             its ``train_summary`` is not a dictionary with a string ``modelType``,
@@ -1827,6 +1838,13 @@ class EquineGP(Equine):
             raise RuntimeError(
                 "The model has not been trained; call train_model before save."
             )
+        for label in self.support:
+            if _int_label(label) not in range(self.num_outputs):
+                raise _model_file._cannot_save(
+                    f"the support's label {_truncate(repr(label), 40)}",
+                    f"is not a class index (0 to {self.num_outputs - 1}); refit the "
+                    "support with EquineGP.update_support",
+                )
         _require_embedded_support(
             self.embedding_model, self.support, self.device, "EquineGP.update_support"
         )
@@ -1897,7 +1915,8 @@ class EquineGP(Equine):
 
         Loading runs no code from the file: it is a safetensors file (see
         ``utils.load_checkpoint``) and the embedding model is rebuilt from its recipe
-        through the architecture registry.
+        through the architecture registry. ``support_embeddings`` and ``prototypes``
+        are computed from the file's support with the file's weights.
 
         Parameters
         ----------
@@ -1910,7 +1929,8 @@ class EquineGP(Equine):
             Keyword-only. Use this module as the embedding architecture instead
             of rebuilding it from the file's recipe; the file's weights are
             loaded into it, and its floating-point tensors take their stored
-            dtypes.
+            dtypes. A load that raises leaves its tensors, their ``.grad`` and its
+            modes as they were; what its ``set_extra_state`` wrote stays.
 
         Returns
         -------
@@ -1945,7 +1965,8 @@ class EquineGP(Equine):
             unless the model's parameters are complex.
         """
         model_save = _load_checkpoint_for_device(path, device)
-        return cls._from_checkpoint(model_save, device, embedding_model=embedding_model)
+        with _restored_on_failure(embedding_model):
+            return cls._from_checkpoint(model_save, device, embedding_model)
 
     @classmethod
     def _from_checkpoint(

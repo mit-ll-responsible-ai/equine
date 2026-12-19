@@ -190,8 +190,9 @@
   on a machine without one.
 - **Model files no longer embed executable code** (#191). `save()`
   stores the embedding model as a recipe (the name of a registered architecture
-  plus its constructor arguments) and a `state_dict`. Register your embedding
-  class once:
+  plus its constructor arguments) and a `state_dict`, and the dtypes of its
+  floating buffers outside the `state_dict`, which loading gives the rebuilt
+  module's buffers of those names. Register your embedding class once:
 
   ```python
   @equine.embedding_architecture("myproject.encoder")
@@ -211,8 +212,14 @@
   casts its input to, if a model file stores that dtype. Loading refuses an
   `input_example` that is not a tensor of zero rows (shape `(0, ...)`) of a
   dtype a model file stores, or one that is complex while the model's
-  parameters are real. Values JSON does not hold (tuples, dict keys that are
-  not strings, NaN and infinities, `OrderedDict` and its module versions,
+  parameters are real. A file whose embedding model has float64, float32, float16
+  or bfloat16 buffers outside its `state_dict` also stores
+  `embedding_buffer_dtypes`, the name and dtype of each; loading refuses one that
+  is not a dict from names to those dtypes' names, and a recorded buffer in a
+  dtype that the device the model is built on lacks (float64 on MPS), naming the
+  buffer and `device='cpu'`. Values JSON does not hold
+  (tuples, dict keys that are not strings, NaN and infinities, `OrderedDict` and
+  its module versions,
   `torch.Size`) are tagged, so they load back as they were saved, and
   `utils.load_checkpoint(map_location=)` moves the tensors an `OrderedDict`'s
   module versions hold with the others. Loading reads no pickle and runs no
@@ -278,9 +285,11 @@
   plain value, a tensor, a `torch.Size` or an `OrderedDict`, and a tensor in either
   that is quantized or carries Python attributes. Dict keys must be `str` or `int`;
   in `train_summary` they may also be `float`, `bool` or `None`. It also refuses a
-  tensor anywhere in the model that is not dense or whose dtype a model file does
-  not store (only float64, float32, float16, bfloat16, complex128, complex64,
-  complex32, int64, int32, int16, int8, uint8 and bool are stored), settings, a
+  tensor anywhere in the model that is nested, not dense or of a dtype a model file
+  does not store (only float64, float32, float16, bfloat16, complex128, complex64,
+  complex32, int64, int32, int16, int8, uint8 and bool are stored), a
+  `torch.Size` with a negative or non-int size, an `OrderedDict` whose
+  `_metadata` is not a dict, settings, a
   recipe, feature and label names and a summary that need more than 4 MiB of JSON
   (a recipe whose lists contain each other many levels deep can reach it), a
   model file header longer than 12 MiB, an integer or bool tensor of the
@@ -294,8 +303,9 @@
 - Loading refuses a header other than the ones `save` writes: a header longer
   than 12 MiB, other metadata, a newer format version, JSON that is not strict
   or is larger than 4 MiB, and a stored tensor referenced from more than one
-  place or from none (all checked before any tensor is read), then malformed
-  tags, nesting deeper than `save` writes, and dict keys whose hashes repeat.
+  place or from none (all checked before any tensor is read), then a tensor of a
+  dtype `save` does not write, malformed tags, nesting deeper than `save` writes,
+  and dict keys whose hashes repeat.
   safetensors refuses tensors whose bytes overlap or run past the file. Each
   tensor is read once. Recipes or settings that describe a model larger than
   the weights stored in the file are refused too, apart from the identity head
@@ -331,7 +341,9 @@
   matrix` (under `python -O` it predicted). Loading refuses a file whose
   support's classes hold examples of different shapes, and `save()` refuses
   such a model, naming the class, writing nothing; EQUINE 0.1.8 saved and
-  loaded one whose embedding model read both shapes.
+  loaded one whose embedding model read both shapes. `model.type(dtype)` leaves
+  an `EquineGP`'s `seen_data` an int64 holding its count: the cast model
+  predicts, saves and loads.
 - A loaded model keeps its calibrated temperature, in float32 or float64 (a
   file's float16 or bfloat16 temperature loads as float32), and reports the
   `init_temperature` it was built with. `save()` stores the temperature as a

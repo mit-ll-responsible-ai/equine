@@ -159,6 +159,35 @@ def test_gp_seen_count_mirrors_the_seen_data_buffer(device, tmp_path):
     assert model.model._seen_count == int(model.model.seen_data) == 0
 
 
+@pytest.mark.parametrize("device", devices())
+@pytest.mark.parametrize(
+    "cast", ["type-bfloat16", "type-float16", "type-float64", "bfloat16", "half"]
+)
+def test_gp_seen_data_stays_an_exact_int64_through_casts(device, cast, tmp_path):
+    """A GP that has seen 2**24 + 1 rows keeps ``seen_data`` an int64 equal to
+    ``_seen_count`` through ``type``, ``bfloat16`` and ``half``; it then predicts and
+    saves, and both loaders load that count."""
+    if device == "mps" and cast == "type-float64":
+        pytest.skip("MPS has no float64")
+    model, x, _ = _gp(device)
+    model.predict(x[:5])
+    laplace, count = model.model, 2**24 + 1
+    laplace.num_data = laplace._seen_count = count
+    laplace.seen_data.fill_(count)
+    if cast.startswith("type-"):
+        model.type(getattr(torch, cast.removeprefix("type-")))
+    else:
+        getattr(model, cast)()
+    assert laplace.seen_data.dtype == torch.int64
+    assert laplace._seen_count == int(laplace.seen_data) == count
+    model.predict(x[:5])
+    path = str(tmp_path / "gp.eq")
+    model.save(path)
+    for loaded in (eq.EquineGP.load(path, device), eq.load_equine_model(path)):
+        assert loaded.model.seen_data.dtype == torch.int64
+        assert loaded.model._seen_count == int(loaded.model.seen_data) == count
+
+
 @pytest.mark.parametrize("dtype", [torch.uint8, torch.int16, torch.int32])
 def test_gp_loads_seen_data_of_another_integer_dtype_as_int64(dtype, tmp_path):
     """A ``seen_data`` stored in another integer dtype loads into the model's int64

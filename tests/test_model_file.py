@@ -13,6 +13,7 @@ import time
 from collections import OrderedDict
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 from conftest import gc_paused
@@ -50,6 +51,12 @@ def _same(expected: Any, actual: Any) -> bool:
     if isinstance(expected, (list, tuple)):
         return len(expected) == len(actual) and all(map(_same, expected, actual))
     return expected == actual
+
+
+def _odict_with_metadata(metadata: Any) -> OrderedDict:
+    value: Any = OrderedDict(a=1)
+    value._metadata = metadata
+    return value
 
 
 def _write_raw(path, header: Any, tensors=None, version: str = str(VERSION)) -> None:
@@ -227,6 +234,11 @@ def test_metadata_other_than_the_version_and_the_json_is_refused(
         ),
         ({"x": {"__size__": [-1]}}, {}, "__size__ tag"),
         ({"x": {"__size__": [True]}}, {}, "__size__ tag"),
+        (
+            {"x": {"__tensor__": "0"}},
+            {"0": torch.ones(1, dtype=torch.float8_e5m2)},
+            r"a torch.float8_e5m2 tensor, which save\(\) never writes",
+        ),
         ({"x": {"__tensor__": 0}}, {"0": torch.ones(1)}, "name is not a string"),
         ({"x": {"__tensor__": "1"}}, {"0": torch.ones(1)}, "not referenced exactly"),
         (
@@ -358,6 +370,21 @@ def test_json_too_deep_for_the_parser_is_refused(tmp_path) -> None:
         ({1, 2}, "is a set, which a model file does not store"),
         (b"bytes", "is a bytes, which a model file does not store"),
         ({(1, 2): 3}, "has a dict key of type tuple"),
+        (
+            torch.nested.nested_tensor([torch.zeros(1), torch.zeros(2)]),
+            r"is a nested tensor; store tensor.unbind\(\)",
+        ),
+        *(
+            (
+                torch.Size(sizes),
+                "has a negative or non-int size; store a list of ints",
+            )
+            for sizes in ([-1, 3], [np.int64(3)])
+        ),
+        (
+            _odict_with_metadata([1]),
+            "metadata is not a dict; set it to a dict or delete it",
+        ),
     ],
 )
 def test_values_a_model_file_does_not_store_are_refused_at_save(value, match) -> None:
@@ -610,8 +637,7 @@ def test_dict_keys_whose_hashes_repeat_are_refused_at_save() -> None:
 
 
 def test_values_nested_deeper_than_read_allows_are_refused_at_save() -> None:
-    deep: Any = OrderedDict()
-    deep._metadata = _nested(_model_file._MAX_DEPTH)
+    deep = _odict_with_metadata({"m": _nested(_model_file._MAX_DEPTH)})
     looped: list = []
     looped.append(looped)
     for value in (deep, looped):

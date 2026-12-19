@@ -1204,7 +1204,11 @@ def test_build_from_recipe_bounds_error_message_for_oversized_mlp_value(
     assert len(str(err.value)) < 1_000
 
 
-def test_build_from_recipe_bounds_error_message_for_huge_unknown_builder_name() -> None:
+def test_build_from_recipe_bounds_error_message_for_huge_unknown_builder_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The message lists the registered architectures; none are registered here.
+    monkeypatch.setattr(registry, "_REGISTRY", {})
     huge_name = "x" * 100_000
     with pytest.raises(ValueError) as err:
         registry.build_from_recipe({"builder": huge_name, "kwargs": {}})

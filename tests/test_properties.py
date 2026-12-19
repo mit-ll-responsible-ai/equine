@@ -17,6 +17,7 @@ import os
 import tempfile
 import traceback
 import typing
+from collections import OrderedDict
 from enum import Enum
 from unittest import mock
 
@@ -62,6 +63,18 @@ CONTRACT = BeartypeCallHintParamViolation if __debug__ else ()
 
 def double_embedding():
     return BasicEmbeddingModel(FEATURES, CLASSES).double()
+
+
+@eq.embedding_architecture("equine.tests.mixing")
+class Mixing(torch.nn.Linear):
+    """A linear layer whose output is multiplied by a non-persistent identity buffer."""
+
+    def __init__(self, tensor_dim: int, num_classes: int) -> None:
+        super().__init__(tensor_dim, num_classes)
+        self.register_buffer("mix", torch.eye(num_classes), persistent=False)
+
+    def forward(self, x):
+        return super().forward(x) @ self.mix
 
 
 def defects(run, rows):
@@ -320,6 +333,8 @@ OPTIONS = {
     "label_names": lists(st.text(max_size=4), CLASSES),
     # Values for the embedding's int8 buffer that int8 does not hold.
     "steps": lists(st.integers(2**7, 2**40), 2),
+    # A Mixing embedding, unless "steps" is drawn.
+    "mix": st.booleans(),
     "vis_support": st.booleans(),
     **PROTONET_OPTIONS,
 }
@@ -341,7 +356,9 @@ ASSIGNED = st.none() | st.sampled_from([*ASSIGNED, ("epsilon", 0.5)])
 # num_deep_features, num_random_features or num_outputs (index modulo 3) increased by
 # 1 (GP) ("copy"),
 # feature_names (even index) or label_names set to a string ("names"), or the train
-# summary's modelType set to "Equine" ("summary").
+# summary's modelType set to "Equine" (index modulo 4 is 0) or an entry of it set to
+# an OrderedDict whose _metadata is a list, a torch.Size with a negative size or a
+# nested tensor (1, 2 or 3) ("summary").
 FAULTS = ["state", "rows", "width", "flag", "column", "key", "embedding"]
 FAULTS += ["copy", "names", "summary"]
 FAULTS = st.sampled_from([NAN, -INF, *FAULTS])
@@ -375,7 +392,12 @@ def spoil(model, fault, index):
     if fault == "names":
         return setattr(model, ("feature_names", "label_names")[index % 2], "abcd")
     if fault == "summary":
-        model.train_summary["modelType"] = "Equine"
+        entry = OrderedDict(step=1)
+        entry._metadata = [1]
+        ragged = torch.nested.nested_tensor([torch.zeros(1), torch.zeros(2)])
+        values = ["Equine", entry, torch.Size([-1, FEATURES]), ragged]
+        key = "entry" if index % 4 else "modelType"
+        model.train_summary[key] = values[index % 4]
         return
     if isinstance(fault, str) and gp:
         return inner.reset_precision_matrix()
@@ -426,12 +448,14 @@ def test_round_trip(kind, options, assigned, refit, untrained, fault):
     predictions (a GP's support embeddings and prototypes are those load computes
     from its support with the file's weights). With a setting (refitted or not) or
     an embedding buffer assigned
-    after training it does the same. A model that refuses to save writes no file,
+    after training, or over an embedding with a non-persistent floating buffer, it
+    does the same. A model that refuses to save writes no file,
     with ValueError, or with a RuntimeError that save documents (untrained; or
     LinAlgError for a precision or covariance that does not invert)."""
     only = PROTONET_OPTIONS if kind == "gp" else ["vis_support"]
     options = {key: value for key, value in options.items() if key not in only}
     make = None
+    mix = options.pop("mix", False)
     if steps := options.pop("steps", None):
 
         @eq.embedding_architecture(f"equine.tests.steps.{next(COUNTER)}")
@@ -441,6 +465,8 @@ def test_round_trip(kind, options, assigned, refit, untrained, fault):
                 self.register_buffer("steps", torch.zeros(2, dtype=torch.int8))
 
         make = functools.partial(Steps, FEATURES, CLASSES)
+    elif mix:
+        make = functools.partial(Mixing, FEATURES, CLASSES)
     try:
         model, x, y = BUILD[kind](make, **options)
     except ValueError:
@@ -557,6 +583,39 @@ ROUND_TRIP = {
         ("summary", 0),
     ),
     "gp-model-type-of-another-class": ("gp", {}, None, False, False, ("summary", 0)),
+    "protonet-summary-metadata-a-list": (
+        "protonet",
+        {},
+        None,
+        False,
+        False,
+        ("summary", 1),
+    ),
+    "gp-summary-negative-size": ("gp", {}, None, False, False, ("summary", 2)),
+    "protonet-summary-nested-tensor": (
+        "protonet",
+        {},
+        None,
+        False,
+        False,
+        ("summary", 3),
+    ),
+    "float64-non-persistent-buffer": (
+        "protonet",
+        {"dtype": F64, "mix": True},
+        None,
+        False,
+        False,
+        None,
+    ),
+    "gp-float64-non-persistent-buffer": (
+        "gp",
+        {"dtype": F64, "mix": True},
+        None,
+        False,
+        False,
+        None,
+    ),
 }
 test_round_trip_defects = defects(test_round_trip, ROUND_TRIP)
 
@@ -958,7 +1017,8 @@ def test_support_equivalence(kind, labels, start, step):
 )
 def test_file_robustness(kind, where, value, fault):
     """A saved file with one entry (the one at the path ``where``, or number
-    ``where`` of all its entries) dropped, made NaN or replaced by ``value`` is
+    ``where`` of all its entries) dropped, made NaN or replaced by ``value`` (set
+    to ``value`` at a path the file lacks) is
     refused (a ValueError or LinAlgError that ``assert_refusal`` accepts) or loads
     into a model with a training summary, outlier KDEs of its support's labels only
     and valid predictions, by each loader; the class's loader loads what
@@ -982,7 +1042,8 @@ def test_file_robustness(kind, where, value, fault):
             *keys, key = [int(k) if k.isdigit() else k for k in where.split("/")]
             node = functools.reduce(lambda inner, k: inner.get(k, {}), keys, checkpoint)
         nan = value == "nan"
-        if not fault and (key not in node or nan and not torch.is_tensor(node[key])):
+        missing = key not in node and (nan or value == "drop")
+        if not fault and (missing or nan and not torch.is_tensor(node.get(key))):
             reject()
         if not fault and value == "drop":
             del node[key]
@@ -1022,6 +1083,18 @@ FILE_ROBUSTNESS = {
     "io-error-while-opening": ("gp", 0, None, True),
     "gp-num-data-none": ("gp", "num_data", None, False),
     "gp-temperature-1e-40": ("gp", "temperature", torch.full((1,), 1e-40), False),
+    "embedding-buffer-dtypes-a-list": (
+        "protonet",
+        "embedding_buffer_dtypes",
+        [],
+        False,
+    ),
+    "embedding-buffer-dtypes-int64": (
+        "gp",
+        "embedding_buffer_dtypes",
+        {"mix": "int64"},
+        False,
+    ),
 }
 test_file_robustness_defects = defects(test_file_robustness, FILE_ROBUSTNESS)
 

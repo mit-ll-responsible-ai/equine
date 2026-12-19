@@ -1682,6 +1682,7 @@ class EquineProtonet(Equine):
             preds = torch.softmax(torch.negative(scaled), dim=1).to(preds.dtype)
         return preds
 
+    @torch.inference_mode(False)
     def train_model(
         self,
         dataset: TensorDataset,
@@ -1795,6 +1796,8 @@ class EquineProtonet(Equine):
         is in eval mode. ``forward``, ``predict``, ``calibrate_temperature`` and
         ``save`` then refuse it until ``update_support`` or a ``train_model`` call
         returns. The weights keep the optimizer steps taken before the error.
+        Runs with autograd on under the caller's grad or inference mode, also on
+        inputs created under it (see ``Equine``).
         """
         if type(num_episodes) is not int:
             raise ValueError(
@@ -1852,7 +1855,7 @@ class EquineProtonet(Equine):
         self.validate_feature_label_names(X.shape[-1], len(labels))
 
         train_x, calib_x, train_y, calib_y = stratified_train_test_split(
-            X.detach(), Y, test_size=calib_frac
+            X.detach(), Y.detach(), test_size=calib_frac
         )
         episode_queries = 1 if num_episodes > 0 else 0
         _require_examples_per_class(
@@ -2011,6 +2014,7 @@ class EquineProtonet(Equine):
                 "update_support or train_model, or assign the value each had then."
             )
 
+    @torch.inference_mode(False)
     def calibrate_temperature(
         self,
         calib_x: torch.Tensor,
@@ -2023,6 +2027,8 @@ class EquineProtonet(Equine):
         the temperature is clamped to at least ``MIN_TEMPERATURE`` (1e-3). A call
         that raises, ``KeyboardInterrupt`` included, leaves the temperature as it
         was. ``train_model`` calls this method when ``use_temperature`` is True.
+        Runs with autograd on under the caller's grad or inference mode, also on
+        inputs created under it (see ``Equine``).
 
         Parameters
         ----------

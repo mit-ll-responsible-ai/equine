@@ -2675,6 +2675,32 @@ def test_generate_model_summary_maps_labels_through_the_support() -> None:
     assert summary["brierScore"] == pytest.approx(2 / 6)
 
 
+def test_generate_model_summary_keeps_the_computed_metrics() -> None:
+    """``train_summary`` keys named like a computed entry do not replace it; its
+    other keys follow the computed ones."""
+    model, _, _ = quick_protonet(labels=(0, 2, 5))
+    model.train_summary |= {"accuracy": 0.99, "numTestExamples": [], "note": "kept"}
+    true_y = torch.tensor([0, 0, 2, 2, 5, 5])
+    probs = torch.nn.functional.one_hot(torch.tensor([0, 0, 1, 1, 2, 1]), 3).float()
+    out = eq.EquineOutput(classes=probs, ood_scores=torch.zeros(6), embeddings=probs)
+    summary = eq.generate_model_summary(model, out, true_y)
+    computed = eq.generate_model_metrics(out, true_y, label_order=[0, 2, 5])
+    assert list(summary)[: len(computed) + 1] == [*computed, "numTestExamples"]
+    assert summary["accuracy"] == computed["accuracy"]
+    assert summary["numTestExamples"] == eq.utils.get_num_examples_per_label(true_y)
+    assert summary["note"] == "kept"
+
+
+def test_generate_model_summary_refuses_classes_that_are_not_2d() -> None:
+    model, _, _ = quick_protonet(labels=(0, 2, 5))
+    classes = torch.full((2,), 0.5)
+    out = eq.EquineOutput(
+        classes=classes, ood_scores=torch.zeros(2), embeddings=classes
+    )
+    with pytest.raises(ValueError, match=r"^eq_preds\.classes must be of shape "):
+        eq.generate_model_summary(model, out, torch.tensor([0, 2]))
+
+
 def test_generate_model_summary_of_labels_from_zero_matches_the_plain_metrics() -> None:
     model, x, y = quick_protonet(labels=(0, 1, 2))
     gen = torch.Generator().manual_seed(5)

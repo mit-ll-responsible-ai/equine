@@ -30,12 +30,28 @@ def _recording():
     return RecordingEmbedding(FEATURES, CLASSES)
 
 
-def _protonet():
-    return _protonet_with(_recording, use_temperature=True)
+def _protonet(make_embedding=_recording):
+    return _protonet_with(make_embedding, use_temperature=True)
 
 
-def _gp():
-    return _gp_with(_recording)
+def _gp(make_embedding=_recording):
+    return _gp_with(make_embedding)
+
+
+class _FailsToEval(RecordingEmbedding):
+    """A ``RecordingEmbedding`` whose ``train(False)`` raises ``RuntimeError`` while
+    ``fail_eval`` is set."""
+
+    fail_eval = False
+
+    def train(self, mode: bool = True):
+        if self.fail_eval and not mode:
+            raise RuntimeError("embedding failed")
+        return super().train(mode)
+
+
+def _fails_to_eval():
+    return _FailsToEval(FEATURES, CLASSES)
 
 
 def _assert_same_output(actual: eq.EquineOutput, expected: eq.EquineOutput) -> None:
@@ -209,20 +225,45 @@ def _update_support(model, x, y):
         model.update_support(x, y.long(), support_size=10)
 
 
-@pytest.mark.parametrize(
+_ENTRY_POINTS = pytest.mark.parametrize(
     "entry_point", [_predict, _update_support], ids=["predict", "update_support"]
 )
+
+
+@pytest.mark.parametrize("fails_in", ["forward", "train(False)"])
+@_ENTRY_POINTS
 @_MODES
 @_BUILDERS
-def test_mode_restored_when_the_entry_point_raises(build, training, entry_point):
-    """An exception inside predict/update_support still leaves the caller's mode in place."""
-    model, x, y = build()
+def test_mode_restored_when_the_entry_point_raises(
+    build, training, entry_point, fails_in
+):
+    """An exception inside predict/update_support, or from the embedding's
+    ``train(False)`` on the way in, still leaves the caller's mode in place."""
+    model, x, y = build() if fails_in == "forward" else build(_fails_to_eval)
     _set_mode(model, training)
-    model.embedding_model.fail_next = True
+    if fails_in == "forward":
+        model.embedding_model.fail_next = True
+    else:
+        model.embedding_model.fail_eval = True
     with pytest.raises(RuntimeError, match="embedding failed"):
         entry_point(model, x, y)
     _assert_mode(model, training)
     assert model.embedding_model.training is training
+
+
+@_ENTRY_POINTS
+@_BUILDERS
+def test_every_flag_is_restored_when_train_false_raises_again(build, entry_point):
+    """A frozen embedding whose ``train(False)`` raises each time it is called, also
+    when its eval mode is restored: every module keeps the caller's flag."""
+    model, x, y = build(_fails_to_eval)
+    model.train()
+    model.embedding_model.eval()
+    modes = {name: m.training for name, m in model.named_modules()}
+    model.embedding_model.fail_eval = True
+    with pytest.raises(RuntimeError, match="embedding failed"):
+        entry_point(model, x, y)
+    assert {name: m.training for name, m in model.named_modules()} == modes
 
 
 def _batchnorm_embedding() -> torch.nn.Sequential:

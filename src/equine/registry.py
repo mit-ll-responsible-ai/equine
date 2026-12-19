@@ -156,6 +156,10 @@ def _plain_hint(item: Any, allow_tensors: bool, for_constructor: bool) -> str:
     the stored value.
     """
     if type(item) in (set, frozenset):
+        try:
+            sorted(item)
+        except Exception:
+            return "use a list in a fixed order, e.g. sorted(x, key=repr)"
         return "use a sorted list, e.g. sorted(x)"
     if isinstance(item, torch.Tensor):
         exact = type(item) in (torch.Tensor, torch.nn.Parameter)

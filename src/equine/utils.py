@@ -1850,7 +1850,8 @@ def brier_score(y_hat: torch.Tensor, y_test: torch.Tensor) -> float:
     one_hot_y_test = torch.nn.functional.one_hot(
         y_test.long().to(y_hat.device), num_classes=num_classes
     )
-    bs = torch.mean(torch.sum((y_hat - one_hot_y_test) ** 2, dim=1)).item()
+    wide = y_hat.to(torch.promote_types(y_hat.dtype, torch.float32))
+    bs = torch.mean(torch.sum((wide - one_hot_y_test) ** 2, dim=1)).item()
     return bs
 
 
@@ -2392,11 +2393,17 @@ def generate_model_metrics(
         If ``true_y`` is not 1-D, not whole numbers or not one label per row of
         ``eq_preds.classes``; ``label_order`` does not name one distinct label per
         column, or ``true_y`` holds a label that is not in it; or, without
-        ``label_order``, ``true_y`` holds a label that is not a column index.
+        ``label_order``, ``true_y`` holds a label that is not a column index; or if
+        ``eq_preds.classes`` is not of shape (examples, classes).
     """
     _require_instance(eq_preds, EquineOutput, "eq_preds", "the EquineOutput of predict")
     _require_instance(label_order, (list, type(None)), "label_order", "a list or None")
     _require_same_length(eq_preds.classes, true_y, "eq_preds.classes", "true_y")
+    if eq_preds.classes.dim() != 2:
+        raise ValueError(
+            "eq_preds.classes must be of shape (examples, classes), one row of class "
+            f"probabilities per example; got shape {tuple(eq_preds.classes.shape)}."
+        )
     _require_whole_number_labels(true_y, None, "true_y")
     device = eq_preds.classes.device
     if label_order is None:
@@ -2532,13 +2539,14 @@ def generate_model_summary(
     Returns
     -------
     dict[str, Any]
-        Dictionary containing model summary.
+        Computed metrics and ``numTestExamples``, then ``train_summary`` keys they lack.
 
     Raises
     ------
     ValueError
         If ``test_y`` is not 1-D, not whole numbers, not one label per row of
-        ``eq_preds.classes``, or holds a label the model's columns do not.
+        ``eq_preds.classes``, or holds a label the model's columns do not; or if
+        ``eq_preds.classes`` is not of shape (examples, classes).
     """
     _require_instance(model, Equine, "model", "an EquineGP or EquineProtonet")
     _require_instance(eq_preds, EquineOutput, "eq_preds", "the EquineOutput of predict")
@@ -2546,7 +2554,9 @@ def generate_model_summary(
     _require_whole_number_labels(test_y, None, "test_y")
     summary = generate_model_metrics(eq_preds, test_y, label_order=model._label_order())
     summary["numTestExamples"] = get_num_examples_per_label(test_y)
-    summary.update(model.train_summary)  # union of train_summary and generated metrics
+    summary.update(
+        (key, value) for key, value in model.train_summary.items() if key not in summary
+    )
 
     return summary
 

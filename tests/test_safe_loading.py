@@ -2042,22 +2042,23 @@ def test_upgrade_removes_its_file_when_the_write_fails(tmp_path, monkeypatch) ->
 
 @pytest.mark.filterwarnings("ignore::FutureWarning")
 @pytest.mark.parametrize(
-    "where, caller",
+    "where, caller, error",
     [
-        ("open", "_require_output"),
-        ("open", "_write_checked"),
-        ("close", "_require_output"),
-        ("_create_partial", "_require_output"),
-        ("_create_partial", "_write_checked"),
+        ("open", "_require_output", KeyboardInterrupt),
+        ("open", "_write_checked", KeyboardInterrupt),
+        ("open", "_write_checked", RuntimeError),
+        ("close", "_require_output", KeyboardInterrupt),
+        ("_create_partial", "_require_output", KeyboardInterrupt),
+        ("_create_partial", "_write_checked", KeyboardInterrupt),
     ],
 )
 def test_an_interrupted_upgrade_leaves_no_file_beside_the_original(
-    tmp_path, monkeypatch, where, caller
+    tmp_path, monkeypatch, where, caller, error
 ) -> None:
-    """A KeyboardInterrupt raised as ``where`` returns, for the probe
-    (``_require_output``) or the written file (``_write_checked``), leaves the
-    original as it was and no ``.upgrading`` file, and closes the descriptor
-    ``_create_partial`` returned."""
+    """``error`` (a KeyboardInterrupt or a RuntimeError) raised as ``where`` returns,
+    for the probe (``_require_output``) or the written file (``_write_checked``),
+    leaves the original as it was and no ``.upgrading`` file, and closes the
+    descriptor ``_create_partial`` returned."""
     model, _ = _trained_protonet()
     path = tmp_path / "legacy.eq"
     _write_legacy_protonet_file(model, str(path))
@@ -2076,10 +2077,10 @@ def test_an_interrupted_upgrade_leaves_no_file_beside_the_original(
         returned.append(result)
         if where == "open":
             os.close(result)
-        raise KeyboardInterrupt
+        raise error
 
     monkeypatch.setattr(module, where, interrupted)
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(error):
         _upgrade(str(path))
 
     assert len(returned) == 1

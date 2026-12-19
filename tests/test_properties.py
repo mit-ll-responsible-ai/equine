@@ -622,20 +622,28 @@ test_round_trip_defects = defects(test_round_trip, ROUND_TRIP)
 
 @both_kinds
 @given(
-    name=st.sampled_from(["train_model", "update_support", "calibrate", "save"]),
+    name=st.sampled_from("train_model update_support calibrate save load".split()),
     count=st.integers(min_value=1),
     error=st.sampled_from([RuntimeError, ValueError, KeyboardInterrupt, MemoryError]),
     training=st.booleans(),
 )
 def test_atomicity(kind, name, count, error, training):
     """A call, in training or eval mode (a calibration in eval mode), whose
-    embedding pass number ``count`` raises, ``count`` taken modulo the number of
-    passes a clean train_model call makes, or a save whose write fails midway over
-    a good file, leaves the model and the file as they were; a failed train_model
-    may instead leave a model that refuses and names the repair. A call that the
-    failure does not reach leaves a model that predicts."""
+    embedding pass number ``count`` raises (for load, a pass of the embedding model
+    it is given), ``count`` taken modulo the number of passes a clean train_model
+    call makes, or a save over a good file whose new file raises once created (when
+    ``count`` is even) or whose write fails midway, leaves the model, the file and
+    the values of the embedding model given to load as they were; a failed
+    train_model may instead leave a model that refuses and names the repair. A call
+    that the failure does not reach leaves a model that predicts."""
 
     class HalfWriter(io.FileIO):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if count % 2 == 0:
+                self.close()
+                raise raised
+
         def write(self, data):
             super().write(data[: len(data) // 2])
             raise OSError(errno.ENOSPC, "No space left on device")
@@ -659,7 +667,9 @@ def test_atomicity(kind, name, count, error, training):
         model.save(saved)
         good, raised = open(saved, "rb").read(), error("injected")
         model.train(training and name != "calibrate")
-        before, embedding = model_state(model), model.embedding_model
+        before = model_state(model)
+        embedding = valid.get("embedding_model", model.embedding_model)
+        kept = copy.deepcopy(embedding.state_dict())
         failure = mock.patch.object(_model_file, "open", HalfWriter, create=True)
         if name != "save":
             forward = functools.partial(forward, original=embedding.forward)
@@ -669,8 +679,13 @@ def test_atomicity(kind, name, count, error, training):
             with failure:
                 function(**valid)
         except BaseException as caught:
+            if name == "load" and caught is not raised:
+                caught = caught.__cause__
             assert caught is raised or (name == "save" and isinstance(caught, OSError))
             assert_rolled_back(model, before, x, saved, name == "train_model")
+            assert name != "load" or all(
+                torch.equal(t, kept[k]) for k, t in embedding.state_dict().items()
+            )
         else:
             assert_valid(model.predict(x), len(x), CLASSES)
         assert os.listdir(folder) == ["saved.eq"]
@@ -682,6 +697,9 @@ ATOMICITY = {
     "protonet-train-last-pass-fails": ("protonet", "train_model", 0, ValueError, False),
     "gp-update-support-fails": ("gp", "update_support", 1, RuntimeError, False),
     "protonet-save-write-fails": ("protonet", "save", 1, RuntimeError, False),
+    "save-interrupted-at-open": ("protonet", "save", 2, KeyboardInterrupt, False),
+    "load-fails-in-given-embedding": ("protonet", "load", 1, ValueError, False),
+    "load-interrupted": ("protonet", "load", 1, KeyboardInterrupt, False),
 }
 test_atomicity_defects = defects(test_atomicity, ATOMICITY)
 
@@ -915,6 +933,29 @@ def test_equivariance(kind, labels):
             clone.calibrate_temperature(x[::2], new[::2])
         close(renamed.predict(x), model.predict(x), columns=columns)
         assert torch.allclose(renamed.temperature, model.temperature, rtol=1e-5)
+
+
+@both_kinds
+@given(rows=st.integers(1, 30), count=st.integers(0, 60))
+def test_one_row_per_example(kind, rows, count):
+    """With an embedding model that gives ``count`` rows for every batch, predict and
+    forward of ``rows`` examples refuse with a ValueError naming one row per example,
+    unless ``count`` is ``rows``."""
+    model, x, _ = trained(kind)
+    model.embedding_model.register_forward_hook(
+        lambda module, args, out: out[torch.arange(count) % len(out)]
+    )
+    for function in (model.predict, model.forward):
+        refused = pytest.raises(ValueError, match="one row per example")
+        with refused if count != rows else contextlib.nullcontext():
+            function(x[:rows])
+
+
+ONE_ROW = {
+    "protonet-embedding-keeps-the-first-row": ("protonet", 5, 1),
+    "gp-embedding-keeps-the-first-row": ("gp", 5, 1),
+}
+test_one_row_per_example_defects = defects(test_one_row_per_example, ONE_ROW)
 
 
 @given(
@@ -1168,25 +1209,30 @@ def distances(rows, means, covs, epsilon):
     options=st.fixed_dictionaries(COVARIANCES),
     seed=st.integers(0, 99),
     rows=st.integers(2, 30),
+    dtype=st.sampled_from([F64, F32, torch.float16, BF16]),
 )
-def test_reference(kind, options, seed, rows):
+def test_reference(kind, options, seed, rows, dtype):
     """A float64 model's stored quantities and predictions equal a NumPy reference
     within 1e-8: the Protonet's covariances and class probabilities, and its outlier
     scores, within 1e-8, between scipy's KDE integral at the reference statistic
     moved either way by 1e-6 times one plus its magnitude, for generated covariance
     settings and a support with classes of
-    different sizes; the GP's precision matrix. The Brier score, the skill score
-    and the Mahalanobis distance of generated inputs equal their definitions."""
+    different sizes; the GP's precision matrix. The Brier score and the skill score
+    of generated inputs in ``dtype`` equal their definitions on those values within
+    1e-8 (float64) or 1e-5, the skill score's uniform forecast held in ``dtype``; the
+    Mahalanobis distance of generated inputs equals its definition."""
     close = functools.partial(np.testing.assert_allclose, rtol=1e-8, atol=1e-8)
     rng = np.random.default_rng(seed)
     if kind == "utils":
         p, t = rng.dirichlet(np.ones(CLASSES), rows), rng.integers(0, CLASSES, rows)
-        y_hat, y_test = torch.tensor(p), torch.tensor(t)
+        y_hat, y_test = torch.tensor(p).to(dtype), torch.tensor(t)
+        p, uniform = y_hat.double().numpy(), torch.tensor(1 / CLASSES, dtype=dtype)
         brier, chance = (
-            ((q - np.eye(CLASSES)[t]) ** 2).sum(1).mean() for q in (p, 1 / CLASSES)
+            ((q - np.eye(CLASSES)[t]) ** 2).sum(1).mean() for q in (p, uniform.item())
         )
-        close(eq.brier_score(y_hat, y_test), brier)
-        close(eq.brier_skill_score(y_hat, y_test), 1 - brier / chance)
+        tol = dict.fromkeys(["rtol", "atol"], 1e-8 if dtype == F64 else 1e-5)
+        close(eq.brier_score(y_hat, y_test), brier, **tol)
+        close(eq.brier_skill_score(y_hat, y_test), 1 - brier / chance, **tol)
         x, root = rng.normal(size=(CLASSES, 4, rows)), rng.normal(size=(CLASSES, 4, 4))
         cov = root @ root.swapaxes(1, 2) + np.eye(4)
         nosq = eq.mahalanobis_distance_nosq(torch.tensor(x), torch.tensor(cov))
@@ -1230,6 +1276,7 @@ def test_reference(kind, options, seed, rows):
 
 
 REFERENCE = {
-    "float64-brier-skill-score": ("utils", dict.fromkeys(COVARIANCES), 0, 2),
+    "float64-brier-skill-score": ("utils", dict.fromkeys(COVARIANCES), 0, 2, F64),
+    "float16-brier-score": ("utils", dict.fromkeys(COVARIANCES), 0, 2, torch.float16),
 }
 test_reference_defects = defects(test_reference, REFERENCE)

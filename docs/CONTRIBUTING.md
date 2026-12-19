@@ -62,7 +62,7 @@ for each method.  Assuming that tests pass, then make a pull request.
 ## Continuous Integration
 There are a number of Github Actions enabled to ensure high code quality upon commiting. 
 * Tests must be added and all tests must pass (100%) before closing a pull request
-* Total coverage should be 97% or higher
+* Total coverage, rounded to `precision` decimal places in `[tool.coverage.report]` (default 0), must be at least 97% (`tox -e coverage`, CI's `coverage` job). That job measures a parallel run on Python 3.11 with an editable install; the coverage badge measures a serial run on Python 3.12 with a non-editable install on pushes to `main` (`.github/workflows/gh-pages.yml`).
 * We enforce a code style via `ruff` (formatting + linting, including import sorting) and `codespell`. If formatting issues are found, `tox -e format` usually fixes them automatically.
 * A job runs the suite with every dependency at the lowest version `pyproject.toml` allows (`tox -e floors`, which needs tox-uv). When code needs a newer release of a dependency, raise its floor.
 * A job type-checks `src/` with pyright (`tox -e pyright`): it must report no errors, and the public API must keep a 100% type-completeness score. The test suite is not type-checked.

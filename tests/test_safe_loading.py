@@ -3620,6 +3620,27 @@ def test_upgraded_protonet_file_has_no_ood_distance_and_loads_as_rmd_sqrt(
     _assert_same_predictions(model, upgraded, X)
 
 
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+def test_an_upgraded_protonet_scores_ood_without_its_temperature(tmp_path) -> None:
+    """A legacy file of a Protonet with ``use_temperature`` and a temperature of 2.0
+    loads, upgraded, as ``"rmd_sqrt"`` with the OOD scores the model gives at a
+    temperature of 1 and the class probabilities it gives at 2.0."""
+    model, X = _trained_protonet(use_temperature=True)
+    model.temperature.fill_(1.0)
+    plain = model.predict(X)
+    model.temperature.fill_(2.0)
+    path = str(tmp_path / "legacy.eq")
+    _write_legacy_protonet_file(model, path)
+    _upgrade(path)
+
+    upgraded = eq.load_equine_model(path)
+    assert upgraded.ood_distance == "rmd_sqrt"
+    out = upgraded.predict(X)
+    assert torch.equal(out.ood_scores, plain.ood_scores)
+    assert torch.equal(out.classes, model.predict(X).classes)
+    assert not torch.equal(out.classes, plain.classes)
+
+
 # ---------------------------------------------------------------------------
 # PyTorch archives that torch.load(weights_only=True) reads
 # ---------------------------------------------------------------------------

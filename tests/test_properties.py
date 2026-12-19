@@ -917,6 +917,35 @@ def test_equivariance(kind, labels):
         assert torch.allclose(renamed.temperature, model.temperature, rtol=1e-5)
 
 
+@given(
+    options=st.fixed_dictionaries(COVARIANCES),
+    temperature=st.sampled_from([0.5, 1e8]) | st.floats(1e-3, 1e8),
+)
+def test_temperature_independence(options, temperature):
+    """A trained Protonet's OOD scores are the same bits at its calibrated
+    temperature, at a generated one from 1e-3 to 1e8, at 1 and without
+    ``use_temperature``."""
+    try:
+        model, x, _ = trained("protonet", use_temperature=True, **options)
+    except ValueError:
+        reject()
+    calibrated = model.predict(x).ood_scores
+    for value in (temperature, 1.0):
+        model.temperature.fill_(value)
+        assert torch.equal(model.predict(x).ood_scores, calibrated)
+    model.use_temperature = False
+    assert torch.equal(model.predict(x).ood_scores, calibrated)
+
+
+TEMPERATURE_INDEPENDENCE = {
+    "rmd_sqrt-scaled-distances": ({"ood_distance": "rmd_sqrt"}, 0.5),
+    "ood-class-from-tied-probabilities": ({}, 1e8),
+}
+test_temperature_independence_defects = defects(
+    test_temperature_independence, TEMPERATURE_INDEPENDENCE
+)
+
+
 @both_kinds
 @given(
     rows=st.integers(1, 240),

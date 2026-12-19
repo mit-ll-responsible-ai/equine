@@ -376,16 +376,15 @@
   `use_temperature=True` the temperature still scales the class
   probabilities. OOD scores of new models differ from 0.1.8's on the same
   data and stay in [0, 1]. The new `EquineProtonet` parameter `ood_distance`
-  selects the statistic: `"rmd_sq"` (the default) or `"rmd_sqrt"` (0.1.8's,
-  including its division of the class distance by the temperature). `save`
+  selects the statistic: `"rmd_sq"` (the default) or `"rmd_sqrt"` (0.1.8's
+  difference of the distances, also computed without the temperature). `save`
   writes the setting; a model file without it, which includes every file
-  `equine.upgrade` writes from an EQUINE 0.1.x file, loads as `"rmd_sqrt"` and
-  keeps its scores. `load`
-  builds the model from the file's settings and then sets `ood_distance`, so a
-  subclass whose `__init__` does not take `ood_distance` loads files without
-  the setting; like every saved setting, a file that holds it needs a class
-  whose `__init__` takes it. The outlier-score KDEs are fitted for the
-  statistic in use: a fitted model refuses to predict or save after
+  `equine.upgrade` writes from an EQUINE 0.1.x file, loads as `"rmd_sqrt"`.
+  `load` builds the model from the file's settings and then sets
+  `ood_distance`, so a subclass whose `__init__` does not take `ood_distance`
+  loads files without the setting; like every saved setting, a file that holds
+  it needs a class whose `__init__` takes it. The outlier-score KDEs are fitted
+  for the statistic in use: a fitted model refuses to predict or save after
   `ood_distance` changes (see below), and assigning a value other than
   `"rmd_sq"` or `"rmd_sqrt"` raises `ValueError` (#210).
 - A model file with an `equine_format_version` newer than this EQUINE's is
@@ -419,11 +418,10 @@
   with another covariance than the saved one. A model file stores `epsilon`
   (EQUINE 0.1.8 did not, so the loaded model used 1e-05).
 - After a fit (`train_model`, `update_support` or `load`), assigning a new
-  value to `relative_mahal`, to `ood_distance` with `relative_mahal`, to
-  `use_temperature` with `ood_distance="rmd_sqrt"`, or to the `pred_cov_type`,
-  `ood_cov_type`, `epsilon` or (unless `pred_cov_type` is UNIT) `cov_reg_type`
-  of `model.model` (also through `model.epsilon` and `model.cov_reg_type`)
-  makes `EquineProtonet.forward`, `predict`,
+  value to `relative_mahal`, to `ood_distance` with `relative_mahal`, or to the
+  `pred_cov_type`, `ood_cov_type`, `epsilon` or (unless `pred_cov_type` is
+  UNIT) `cov_reg_type` of `model.model` (also through `model.epsilon` and
+  `model.cov_reg_type`) makes `EquineProtonet.forward`, `predict`,
   `calibrate_temperature` and `save` raise `ValueError` naming the setting,
   until `update_support` or `train_model` refits the covariances and
   outlier-score KDEs or the fitted value is assigned back. In EQUINE 0.1.8 the
@@ -943,13 +941,17 @@
   `calibrate_model` refuse such a temperature before they start, and
   `EquineProtonet.calibrate_temperature` refuses an epoch that makes it NaN or
   infinite and restores it, as `EquineGP.calibrate_model` does.
-- With `relative_mahal=False` and a temperature, `EquineProtonet` scored OOD
-  on temperature-scaled distances against outlier-score KDEs fitted on
-  unscaled ones, so changing the temperature moved the OOD scores (#279).
-  With `ood_distance="rmd_sq"`, the default for new models, the OOD
-  statistic now reads unscaled distances whether or not `relative_mahal` is
-  set. A model file without `ood_distance` loads as `"rmd_sqrt"`, the 0.1.8
-  statistic, and keeps its OOD scores.
+- With a temperature, `EquineProtonet` scored OOD on the class distance
+  divided by the temperature, of the class the scaled probabilities predict,
+  against outlier-score KDEs fitted on unscaled distances, so changing the
+  temperature moved the OOD scores (#279). The OOD scores now read the
+  unscaled distances and class probabilities for both values of
+  `ood_distance`, with or without `relative_mahal`; the temperature scales
+  the class probabilities only. A model file without `ood_distance`, which
+  includes every file `equine.upgrade` writes from an EQUINE 0.1.x file,
+  loads as `"rmd_sqrt"`, the 0.1.8 statistic; this change moves its OOD
+  scores only if the model was built with `use_temperature=True` and its
+  temperature is not 1.
 - `EquineProtonet.save` did not write `cov_reg_type`, so a model using
   `"shared"` reloaded as `"epsilon"`, with different class probabilities and
   OOD scores (#185). It is now saved when it is not `"epsilon"`. `load`

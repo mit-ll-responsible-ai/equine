@@ -134,6 +134,8 @@ def _stored(tensor: torch.Tensor, where: Any) -> torch.Tensor:
             "(for example with module.to_empty(device='cpu') and load_state_dict) "
             "before saving",
         )
+    if tensor.is_nested:
+        raise _cannot_save(where, "is a nested tensor; store tensor.unbind()")
     if tensor.layout != torch.strided:
         raise _cannot_save(
             where, f"is a {tensor.layout} tensor; store tensor.to_dense()"
@@ -163,8 +165,9 @@ def encode(
     ------
     ValueError
         If ``checkpoint`` holds a value of a type the file does not store, a tensor
-        that is not dense or whose dtype the file does not store, or more than
-        ``MAX_JSON_BYTES`` of JSON.
+        that is nested, not dense or of a dtype the file does not store, a
+        ``torch.Size`` with a negative or non-int size, an ``OrderedDict`` whose
+        ``_metadata`` is not a dict, or more than ``MAX_JSON_BYTES`` of JSON.
     """
     tensors: dict[str, torch.Tensor] = {}
     budget = [MAX_JSON_BYTES]
@@ -209,6 +212,10 @@ def encode(
             )
             return {"__float__": name}
         if kind is torch.Size:
+            if any(type(n) is not int or n < 0 for n in value):
+                raise _cannot_save(
+                    where, "has a negative or non-int size; store a list of ints"
+                )
             return {"__size__": list(value)}
         if kind in (torch.Tensor, torch.nn.Parameter):
             name = str(len(tensors))
@@ -256,6 +263,10 @@ def encode(
         if kind is dict:
             return {"__items__": items}
         meta = getattr(value, "_metadata", None)
+        if not isinstance(meta, (dict, type(None))):
+            raise _cannot_save(
+                (where, _METADATA), "is not a dict; set it to a dict or delete it"
+            )
         return {
             "__odict__": {
                 "items": items,
@@ -328,10 +339,20 @@ def to_bytes(checkpoint: dict[str, Any]) -> bytes:
     Raises
     ------
     ValueError
-        As ``encode`` does, and if the file's header would be longer than
-        ``_MAX_HEADER_BYTES``.
+        As ``encode`` does; if ``encode``'s JSON does not parse and decode as ``read``
+        parses and decodes it, as an EQUINE bug; and if the file's header would be
+        longer than ``_MAX_HEADER_BYTES``.
     """
     tensors, metadata = encode(checkpoint)
+    try:
+        _decode(_parsed(metadata[_JSON_KEY]), tensors, 0)
+    except Exception as err:
+        raise ValueError(
+            "Cannot save: the model file would not read back as written "
+            f"({_truncate(str(err), 200)}); nothing was written. This is a bug in "
+            "EQUINE: please report it at "
+            "https://github.com/mit-ll-responsible-ai/equine/issues."
+        ) from err
     data = save(tensors, metadata=metadata)
     header = int.from_bytes(data[:8], "little")
     if header > _MAX_HEADER_BYTES:
@@ -360,6 +381,16 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     if len(result) != len(pairs):
         raise ValueError("an object repeats a key")
     return result
+
+
+def _parsed(text: str) -> Any:
+    """``text`` parsed as ``read`` parses a model file's JSON."""
+    return json.loads(
+        text,
+        parse_constant=_refuse_constant,
+        parse_float=_finite_float,
+        object_pairs_hook=_unique_keys,
+    )
 
 
 def _tensor_names(node: Any) -> list[Any]:
@@ -462,10 +493,10 @@ def read(path: str | os.PathLike[str]) -> dict[str, Any]:
     The header may be at most ``_MAX_HEADER_BYTES`` long. Before any tensor is read,
     the metadata must be exactly the format version and the JSON; the JSON at most ``MAX_JSON_BYTES`` and strict (no NaN constants,
     numbers too large for a float or repeated keys); and every tensor in the file
-    referenced exactly once. While the values are rebuilt, the tags must be well
-    formed, containers nested at most ``_MAX_DEPTH`` deep, and the keys of a dict
-    may share a hash at most ``_MAX_HASH_REPEATS`` times. Each tensor is read once and
-    copied off the file.
+    referenced exactly once. Each tensor is read once and copied off the file, and
+    must have a dtype in ``_DTYPES``. While the values are rebuilt, the tags must be
+    well formed, containers nested at most ``_MAX_DEPTH`` deep, and the keys of a
+    dict may share a hash at most ``_MAX_HASH_REPEATS`` times.
 
     Raises
     ------
@@ -512,12 +543,7 @@ def read(path: str | os.PathLike[str]) -> dict[str, Any]:
         try:
             if len(text.encode()) > MAX_JSON_BYTES:
                 raise ValueError(f"its JSON is larger than {MAX_JSON_BYTES} bytes")
-            node = json.loads(
-                text,
-                parse_constant=_refuse_constant,
-                parse_float=_finite_float,
-                object_pairs_hook=_unique_keys,
-            )
+            node = _parsed(text)
             names = _tensor_names(node)
             if any(type(name) is not str for name in names):
                 raise ValueError("a tensor tag whose name is not a string")
@@ -528,6 +554,11 @@ def read(path: str | os.PathLike[str]) -> dict[str, Any]:
                 raise ValueError("tensors that are not referenced exactly once")
             with torch.device("cpu"):
                 tensors = {name: file.get_tensor(name).clone() for name in counts}
+            for tensor in tensors.values():
+                if tensor.dtype not in _DTYPES:
+                    raise ValueError(
+                        f"a {tensor.dtype} tensor, which save() never writes"
+                    )
             checkpoint = _decode(node, tensors, 0)
         except Exception as err:
             raise ValueError(_MALFORMED.format(_truncate(str(err), 200))) from err

@@ -990,6 +990,7 @@ class EquineGP(Equine):
             "to move the model, call model.to(value)."
         )
 
+    @torch.inference_mode(False)
     def train_model(
         self,
         dataset: Dataset[Any],
@@ -1064,11 +1065,13 @@ class EquineGP(Equine):
             ``inputs, labels = dataset[:]`` raises, or gives labels that are not a
             tensor or, when ``vis_support`` is True, inputs that are not a tensor or
             labels on another device than the inputs and not on the CPU;
-            ``dataset`` holds no example, or its examples are single numbers; the
+            ``dataset`` holds no example, or its examples are single numbers or have
+            no shape (a list, say); the
             feature or label names do not match the data or the number of classes;
             the labels of ``dataset``, or of ``validation_dataset`` when
             ``val_metrics`` is given, are not 1-D, not whole numbers or not class
-            indices (0 to ``num_classes - 1``); or
+            indices (0 to ``num_classes - 1``); ``validation_dataset`` holds no
+            example while ``val_metrics`` is given; or
             ``batch_size`` is larger than the number of examples in ``dataset``. The
             model is then unchanged. Also if an epoch's training pass made a parameter
             NaN or infinite, the precision matrix rebuilt after the last epoch, or
@@ -1086,6 +1089,8 @@ class EquineGP(Equine):
         -----
         Training and eval mode are toggled on this wrapper, which propagates to the
         inner module. The model is left in eval mode, ready to predict.
+        Runs with autograd on under the caller's grad or inference mode, also on
+        inputs created under it (see ``Equine``).
 
         After the last epoch's training pass and before its validation pass, the
         precision matrix is rebuilt with the final weights, and a rebuilt matrix that
@@ -1162,8 +1167,14 @@ class EquineGP(Equine):
             support_x = None
         num_data = _require_examples_in(dataset)
         example = dataset[0][0]
-        if getattr(example, "ndim", 1) == 0:
+        if isinstance(example, (int, float)) or getattr(example, "ndim", 1) == 0:
             raise ValueError(_SINGLE_NUMBERS)
+        if not hasattr(example, "shape"):
+            raise ValueError(
+                f"dataset[0] gives its example as a {type(example).__name__}, which "
+                "does not batch into a tensor; return each example as a tensor or a "
+                "NumPy array, as a TensorDataset does."
+            )
         self.validate_feature_label_names(example.shape[-1], self.num_outputs)
         _require_whole_number_labels(train_y, None, "dataset labels")
         _require_class_indices(train_y, self.num_outputs, "dataset labels")
@@ -1189,6 +1200,7 @@ class EquineGP(Equine):
                     "MulticlassAccuracy(num_classes); got "
                     f"{[type(metric).__name__ for metric in val_metrics][:5]}."
                 )
+            examples = 0
             for _, labels_val in _batch_loader(
                 validation_dataset,
                 batch_size,
@@ -1200,6 +1212,12 @@ class EquineGP(Equine):
                 )
                 _require_class_indices(
                     labels_val, self.num_outputs, "validation_dataset labels"
+                )
+                examples += len(labels_val)
+            if examples == 0:
+                raise ValueError(
+                    "validation_dataset holds no example; pass one with at least one "
+                    "example, or leave out validation_dataset and val_metrics."
                 )
             for metric in val_metrics:
                 metric.to(self.device)
@@ -1594,6 +1612,7 @@ class EquineGP(Equine):
                 "been trained; call train_model first."
             )
 
+    @torch.inference_mode(False)
     def calibrate_model(
         self,
         dataset: Dataset[Any],
@@ -1607,6 +1626,8 @@ class EquineGP(Equine):
 
         ``train_model`` does not call this method; ``temperature`` stays at
         ``init_temperature`` until it is called.
+        Runs with autograd on under the caller's grad or inference mode, also on
+        inputs created under it (see ``Equine``).
 
         Parameters
         ----------

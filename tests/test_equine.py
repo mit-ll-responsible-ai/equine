@@ -251,13 +251,59 @@ def test_a_support_with_autograd_history_is_stored_without_it(build, options) ->
 
 
 def test_a_protonet_trains_on_inputs_that_require_grad() -> None:
-    """train_model on a dataset whose inputs require grad runs every episode and
-    keeps no autograd history."""
+    """train_model on a dataset whose inputs and labels require grad runs every
+    episode, keeps no autograd history and returns calibration data without it."""
     _, x, y = separable_dataset()
     model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
-    dataset = torch.utils.data.TensorDataset(x.requires_grad_(), y.float())
-    model.train_model(dataset, num_episodes=3, calib_frac=0.2, support_size=10)
+    dataset = torch.utils.data.TensorDataset(
+        x.requires_grad_(), y.float().requires_grad_()
+    )
+    result = model.train_model(dataset, num_episodes=3, calib_frac=0.2, support_size=10)
     _assert_no_autograd_history(model)
+    assert result["calib_x"].grad_fn is None
+    assert result["calib_y"].grad_fn is None
+
+
+@pytest.mark.parametrize(
+    "made", ["before", "inside"], ids=["data-before", "data-inside"]
+)
+@pytest.mark.parametrize("context", [torch.no_grad, torch.inference_mode])
+@pytest.mark.parametrize(
+    "build",
+    [functools.partial(quick_protonet, use_temperature=True), quick_gp],
+    ids=["protonet", "gp"],
+)
+def test_training_and_calibration_run_under_any_grad_mode(build, context, made) -> None:
+    """Under ``torch.no_grad()`` or ``torch.inference_mode()``, on data created before
+    the context or inside it, a refused train_model call leaves the fit as it was,
+    and train_model and calibration run, store no inference tensor or autograd
+    history, and leave a model that predicts."""
+    model, x, y = build()
+    if isinstance(model, eq.EquineGP):
+        opt = torch.optim.SGD(model.parameters(), lr=0.05)
+        loss = torch.nn.CrossEntropyLoss()
+        train = functools.partial(model.train_model, loss_fn=loss, opt=opt)
+        refused, fit = dict(num_epochs=0), dict(num_epochs=1, batch_size=32)
+    else:
+        train = functools.partial(model.train_model, support_size=10, way=3)
+        refused, fit = dict(num_episodes=True), dict(num_episodes=2, episode_size=30)
+    y = y.float()
+    before = model_state(model)
+    with context():
+        if made == "inside":
+            x, y = x.clone(), y.clone()
+        assert x.is_inference() == (
+            made == "inside" and context is torch.inference_mode
+        )
+        data = torch.utils.data.TensorDataset(x, y)
+        with pytest.raises(ValueError, match="^num_ep"):
+            train(data, **refused)
+        assert_model_unchanged(model, before)
+        train(data, **fit)
+        _calibrate(model, x, y)
+    _assert_no_autograd_history(model)
+    assert not [name for name, t in stored_tensors(model).items() if t.is_inference()]
+    assert_valid_prediction(model.predict(x), len(x), CLASSES)
 
 
 @pytest.mark.parametrize(

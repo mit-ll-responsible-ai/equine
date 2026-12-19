@@ -41,6 +41,7 @@ from .utils import (
     _checked_settings,
     _checked_temperature,
     _cholesky_with_jitter,
+    _constructor_settings,
     _divided_by_temperature,
     _dtype_kind_mismatch,
     _embed,
@@ -369,12 +370,13 @@ def _require_finite_embedding_parameters(embedding_model: torch.nn.Module) -> No
 class _LinearHead(torch.nn.Linear):
     """
     ``torch.nn.Linear`` that computes in the dtype of its input: ``forward`` casts
-    the weight and bias to that dtype. ``Protonet.create_model_head`` builds it.
+    the weight and bias to that dtype and turns autocast off on the input's device
+    type. ``Protonet.create_model_head`` builds it.
     """
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         """
-        ``input @ weight.T + bias``, in ``input``'s dtype.
+        ``input @ weight.T + bias``, in ``input``'s dtype, under autocast too.
 
         Raises
         ------
@@ -382,9 +384,14 @@ class _LinearHead(torch.nn.Linear):
             If ``input`` is 0-d or its last dimension is not ``in_features``.
         """
         _require_emb_out_dim(input, self.in_features)
-        return torch.nn.functional.linear(
-            input, self.weight.to(input.dtype), self.bias.to(input.dtype)
-        )
+        weight, bias = self.weight.to(input.dtype), self.bias.to(input.dtype)
+        device_type = input.device.type
+        if torch.amp.is_autocast_available(device_type) and torch.is_autocast_enabled(
+            device_type
+        ):
+            with torch.autocast(device_type, enabled=False):
+                return torch.nn.functional.linear(input, weight, bias)
+        return torch.nn.functional.linear(input, weight, bias)
 
 
 def _load_head_weights(head: torch.nn.Module, stored: dict[str, Any]) -> None:
@@ -583,9 +590,9 @@ class Protonet(torch.nn.Module):
         ``torch.nn.Linear(emb_out_dim, emb_out_dim)`` with weight ``I`` and bias 0,
         built without drawing random numbers. ``train_model`` trains it with the
         embedding model. It computes in the dtype of its input (its weight and bias
-        are cast to that dtype); until it is trained, it returns a finite input
-        unchanged. An input whose last dimension is not ``emb_out_dim`` raises
-        ``ValueError``.
+        are cast to that dtype), under ``torch.autocast`` too; until it is trained,
+        it returns a finite input unchanged. An input whose last dimension is not
+        ``emb_out_dim`` raises ``ValueError``.
 
         Parameters
         ----------
@@ -3066,9 +3073,9 @@ class EquineProtonet(Equine):
                 "support, and save it again."
             )
         # The file's init_temperature is assigned after the build, unchecked.
-        init_temperature = settings.pop("init_temperature", None)
+        init_temperature = settings.get("init_temperature")
         try:
-            eq_model = cls(embedding, **settings)
+            eq_model = cls(embedding, **_constructor_settings(settings))
         except Exception as err:
             raise ValueError(
                 f"Could not build {cls.__name__} from the model file's settings "

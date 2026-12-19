@@ -30,6 +30,7 @@ from .utils import (
     _FILE_REPAIR,
     _LOSS_EXAMPLE,
     EQUINE_FORMAT_VERSION,
+    _adopt_buffer_dtypes,
     _adopt_stored_dtypes,
     _checked_settings,
     _checked_temperature,
@@ -266,6 +267,7 @@ _KEPT_DTYPES: dict[str, Callable[[torch.dtype], torch.dtype]] = dict.fromkeys(
     ("precision", "covariance"),
     lambda d: torch.float32 if d in (torch.float16, torch.bfloat16) else d,
 )
+_KEPT_DTYPES["seen_data"] = lambda d: torch.int64
 
 
 def _sync_seen_count(module: "_Laplace", incompatible_keys: Any) -> None:
@@ -2053,6 +2055,7 @@ class EquineGP(Equine):
             settings["device"] = device
         else:
             _require_device(settings, hint=" (pass device= to choose another)")
+        _adopt_buffer_dtypes(embedding, model_save, settings.get("device", "cpu"))
         # The stored Laplace weights are checked against the settings before the model
         # is built.
         _require_matching_weights(

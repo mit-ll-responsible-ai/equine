@@ -1343,14 +1343,13 @@ class EquineProtonet(Equine):
         EquineProtonet class constructor
 
         After a fit (``train_model``, ``update_support`` or ``load``), assigning a new
-        value to ``relative_mahal``, to ``ood_distance`` with ``relative_mahal``, to
-        ``use_temperature`` with ``ood_distance="rmd_sqrt"``, or to the
-        ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` or (unless ``pred_cov_type``
-        is UNIT) ``cov_reg_type`` of ``model.model`` (which ``model.epsilon`` and
-        ``model.cov_reg_type`` set) makes ``forward``, ``predict``,
-        ``calibrate_temperature`` and ``save`` raise ``ValueError`` naming the
-        setting, until ``update_support`` or ``train_model`` refits the covariances
-        and outlier-score KDEs or the fitted value is assigned back.
+        value to ``relative_mahal``, to ``ood_distance`` with ``relative_mahal``, or to
+        the ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` or (unless
+        ``pred_cov_type`` is UNIT) ``cov_reg_type`` of ``model.model`` (which
+        ``model.epsilon`` and ``model.cov_reg_type`` set) makes ``forward``,
+        ``predict``, ``calibrate_temperature`` and ``save`` raise ``ValueError``
+        naming the setting, until ``update_support`` or ``train_model`` refits the
+        covariances and outlier-score KDEs or the fitted value is assigned back.
 
         Parameters
         ----------
@@ -1380,10 +1379,9 @@ class EquineProtonet(Equine):
             the squared Mahalanobis distance to the predicted class prototype
             minus the squared Mahalanobis distance to the mean of the support
             embeddings; without it, the Mahalanobis distance to the predicted
-            class prototype. Both are computed without the temperature.
-            ``"rmd_sqrt"``: with ``relative_mahal`` it subtracts the distances
-            themselves, and with ``use_temperature`` it divides the class
-            distance by the temperature first, in both modes. A model file
+            class prototype. ``"rmd_sqrt"``: with ``relative_mahal`` it subtracts
+            the distances themselves; without it, both values give the same
+            scores. Both are computed without the temperature. A model file
             without this setting loads as ``"rmd_sqrt"``. With
             ``relative_mahal``, the outlier-score KDEs are fitted for the
             statistic in use: after changing ``ood_distance``, refit them with
@@ -1975,17 +1973,14 @@ class EquineProtonet(Equine):
         """
         Each setting the covariances and outlier-score KDEs depend on, by name, as its
         value and the part of it the fit uses: ``relative_mahal``, ``ood_distance``
-        with it, ``use_temperature`` when it scales the ``"rmd_sqrt"`` statistic, and
-        the ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` and (unless
+        with it, and the ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` and (unless
         ``pred_cov_type`` is UNIT) ``cov_reg_type`` of the model's ``Protonet``.
         """
         model, mahal = self.model, self.relative_mahal
         unit = model.pred_cov_type == CovType.UNIT
-        sqrt = self.ood_distance == "rmd_sqrt"
         return {
             "relative_mahal": (mahal, mahal),
             "ood_distance": (self.ood_distance, mahal and self.ood_distance),
-            "use_temperature": (self.use_temperature, self.use_temperature and sqrt),
             "model.model.pred_cov_type": (model.pred_cov_type, model.pred_cov_type),
             "model.model.ood_cov_type": (model.ood_cov_type, model.ood_cov_type),
             "model.model.cov_reg_type": (
@@ -2456,19 +2451,17 @@ class EquineProtonet(Equine):
         # One embedding pass, under no_grad.
         with _eval_mode(self), torch.no_grad():
             preds, dists, X_embed = self.model._forward_with_embeddings(X)
+            # The temperature scales the returned class probabilities only.
+            classes = preds
             if self.use_temperature:
                 scaled = _divided_by_temperature(dists, self.temperature, "predict")
-                preds = torch.softmax(torch.negative(scaled), dim=1).to(preds.dtype)
-                # "rmd_sq" reads the unscaled distances; "rmd_sqrt" reads the
-                # scaled ones.
-                if self.ood_distance == "rmd_sqrt":
-                    dists = scaled
+                classes = torch.softmax(torch.negative(scaled), dim=1).to(preds.dtype)
             ood_dist = self._ood_dist_and_magnitude(X_embed, preds, dists)[0]
             ood_scores = self._compute_outlier_scores(ood_dist, preds).to(preds.dtype)
 
         self.validate_feature_label_names(X.shape[-1], preds.shape[-1])
 
-        return EquineOutput(classes=preds, ood_scores=ood_scores, embeddings=X_embed)
+        return EquineOutput(classes=classes, ood_scores=ood_scores, embeddings=X_embed)
 
     def update_support(
         self,

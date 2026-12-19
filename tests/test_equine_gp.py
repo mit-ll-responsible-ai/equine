@@ -26,6 +26,7 @@ from conftest import (
 )
 from golden_data import CLASSES, FEATURES, ROWS, separable_dataset
 from hypothesis import given, settings
+from torchmetrics.functional.classification import multiclass_accuracy
 
 import equine as eq
 
@@ -151,6 +152,61 @@ def test_validation_metrics_are_reset_between_epochs() -> None:
     # 64 validation rows in batches of 32: 2 updates per epoch. With a reset
     # every epoch, each compute() sees 2 updates; without one the count grows.
     assert seen == [2, 2, 2]
+
+
+class _Stream(torch.utils.data.IterableDataset):
+    """The pairs ``(x[i], y[i])``, without a ``len()``."""
+
+    def __init__(self, x, y) -> None:
+        self.x, self.y = x, y
+
+    def __iter__(self):
+        return zip(self.x, self.y)
+
+
+@pytest.mark.parametrize(
+    "rows, make", [(0, torch.utils.data.TensorDataset), (0, _Stream), (120, _Stream)]
+)
+def test_validation_metrics_need_a_validation_example(rows, make) -> None:
+    """A ``validation_dataset`` without examples is refused with ``val_metrics``,
+    before the model changes, and the model trains without both; a stream of
+    examples without a ``len()`` trains."""
+    dataset, x, y = separable_dataset()
+    model = eq.EquineGP(
+        BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, CLASSES, num_random_features=16
+    )
+    before = model_state(model)
+
+    def train():
+        return model.train_model(
+            dataset,
+            torch.nn.CrossEntropyLoss(),
+            torch.optim.SGD(model.parameters(), lr=0.01),
+            num_epochs=1,
+            batch_size=32,
+            validation_dataset=make(x[:rows], y[:rows]),
+            val_metrics=[torchmetrics.classification.MulticlassAccuracy(CLASSES)],
+        )
+
+    if rows:
+        scored = train()["val_metrics"][0][0]
+        preds = model.predict(x[:rows]).classes
+        assert scored == multiclass_accuracy(preds, y[:rows], num_classes=CLASSES)
+        return
+    with pytest.raises(
+        ValueError,
+        match=r"^validation_dataset holds no example; pass one with at least one "
+        r"example, or leave out validation_dataset and val_metrics\.$",
+    ):
+        train()
+    assert_model_unchanged(model, before)
+    model.train_model(
+        dataset,
+        torch.nn.CrossEntropyLoss(),
+        torch.optim.SGD(model.parameters(), lr=0.01),
+        num_epochs=1,
+        batch_size=32,
+    )
 
 
 def test_assigning_device_type_is_refused_naming_device() -> None:
@@ -838,6 +894,55 @@ def test_train_model_refuses_a_dataset_slice_it_cannot_use(read, vis_support) ->
     if vis_support:
         train(data, False)
     train(dataset, vis_support)
+
+
+@pytest.mark.parametrize(
+    "read, message, repairs",
+    [
+        (
+            lambda x, y: (x.tolist(), y),
+            "dataset[0] gives its example as a list, which does not batch into a "
+            "tensor; return each example as a tensor or a NumPy array, as a "
+            "TensorDataset does.",
+            [
+                lambda x, y: _ExampleDataset(x, y, lambda x, y: (x, y)),
+                lambda x, y: _ExampleDataset(x, y, lambda x, y: (x.numpy(), y)),
+            ],
+        ),
+        (
+            lambda x, y: (x[..., 0].tolist(), y),
+            "dataset's examples are single numbers; pass inputs of shape (examples, "
+            "features), such as TensorDataset(inputs.unsqueeze(1), labels).",
+            [lambda x, y: torch.utils.data.TensorDataset(x[:, 0].unsqueeze(1), y)],
+        ),
+    ],
+    ids=["list", "python-number"],
+)
+def test_train_model_refuses_examples_without_a_shape(read, message, repairs) -> None:
+    """A dataset whose examples, of one feature, are lists or Python numbers is
+    refused naming the repair, and the model is unchanged; each repair named
+    trains."""
+    _, x, y = separable_dataset()
+    x = x[:, :1]
+    model = eq.EquineGP(
+        BasicEmbeddingModel(1, CLASSES), CLASSES, CLASSES, num_random_features=16
+    )
+
+    def train(data) -> dict:
+        return model.train_model(
+            data,
+            torch.nn.CrossEntropyLoss(),
+            torch.optim.SGD(model.parameters(), lr=0.05),
+            num_epochs=1,
+            batch_size=32,
+        )
+
+    before = model_state(model)
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        train(_ExampleDataset(x, y, read))
+    assert_model_unchanged(model, before)
+    for repair in repairs:
+        train(repair(x, y))
 
 
 class _SumOfTopProbabilities(torchmetrics.Metric):

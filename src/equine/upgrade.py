@@ -673,7 +673,7 @@ def _create_partial(out_path: str, created: list[tuple[int, str]]) -> tuple[int,
     )
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     for _ in range(_PARTIAL_ATTEMPTS):
-        name = f".{os.path.basename(out_path)}.{token_hex(8)}.upgrading"
+        name = f".{token_hex(8)}.upgrading"
         partial = os.path.join(directory, name)
         try:
             descriptor = os.open(partial, flags, mode)

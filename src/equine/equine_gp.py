@@ -32,6 +32,7 @@ from .utils import (
     EQUINE_FORMAT_VERSION,
     _adopt_buffer_dtypes,
     _adopt_stored_dtypes,
+    _autocast_off,
     _checked_settings,
     _checked_temperature,
     _constructor_settings,
@@ -484,7 +485,9 @@ class _Laplace(torch.nn.Module):
         self, logits: torch.Tensor, pred_var: torch.Tensor, mean_field_factor: float
     ) -> torch.Tensor:
         """
-        Compute the mean-field logits for the Gaussian-Softmax approximation.
+        Compute the mean-field logits for the Gaussian-Softmax approximation:
+        ``logits`` divided by ``sqrt(1 + pred_var * mean_field_factor)``, which is
+        computed in ``pred_var``'s dtype and cast to ``logits``' dtype.
 
         Parameters
         ----------
@@ -505,7 +508,7 @@ class _Laplace(torch.nn.Module):
         # Based on: https://arxiv.org/abs/2006.07584
 
         logits_scale = torch.sqrt(1.0 + pred_var * mean_field_factor)
-        return logits / logits_scale.unsqueeze(-1)
+        return logits / logits_scale.to(logits.dtype).unsqueeze(-1)
 
     def forward(
         self,
@@ -620,14 +623,12 @@ class _Laplace(torch.nn.Module):
             if self.recompute_covariance:
                 self._refresh_covariance()
 
-            with torch.no_grad():
+            with torch.no_grad(), _autocast_off(k.device.type):
                 # The diagonal of k @ covariance @ k.T * ridge_penalty, in the
-                # covariance's dtype, then cast to the logits' dtype.
+                # covariance's dtype, with autocast off on k's device type.
                 kc = k.to(self.covariance.dtype)
                 pred_var = ((kc @ self.covariance) * kc).sum(-1) * self.ridge_penalty
-            pred = self.mean_field_logits(
-                pred, pred_var.to(pred.dtype), self.mean_field_factor
-            )
+            pred = self.mean_field_logits(pred, pred_var, self.mean_field_factor)
 
         return pred, k
 

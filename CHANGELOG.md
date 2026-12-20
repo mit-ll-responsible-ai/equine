@@ -139,6 +139,10 @@
   earlier release only after the recipe, the architecture, the check inputs
   and the output path have been validated. Reading the old layout is
   deprecated: `equine.upgrade` is removed in a later release.
+- Upgrading a file saved by EQUINE 0.1.x needs torch 2.15 or earlier, because
+  torch 2.16 removed TorchScript. With torch 2.16, `upgrade_model_file` and
+  `python -m equine.upgrade` refuse the file with a message saying that this
+  torch has no `torch.jit.load`, and leave the file unchanged.
 - `load_equine_model` accepts `embedding_model` (keyword-only), like
   `EquineProtonet.load` and `EquineGP.load`.
 - Requires `torch >= 2.14.1`, which has MPS kernels for the Cholesky
@@ -265,6 +269,17 @@
 - Saved files could contain the training rows that the support examples were
   sliced from, not just the support examples themselves. Support tensors are
   now stored as copies, so a file holds only its support rows.
+- Moving a model with tensors on MPS to the CPU and casting it to float64 or
+  complex128 in one call (`model.to("cpu", torch.float64)`, the same with
+  keywords or a CPU float64 tensor, `model.type(torch.DoubleTensor)`,
+  `model.type("torch.DoubleTensor")`, and the complex128 forms, such as
+  `model.to("cpu", torch.complex128)` and
+  `model.type("torch.ComplexDoubleTensor")`) gave the model wrong values,
+  mostly zeros, with EQUINE 0.1.8 and torch 2.14.1; torch 2.15.0 raises
+  `RuntimeError: Undefined type Double` (`Undefined type ComplexDouble` for
+  complex128). Both model classes now raise `ValueError` before moving
+  anything, naming the two-step move `model.cpu().double()`
+  (`model.cpu().to(torch.complex128)` for complex128).
 - Training with `cov_type=CovType.FULL` could write NaN into the
   embedding's weights and then fail in `linalg.svd` when the embedding was
   wider than the support set; a 64-wide embedding at the default

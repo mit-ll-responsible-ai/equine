@@ -172,11 +172,14 @@ commands = pytest tests/ {posargs: -n auto --maxprocesses=4}
 [testenv:coverage]
 description = Runs test suite and measures test-coverage. Fails if coverage is 
               below 97 percent. Run `tox -e coverage -- -n 0` to disable parallelization.
+              It measures the upgrade, which needs TorchScript (torch 2.15 or earlier).
 setenv = NUMBA_DISABLE_JIT=1
 usedevelop = true
 basepython = python3.11
 extras = tests
-deps = coverage[toml]
+deps =
+    coverage[toml]
+    torch < 2.16
 commands = pytest --cov-report term-missing --cov-config=pyproject.toml --cov-fail-under=97 --cov=equine tests {posargs: -n auto --maxprocesses=4}
 
 

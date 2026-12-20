@@ -1330,14 +1330,6 @@ conda<span class="w"> </span>activate<span class="w"> </span>equine
 <p>If you created the environment with uv, you can use <code>uv pip</code> instead:</p>
 <div class="language-shell highlight"><pre><span></span><code>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.[dev]'</span>
 </code></pre></div>
-<p>On Python 3.15, torch is published only on PyTorch's own package index
-until torch 2.15 reaches PyPI; install it from there first, e.g.
-<code>pip install torch --index-url https://download.pytorch.org/whl/cpu</code>.
-On macOS with Python 3.15, use torch &gt;= 2.15 (torch 2.14 crashes there
-when used from several threads, and EQUINE warns at import); until it is
-released, use <code>https://download.pytorch.org/whl/test/cpu</code>, or for tox
-<code>EQUINE_TORCH_INDEX=https://download.pytorch.org/whl/test/cpu tox -r -e py315</code>
-(<code>-r</code> rebuilds an environment that already has an older torch).</p>
 </li>
 <li>
 <p>Activate the pre-commit hooks
@@ -1359,6 +1351,8 @@ well-written, then <code>hypothesis</code> can generate reasonable tests that wi
 for each method.  Assuming that tests pass, then make a pull request. </p>
 <h2 id="continuous-integration">Continuous Integration<a class="headerlink" href="#continuous-integration" title="Permanent link">¤</a></h2>
 <p>There are a number of Github Actions enabled to ensure high code quality upon commiting. 
+* The tests also run on <code>main</code> every day and can be started from the Actions tab ("Run workflow"). When a scheduled run fails or does not finish (for example, a job hits its time limit), a workflow opens a "Scheduled CI failed" issue (or comments on the open one) and closes it when a scheduled run passes again.
+* A new push to a pull request cancels that pull request's run in progress. Runs on <code>main</code>, the daily run and manual runs are not cancelled.
 * Tests must be added and all tests must pass (100%) before closing a pull request
 * Total coverage should be 97% or higher
 * We enforce a code style via <code>ruff</code> (formatting + linting, including import sorting) and <code>codespell</code>. If formatting issues are found, <code>tox -e format</code> usually fixes them automatically.

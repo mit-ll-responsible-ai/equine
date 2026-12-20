@@ -2,7 +2,7 @@ name: CI alert
 
 on:
   workflow_run:
-    workflows: [Tests]
+    workflows: [Tests, Torch pre-release]
     types: [completed]
     branches: [main]
 
@@ -22,9 +22,10 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TITLE: Scheduled CI failed
+      TITLE: ${{ github.event.workflow_run.name == 'Tests' && 'Scheduled CI failed' || 'Scheduled torch pre-release run failed' }}
       CONCLUSION: ${{ github.event.workflow_run.conclusion }}
       WORKFLOW: ${{ github.event.workflow_run.name }}
+      WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
       RUN_ID: ${{ github.event.workflow_run.id }}
       RUN_URL: ${{ github.event.workflow_run.html_url }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -32,7 +33,7 @@ jobs:
     steps:
     - name: Open, comment on or close the scheduled-failure issue
       run: |
-        newest=$(gh run list --workflow Tests.yml --branch main --event schedule --limit 1 \
+        newest=$(gh run list --workflow "${WORKFLOW_PATH##*/}" --branch main --event schedule --limit 1 \
           --json databaseId --jq '.[0].databaseId') || newest=""
         if [ -n "$newest" ] && [ "$newest" != "$RUN_ID" ]; then
           echo "Run $RUN_ID is not the newest scheduled $WORKFLOW run on main ($newest); the issue is left as it is."

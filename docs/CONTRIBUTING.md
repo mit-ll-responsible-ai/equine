@@ -53,6 +53,7 @@ for each method.  Assuming that tests pass, then make a pull request.
 ## Continuous Integration
 There are a number of Github Actions enabled to ensure high code quality upon commiting. 
 * The tests also run on `main` every day and can be started from the Actions tab ("Run workflow"). When the newest scheduled run fails or does not finish (for example, a job hits its time limit), a workflow opens a "Scheduled CI failed" issue (or comments on the open one) and closes it when the newest scheduled run passes.
+* A second daily run on `main` ("Torch pre-release", also started from the Actions tab) installs torch from PyTorch's test index (`https://download.pytorch.org/whl/test/cpu`), which holds the release candidates during a release cycle, and everything else from PyPI. It runs the tests on Linux (Python 3.11 and 3.15) and macOS (Python 3.11), and skips them when that torch is not newer than the newest torch release on PyPI. Its failures go to a separate "Scheduled torch pre-release run failed" issue, handled the same way.
 * A new push to a pull request cancels that pull request's run in progress. Runs on `main`, the daily run and manual runs are not cancelled.
 * Tests must be added and all tests must pass (100%) before closing a pull request
 * Total coverage should be 97% or higher

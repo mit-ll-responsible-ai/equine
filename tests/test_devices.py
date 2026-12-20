@@ -6,8 +6,9 @@
 Tests training, prediction, ``update_support``, saving and loading, moving a
 model with ``to()``, input dtypes and the metric helpers, and checks that every
 tensor a model stores is on its device. Every test runs on CPU and on whichever
-accelerator this machine has (see ``conftest.available_devices()``); on CI
-(Ubuntu and macOS, no accelerator) only the CPU case is collected.
+accelerator this machine has (see ``conftest.available_devices()``). On CI,
+Ubuntu has no accelerator and macOS has only a virtual GPU, which is not
+counted, so only the CPU case is collected.
 """
 
 import pytest

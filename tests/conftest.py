@@ -251,12 +251,40 @@ def assert_valid_prediction(
     assert torch.all(out.ood_scores >= 0) and torch.all(out.ood_scores <= 1)
 
 
+def _detect_mps() -> tuple[str | None, bool, str]:
+    """The MPS device torch reports: its name (None without one), whether the tests
+    count it, and a sentence naming it for skip reasons.
+
+    A device whose name contains "Paravirtual" is a virtual GPU and is not counted.
+    """
+    if not torch.backends.mps.is_available():
+        return None, False, "torch reports no MPS device"
+    name = torch.backends.mps.get_name()
+    if "Paravirtual" in name:
+        return name, False, f"MPS device {name!r} is a virtual GPU"
+    return name, True, f"MPS device {name!r} is used"
+
+
+MPS_NAME, HAS_MPS, MPS_STATUS = _detect_mps()
+
+
+def pytest_report_header() -> str:
+    """Header line naming the MPS device and whether the tests use it."""
+    if MPS_NAME is None:
+        return "MPS: unavailable"
+    return f"MPS: {MPS_NAME} ({'used' if HAS_MPS else 'not used'})"
+
+
 def available_devices() -> list[str]:
-    """CPU plus whichever accelerator this machine has. CI (Ubuntu, macOS) has none."""
+    """CPU, plus CUDA when torch reports it and MPS when ``HAS_MPS`` is True.
+
+    On CI, Ubuntu has no accelerator and macOS has only a virtual GPU, which is not
+    counted, so only the CPU cases run there.
+    """
     devices = ["cpu"]
     if torch.cuda.is_available():
         devices.append("cuda")
-    if torch.backends.mps.is_available():
+    if HAS_MPS:
         devices.append("mps")
     return devices
 

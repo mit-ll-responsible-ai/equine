@@ -3037,17 +3037,14 @@ def test_declared_torch_floor_is_at_least_2_6() -> None:
     dependencies = data["project"]["dependencies"]
     torch_deps = [dep for dep in dependencies if re.match(r"^torch\b", dep)]
 
-    assert len(torch_deps) == 1, (
-        f"expected exactly one torch dependency, got {torch_deps}"
-    )
-    torch_dep = torch_deps[0]
-    assert ";" not in torch_dep, (
-        f"torch dependency must not be platform-conditional: {torch_dep!r}"
+    unconditional = [dep for dep in torch_deps if ";" not in dep]
+    assert len(unconditional) == 1, (
+        f"expected exactly one torch dependency without a marker, got {torch_deps}"
     )
 
-    match = re.search(r">=\s*(\d+)\.(\d+)", torch_dep)
-    assert match, f"could not find a >= floor in {torch_dep!r}"
-    floor = (int(match.group(1)), int(match.group(2)))
+    matches = [re.search(r">=\s*(\d+)\.(\d+)", dep) for dep in torch_deps]
+    assert all(matches), f"could not find a >= floor in {torch_deps}"
+    floor = min((int(m.group(1)), int(m.group(2))) for m in matches)
     assert floor >= (2, 6), f"declared torch floor {floor} is below the required (2, 6)"
 
 

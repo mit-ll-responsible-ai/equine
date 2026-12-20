@@ -8,7 +8,7 @@ on:
   # Every pull request, including stacks
   pull_request:
   schedule:
-    - cron: "23 6 * * 1"
+    - cron: "23 6 * * *"
   workflow_dispatch:
 
 concurrency:

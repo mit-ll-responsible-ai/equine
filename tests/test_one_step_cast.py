@@ -16,16 +16,14 @@ import re
 
 import pytest
 import torch
-from conftest import BasicEmbeddingModel, stored_tensors
+from conftest import HAS_MPS, MPS_STATUS, BasicEmbeddingModel, stored_tensors
 from golden_data import CLASSES, FEATURES, separable_dataset
 
 import equine as eq
 
 _MODELS = pytest.mark.parametrize("name", ["gp", "protonet"])
 
-_NEEDS_MPS = pytest.mark.skipif(
-    not torch.backends.mps.is_available(), reason="needs MPS"
-)
+_NEEDS_MPS = pytest.mark.skipif(not HAS_MPS, reason=MPS_STATUS)
 
 _ONE_STEP = pytest.mark.parametrize(
     ("move", "dtype"),

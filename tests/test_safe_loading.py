@@ -27,6 +27,8 @@ import numpy as np
 import pytest
 import torch
 from conftest import (
+    HAS_MPS,
+    MPS_STATUS,
     BasicEmbeddingModel,
     _rewrite_zip,
     archive_tensor,
@@ -2677,17 +2679,13 @@ def test_load_checkpoint_refuses_sets(tmp_path, container) -> None:
             load_checkpoint(path)
 
 
-_OTHER_DEVICE = (
-    "cuda"
-    if torch.cuda.is_available()
-    else "mps"
-    if torch.backends.mps.is_available()
-    else None
-)
+_OTHER_DEVICE = "cuda" if torch.cuda.is_available() else "mps" if HAS_MPS else None
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(_OTHER_DEVICE is None, reason="needs a CUDA or MPS device")
+@pytest.mark.skipif(
+    _OTHER_DEVICE is None, reason=f"needs a CUDA or MPS device; {MPS_STATUS}"
+)
 def test_load_checkpoint_maps_tensors_to_the_requested_device(tmp_path) -> None:
     base = torch.arange(100.0)
     path = str(tmp_path / "t.pt")
@@ -2706,7 +2704,7 @@ def test_load_checkpoint_maps_tensors_to_the_requested_device(tmp_path) -> None:
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")
+@pytest.mark.skipif(not HAS_MPS, reason=MPS_STATUS)
 @pytest.mark.parametrize("train, write_legacy", LEGACY_CASES)
 @pytest.mark.filterwarnings("ignore::FutureWarning")
 def test_upgraded_legacy_file_loads_onto_mps_and_predicts(

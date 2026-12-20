@@ -32,6 +32,7 @@ from conftest import (
     archive_tensor,
     assert_on_device,
     script_module,
+    skip_without_torchscript,
 )
 
 import equine as eq
@@ -120,6 +121,7 @@ def _default_dtype(dtype):
 
 
 def _jit_buffer(module: torch.nn.Module) -> io.BytesIO:
+    skip_without_torchscript()
     buffer = io.BytesIO()
     torch.jit.save(script_module(module), buffer)
     buffer.seek(0)

@@ -146,6 +146,10 @@
   earlier release only after the recipe, the architecture, the check inputs
   and the output path have been validated. Reading the old layout is
   deprecated: `equine.upgrade` is removed in a later release.
+- Upgrading a file saved by EQUINE 0.1.x needs torch 2.15 or earlier, because
+  torch 2.16 removed TorchScript. With torch 2.16, `upgrade_model_file` and
+  `python -m equine.upgrade` refuse the file with a message saying that this
+  torch has no `torch.jit.load`, and leave the file unchanged.
 - `load_equine_model` accepts `embedding_model` (keyword-only), like
   `EquineProtonet.load` and `EquineGP.load`.
 - Requires `torch >= 2.14.1`, which has MPS kernels for the Cholesky

@@ -11,6 +11,7 @@ from typing import Any, Self, TypeVar
 
 import icontract
 import torch
+from torch._C._nn import _parse_to
 from torch.utils.data import TensorDataset
 
 from .equine_output import EquineOutput
@@ -103,6 +104,35 @@ def _apply_to_stored_tensors(
             setattr(module, "device", str(reference.device))
 
 
+def _refuse_one_step_cast_off_mps(
+    model: torch.nn.Module, device: torch.device | None, dtype: torch.dtype | None
+) -> None:
+    """
+    Raise ``ValueError`` naming the two-step move when ``device`` is the CPU,
+    ``dtype`` is float64 or complex128 and one of ``model``'s parameters or
+    buffers is on MPS.
+    """
+    repairs = {
+        torch.float64: "model.cpu().double()",
+        torch.complex128: "model.cpu().to(torch.complex128)",
+    }
+    if (
+        dtype in repairs
+        and device is not None
+        and device.type == "cpu"
+        and any(
+            t.device.type == "mps" for t in chain(model.parameters(), model.buffers())
+        )
+    ):
+        name = str(dtype).removeprefix("torch.")
+        raise ValueError(
+            f"Cannot move this model from MPS to the CPU and cast it to {name} in one "
+            "call: torch's one-step copy off MPS gives wrong values (mostly zeros) or "
+            "raises an 'Undefined type' error, depending on the torch version. Move "
+            f"it first, then cast: {repairs[dtype]}"
+        )
+
+
 class Equine(torch.nn.Module, ABC):
     """EQUINE Abstract Base Class (ABC):
     EQUINE is set up to extend torch's nn.Module to enrich it with
@@ -181,6 +211,30 @@ class Equine(torch.nn.Module, ABC):
         super()._apply(fn, recurse)
         _apply_to_stored_tensors(self, fn, recurse)
         return self
+
+    def to(self, *args: Any, **kwargs: Any) -> Self:
+        """
+        ``nn.Module.to``. A move to the CPU with a cast to float64 or complex128,
+        while a parameter or buffer is on MPS, raises ``ValueError`` naming the
+        two-step move (``model.cpu().double()`` for float64) and leaves the model
+        as it was.
+        """
+        device, dtype, _, _ = _parse_to(*args, **kwargs)
+        _refuse_one_step_cast_off_mps(self, device, dtype)
+        return super().to(*args, **kwargs)
+
+    def type(self, dst_type: torch.dtype | str) -> Self:
+        """
+        ``nn.Module.type``. A CPU tensor type of float64 or complex128, by class
+        (``torch.DoubleTensor``) or by name (``"torch.DoubleTensor"``,
+        ``"torch.ComplexDoubleTensor"``), while a parameter or buffer is on MPS,
+        raises ``ValueError`` naming the two-step move (``model.cpu().double()`` for
+        float64) and leaves the model as it was.
+        """
+        if not isinstance(dst_type, torch.dtype):
+            target = torch.empty(0, device="cpu").type(dst_type)
+            _refuse_one_step_cast_off_mps(self, target.device, target.dtype)
+        return super().type(dst_type)
 
     @abstractmethod
     def forward(self, X: torch.Tensor) -> torch.Tensor:

@@ -31,15 +31,6 @@
     uv pip install -e '.[dev]'
     ```
 
-    On Python 3.15, torch is published only on PyTorch's own package index
-    until torch 2.15 reaches PyPI; install it from there first, e.g.
-    `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
-    On macOS with Python 3.15, use torch >= 2.15 (torch 2.14 crashes there
-    when used from several threads, and EQUINE warns at import); until it is
-    released, use `https://download.pytorch.org/whl/test/cpu`, or for tox
-    `EQUINE_TORCH_INDEX=https://download.pytorch.org/whl/test/cpu tox -r -e py315`
-    (`-r` rebuilds an environment that already has an older torch).
-
 4. Activate the pre-commit hooks
     ```console
     pre-commit install
@@ -61,6 +52,8 @@ for each method.  Assuming that tests pass, then make a pull request.
 
 ## Continuous Integration
 There are a number of Github Actions enabled to ensure high code quality upon commiting. 
+* The tests also run on `main` every day and can be started from the Actions tab ("Run workflow"). When the newest scheduled run fails or does not finish (for example, a job hits its time limit), a workflow opens a "Scheduled CI failed" issue (or comments on the open one) and closes it when the newest scheduled run passes.
+* A new push to a pull request cancels that pull request's run in progress. Runs on `main`, the daily run and manual runs are not cancelled.
 * Tests must be added and all tests must pass (100%) before closing a pull request
 * Total coverage should be 97% or higher
 * We enforce a code style via `ruff` (formatting + linting, including import sorting) and `codespell`. If formatting issues are found, `tox -e format` usually fixes them automatically.

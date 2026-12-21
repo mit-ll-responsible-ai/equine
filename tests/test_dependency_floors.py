@@ -34,3 +34,25 @@ def test_installed_versions_are_the_declared_floors() -> None:
         if installed != floor:
             mismatches.append(f"{name} {installed} (floor {floor})")
     assert not mismatches, "not at the floor: " + ", ".join(mismatches)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+def test_python_3_15_requires_torch_2_15(platform: str) -> None:
+    """On Python 3.15 the torch requirements that apply on each platform have a
+    ``>=`` floor of at least 2.15."""
+    with open(PYPROJECT, "rb") as f:
+        dependencies = tomllib.load(f)["project"]["dependencies"]
+    floors = [
+        Version(s.version)
+        for requirement in map(Requirement, dependencies)
+        if requirement.name == "torch"
+        and (
+            requirement.marker is None
+            or requirement.marker.evaluate(
+                {"python_version": "3.15", "sys_platform": platform}
+            )
+        )
+        for s in requirement.specifier
+        if s.operator == ">="
+    ]
+    assert max(floors) >= Version("2.15"), f"torch floor on Python 3.15: {max(floors)}"

@@ -1,0 +1,124 @@
+name: Torch pre-release
+
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/torch-prerelease.yml
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: torch pre-release (${{ matrix.os }}, ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.15"
+          - os: macos-latest
+            python-version: "3.11"
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ matrix.python-version }}
+    - name: Install torch from PyTorch's test index
+      run: |
+        python -m pip install --no-deps --no-cache-dir \
+          --index-url https://download.pytorch.org/whl/test/cpu \
+          --report "$RUNNER_TEMP/torch-install.json" torch
+    - name: Install EQUINE and its test dependencies from PyPI
+      run: |
+        python -m pip install --no-cache-dir \
+          --report "$RUNNER_TEMP/equine-install.json" -e '.[tests]'
+    - name: Check where the packages came from
+      shell: python
+      run: |
+        import json
+        import os
+        import sys
+        from urllib.parse import urlsplit
+
+        TORCH_INDEX_HOST = "download.pytorch.org"
+
+
+        def installs(report_name):
+            with open(os.path.join(os.environ["RUNNER_TEMP"], report_name)) as report:
+                items = json.load(report)["install"]
+            return [
+                (
+                    item["metadata"]["name"].lower(),
+                    item["metadata"]["version"],
+                    urlsplit(item["download_info"]["url"]).hostname,
+                )
+                for item in items
+            ]
+
+
+        errors = []
+        torch_install = installs("torch-install.json")
+        if [(name, host) for name, _, host in torch_install] != [("torch", TORCH_INDEX_HOST)]:
+            errors.append(
+                f"The first install took {torch_install}, not torch alone from {TORCH_INDEX_HOST}."
+            )
+        for name, version, host in installs("equine-install.json"):
+            if name == "torch":
+                errors.append(f"The EQUINE install changed torch to {version} from {host}.")
+            if host == TORCH_INDEX_HOST:
+                errors.append(f"The EQUINE install took {name} {version} from {TORCH_INDEX_HOST}.")
+        for error in errors:
+            print(f"::error::{error}")
+        sys.exit(1 if errors else 0)
+    - name: Check the installed packages' requirements
+      run: python -m pip check
+    - name: Download PyPI's data on torch
+      run: |
+        curl --fail --silent --show-error --retry 3 \
+          --output "$RUNNER_TEMP/pypi-torch.json" https://pypi.org/pypi/torch/json
+    - name: Summarize the versions and compare torch with PyPI's newest release
+      id: versions
+      shell: python
+      run: |
+        import json
+        import os
+        import platform
+
+        import numpy
+        import torch
+        from packaging.version import Version
+
+        with open(os.path.join(os.environ["RUNNER_TEMP"], "pypi-torch.json")) as data:
+            newest_on_pypi = json.load(data)["info"]["version"]
+        torch_public = torch.__version__.split("+")[0]
+
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            summary.write("| Python | torch | numpy | newest torch on PyPI |\n")
+            summary.write("|---|---|---|---|\n")
+            summary.write(
+                f"| {platform.python_version()} | {torch.__version__} "
+                f"| {numpy.__version__} | {newest_on_pypi} |\n"
+            )
+
+        run_tests = Version(torch_public) > Version(newest_on_pypi)
+        if not run_tests:
+            print(
+                f"::notice::torch {torch_public} from the test index is not newer than "
+                f"torch {newest_on_pypi} on PyPI; the tests are skipped."
+            )
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            output.write(f"run-tests={str(run_tests).lower()}\n")
+    - name: Run the tests
+      if: steps.versions.outputs.run-tests == 'true'
+      run: python -m pytest tests -n auto --maxprocesses=4

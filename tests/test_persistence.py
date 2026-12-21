@@ -21,6 +21,8 @@ import pytest
 import torch
 from beartype.roar import BeartypeCallHintParamViolation
 from conftest import (
+    HAS_MPS,
+    MPS_STATUS,
     BasicEmbeddingModel,
     _rewrite_zip,
     archive_tensor,
@@ -285,7 +287,7 @@ def test_requested_cuda_index_out_of_range_is_refused(tmp_path, train, cls) -> N
 
 @pytest.mark.accelerator
 @pytest.mark.parametrize("train, cls", TRAINERS)
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")
+@pytest.mark.skipif(not HAS_MPS, reason=MPS_STATUS)
 def test_requested_mps_index_is_validated(tmp_path, train, cls) -> None:
     """MPS exposes one device: ``mps:0`` loads, ``mps:1`` is refused before the file is read."""
     model, X = train(BasicEmbeddingModel(6, 3))
@@ -306,7 +308,7 @@ def test_requested_mps_index_is_validated(tmp_path, train, cls) -> None:
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs MPS")
+@pytest.mark.skipif(not HAS_MPS, reason=MPS_STATUS)
 def test_float64_file_is_refused_clearly_on_mps(tmp_path) -> None:
     """On MPS, a file holding float64 tensors raises a ValueError naming the dtype."""
     model = trained_protonet()  # built and trained in float64 on the CPU
@@ -323,7 +325,9 @@ _ACCELERATOR = next((d for d in available_devices() if d != "cpu"), None)
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(_ACCELERATOR is None, reason="needs a CUDA or MPS device")
+@pytest.mark.skipif(
+    _ACCELERATOR is None, reason=f"needs a CUDA or MPS device; {MPS_STATUS}"
+)
 def test_gp_saved_on_the_accelerator_loads_onto_cpu(tmp_path) -> None:
     model, X = train_gp(BasicEmbeddingModel(6, 3), device=_ACCELERATOR)
     path = str(tmp_path / "m.eq")
@@ -449,17 +453,13 @@ def test_supplied_embedding_takes_the_files_precision(
         assert torch.equal(output.ood_scores, expected.ood_scores)
 
 
-_ACCELERATOR = (
-    "cuda"
-    if torch.cuda.is_available()
-    else "mps"
-    if torch.backends.mps.is_available()
-    else None
-)
+_ACCELERATOR = "cuda" if torch.cuda.is_available() else "mps" if HAS_MPS else None
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(_ACCELERATOR is None, reason="needs a CUDA or MPS device")
+@pytest.mark.skipif(
+    _ACCELERATOR is None, reason=f"needs a CUDA or MPS device; {MPS_STATUS}"
+)
 @pytest.mark.parametrize(
     "cls", [eq.EquineProtonet, eq.EquineGP], ids=["protonet", "gp"]
 )

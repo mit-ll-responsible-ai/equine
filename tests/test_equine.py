@@ -7,7 +7,7 @@ import functools
 import pytest
 import torch
 from builders import quick_gp, quick_protonet
-from conftest import BasicEmbeddingModel, stored_tensors
+from conftest import BasicEmbeddingModel, assert_valid_prediction, stored_tensors
 from golden_data import CLASSES, FEATURES, separable_dataset
 
 import equine as eq
@@ -155,10 +155,12 @@ def test_forward_refuses_an_empty_batch(build, training) -> None:
 @pytest.mark.parametrize(
     "value", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "-inf"]
 )
-def test_predict_refuses_non_finite_embeddings(build, value) -> None:
-    model, _, _ = build()
-    with pytest.raises(ValueError, match="embeddings of X hold NaN or infinite"):
-        model.predict(torch.full((3, FEATURES), value))
+@pytest.mark.parametrize("method", ["predict", "forward"])
+def test_predict_and_forward_refuse_non_finite_embeddings(build, value, method) -> None:
+    model, x, _ = build()
+    with pytest.raises(ValueError, match="embeddings of X.* hold NaN or infinite"):
+        getattr(model, method)(torch.full((3, FEATURES), value))
+    getattr(model, method)(x[:3])
 
 
 class _ImputingEmbedding(torch.nn.Module):
@@ -181,6 +183,26 @@ def test_predict_accepts_nan_input_that_the_embedding_handles(build) -> None:
     out = model.predict(rows)
     assert torch.equal(out.classes, expected.classes)
     assert torch.equal(out.ood_scores, expected.ood_scores)
+
+
+class _MaskedEmbedding(torch.nn.Module):
+    """A linear embedding that zeroes the features its frozen mask holds -inf for."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.linear = torch.nn.Linear(FEATURES, CLASSES)
+        mask = torch.zeros(FEATURES)
+        mask[-1] = float("-inf")
+        self.mask = torch.nn.Parameter(mask, requires_grad=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.linear(x.masked_fill(torch.isinf(self.mask), 0.0))
+
+
+@BUILDERS
+def test_train_model_accepts_a_frozen_parameter_holding_infinity(build) -> None:
+    model, x, _ = build(_MaskedEmbedding)
+    assert_valid_prediction(model.predict(x), len(x), CLASSES)
 
 
 def _assert_no_autograd_history(model) -> None:

@@ -477,6 +477,32 @@ def test_full_covariance_training_keeps_the_weights_finite(
     assert_valid_prediction(model.predict(x[:10]), 10, 3)
 
 
+@pytest.mark.parametrize("num_episodes", [1, 3])
+@pytest.mark.parametrize("cov_type", list(eq.CovType))
+def test_float16_training_with_adams_default_epsilon_names_the_repair(
+    cov_type, num_episodes
+) -> None:
+    """A float16 Protonet trained with Adam's default epsilon (0 in float16) raises
+    a ValueError naming an epsilon that float16 holds; trained with that epsilon,
+    it predicts valid values."""
+    _, x, y = separable_dataset()
+    data = torch.utils.data.TensorDataset(x.half(), y.float())
+
+    def fit(**options):
+        torch.manual_seed(0)
+        embedding = BasicEmbeddingModel(FEATURES, CLASSES)
+        model = eq.EquineProtonet(embedding, CLASSES, cov_type=cov_type).half()
+        model.train_model(
+            data, num_episodes, support_size=10, episode_size=30, **options
+        )
+        return model
+
+    with pytest.raises(ValueError, match=r"NaN or infinite\..*Adam\(eps=1e-4\)\.$"):
+        fit()
+    adam = functools.partial(torch.optim.Adam, eps=1e-4)
+    assert_valid_prediction(fit(opt_class=adam).predict(x.half()), len(x), CLASSES)
+
+
 def _protonet_warnings(caught) -> list[str]:
     """The messages of the warnings in ``caught`` raised in equine_protonet.py."""
     return [str(w.message) for w in caught if w.filename.endswith("equine_protonet.py")]

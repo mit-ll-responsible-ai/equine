@@ -757,21 +757,27 @@ def test_save_refuses_an_unusable_covariance(
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-def test_a_covariance_rounding_left_indefinite_loads(tmp_path, dtype) -> None:
-    """A bfloat16 or float16 EquineGP whose covariance, rounded to its dtype, has a
-    negative eigenvalue (its precision has four eigenvalues of 1e6 and twelve of 1)
-    saves the float32 covariance and loads with the rounded one it holds."""
+def test_a_half_gp_keeps_a_float32_covariance_through_save_and_load(
+    tmp_path, dtype
+) -> None:
+    """A bfloat16 or float16 EquineGP whose covariance, rounded to its dtype, would
+    have a negative eigenvalue (its precision has four eigenvalues of 1e6 and twelve
+    of 1) holds it in float32, where it has a Cholesky factor, saves it and loads
+    with it."""
     model, X = _trained(eq.EquineGP, dtype)
     torch.manual_seed(0)
     basis, _ = torch.linalg.qr(torch.randn(16, 4))
     model.model.precision = torch.eye(16) + 1e6 * basis @ basis.T
     model.model.recompute_covariance = True
     model.predict(X[:8])
-    assert int(torch.linalg.cholesky_ex(model.model.covariance.float()).info) != 0
+    covariance = model.model.covariance
+    assert covariance.dtype == torch.float32
+    assert int(torch.linalg.cholesky_ex(covariance).info) == 0
+    assert int(torch.linalg.cholesky_ex(covariance.to(dtype).float()).info) != 0
     path = str(tmp_path / "m.eq")
     model.save(path)
     for reloaded in (eq.EquineGP.load(path), eq.load_equine_model(path)):
-        assert torch.equal(reloaded.model.covariance, model.model.covariance)
+        assert torch.equal(reloaded.model.covariance, covariance)
 
 
 def test_a_file_covariance_that_save_does_not_write_is_refused(tmp_path) -> None:

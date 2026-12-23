@@ -392,7 +392,14 @@
   it needs a class whose `__init__` takes it. The outlier-score KDEs are fitted
   for the statistic in use: a fitted model refuses to predict or save after
   `ood_distance` changes (see below), and assigning a value other than
-  `"rmd_sq"` or `"rmd_sqrt"` raises `ValueError` (#210).
+  `"rmd_sq"` or `"rmd_sqrt"` raises `ValueError` (#210). With `"rmd_sq"`,
+  `update_support` and `train_model` refuse a class's calibration OOD distances
+  whose variance float64 cannot hold (in a float64 model, squared Mahalanobis
+  distances about 1e154 or more apart), naming `ood_distance="rmd_sqrt"` as a
+  repair; with `min_kde_samples` set, such a class with at least
+  `min_kde_samples` calibration examples shares the pooled KDE with a
+  `UserWarning` naming it, and the pooled KDE is refused the same way, naming
+  the classes that share it.
 - A model file with an `equine_format_version` newer than this EQUINE's is
   refused with "Unsupported EQUINE model format version N".
 - `Equine` declares `get_support()` and `update_support(support_x,
@@ -505,7 +512,9 @@
   pairs, or when it has a NaN or infinite point or weight, a negative weight,
   unequal weights whose sum differs from 1 by more than 1e-14, a bandwidth that
   is not a positive finite number, or all points equal with a bandwidth too
-  small to separate two nodes. The table is within 1e-13 of the float64 sum.
+  small to separate two nodes; a zero bandwidth scores a distance equal to a
+  point as half that point's weight. The table is within 1e-13 of the float64
+  sum.
   The difference between the OOD distance and each KDE point is now taken in
   float64; when the distances and the points were both float32 or narrower, as
   in float32 models, it was taken in the wider of their two dtypes, so a
@@ -1112,6 +1121,17 @@
   distance to the predicted class prototype). 0.1.8 raised scipy's
   `LinAlgError` when the distances were equal and fitted a KDE on distances
   within that span (#328).
+- `update_support` and `train_model` raise `ValueError` naming the class and
+  the repair when a class's calibration OOD distances differ so little that the
+  covariance of their KDE is below float64's smallest normal number, as with a
+  `model.epsilon` at or near 0: calibration examples whose OOD distances differ
+  by more, or `min_kde_samples`. With `min_kde_samples` set, such a class with
+  at least `min_kde_samples` calibration examples shares the pooled KDE with a
+  `UserWarning` naming it, and the pooled KDE is refused the same way, naming
+  the classes that share it.
+  EQUINE 0.1.8 raised scipy's `LinAlgError` from the outlier-score KDE, fitted
+  a KDE of bandwidth 0 whose OOD scores were NaN, or fitted one whose covariance
+  was subnormal and scored with it.
 - `save` on a model that was never trained wrote a file that `load` refused; it
   now raises `RuntimeError` and writes nothing (#218).
 - `predict` on an empty batch raised an icontract error (Protonet) or returned

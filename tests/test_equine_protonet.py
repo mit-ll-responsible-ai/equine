@@ -4,6 +4,7 @@
 
 import copy
 import functools
+import linecache
 import math
 import pickle
 import re
@@ -1918,13 +1919,13 @@ def test_outlier_scores_keep_the_kdes_when_a_kde_fit_fails(monkeypatch) -> None:
     def fail_on_the_second_class(dataset):
         calls.append(dataset)
         if len(calls) == 2:
-            raise ValueError("fit failed")
+            raise RuntimeError("fit failed")
         return fit(dataset)
 
     monkeypatch.setattr(eq.equine_protonet, "gaussian_kde", fail_on_the_second_class)
     ood_dists = torch.tensor([2.0, 3.0, 1.0, 4.0, 5.0, 6.0])
     calib_y = torch.tensor([0, 0, 1, 1, 2, 2])
-    with pytest.raises(ValueError, match="fit failed"):
+    with pytest.raises(RuntimeError, match="fit failed"):
         model._fit_outlier_scores(
             ood_dists, calib_y, ood_dists.abs(), torch.arange(6)[:, None]
         )
@@ -2389,6 +2390,243 @@ def test_outlier_scores_refuse_distances_equal_up_to_rounding(dtype, case) -> No
     ood_dists, magnitudes, calib_y = _class_1_at_the_tolerance(dtype, case, True)
     model._fit_outlier_scores(ood_dists, calib_y, magnitudes, torch.arange(9)[:, None])
     assert model.outlier_score_kde[1].dataset[0].tolist() == ood_dists[3:6].tolist()
+
+
+def _fit_class_0(options, calib_0, calib_1, model=None):
+    """``model``, or a float64 Protonet over the identity of one feature built with
+    ``options`` (``epsilon`` assigned after construction), after ``update_support``
+    on the support rows -1 and 1 (class 0) and 9 and 11 (class 1) and the
+    calibration rows ``calib_0`` (class 0) and ``calib_1`` (class 1)."""
+    if model is None:
+        options = dict(options)
+        epsilon = options.pop("epsilon", DEFAULT_EPSILON)
+        model = eq.EquineProtonet(torch.nn.Identity(), 1, **options).double()
+        model.epsilon = epsilon
+    model.update_support(
+        torch.tensor([[-1.0], [1.0], [9.0], [11.0]], dtype=torch.float64),
+        torch.tensor([0, 0, 1, 1]),
+        calib_x=torch.tensor(calib_0 + calib_1, dtype=torch.float64)[:, None],
+        calib_y=torch.tensor([0] * len(calib_0) + [1] * len(calib_1)),
+    )
+    return model
+
+
+# Class 0's calibration rows whose OOD distances' variance overflows float64 (with
+# "rmd_sq"); with _ABSOLUTE, rows whose variance underflows float64, rounds to a
+# KDE covariance of 0, or gives a subnormal KDE covariance.
+_OVERFLOW = [0.1, 1e78]
+_UNDERFLOW = [k * 1e-162 for k in range(1, 7)]
+_ZERO_COVARIANCE = [
+    4.636086249933163e-162,
+    6.61768624475411e-162,
+    9.466285207509257e-163,
+    4.1793495523655615e-162,
+    9.741660529590654e-162,
+    1.4231381297408181e-162,
+]
+_SUBNORMAL = [k * 1e-157 for k in range(1, 7)]
+_ABSOLUTE = {"relative_mahal": False, "epsilon": 0.0}
+_POOLED = {"min_kde_samples": 2}
+_SPREAD_TOO_FAR = (
+    r"^The OOD distances of {} \([^)]+\) spread too far for float64 to hold their "
+    r"variance; give calibration examples whose OOD distances spread less "
+    r"\(calib_x and calib_y\) or, with ood_distance='rmd_sq', use "
+    r"ood_distance='rmd_sqrt', which does not square the distances\.$"
+)
+_DIFFER_TOO_LITTLE = (
+    r"^The OOD distances of {} \([^)]+\) differ too little for float64 to hold "
+    r"the covariance of their KDE in full precision, as with a model\.epsilon at "
+    r"or near 0; give calibration examples whose OOD distances differ by more "
+    r"\(calib_x and calib_y\){}\.$"
+)
+_SHARE = ", or build the model with min_kde_samples to share the pooled KDE"
+
+
+def _shared_by(refusal: str, classes: str) -> str:
+    """``refusal`` followed by the sentence naming ``classes`` as the classes that
+    share the pooled KDE."""
+    return (
+        refusal.removesuffix("$")
+        + rf" Classes that share this pooled KDE: {classes}\.$"
+    )
+
+
+_APART = [k * 1e-3 for k in range(1, 7)]
+_NARROW_REPAIRS = [({**_ABSOLUTE, **_POOLED}, None), (_ABSOLUTE, _APART)]
+# Per case: the options, class 0's and class 1's calibration rows, the refusal,
+# and the repairs it names: options and class 0's calibration rows (None: the
+# same rows) with which the fit succeeds.
+_UNSCORABLE = {
+    "overflow": (
+        {},
+        _OVERFLOW,
+        [9.5, 10.7],
+        _SPREAD_TOO_FAR.format("class 0"),
+        [({"ood_distance": "rmd_sqrt"}, None), ({}, [0.1, 0.3])],
+    ),
+    "pooled-overflow": (
+        _POOLED,
+        _OVERFLOW,
+        [9.5, 10.7],
+        _shared_by(_SPREAD_TOO_FAR.format("the calibration examples"), "0"),
+        [({**_POOLED, "ood_distance": "rmd_sqrt"}, None), (_POOLED, [0.1, 0.3])],
+    ),
+    "underflow": (
+        _ABSOLUTE,
+        _UNDERFLOW,
+        [9.5, 10.7],
+        _DIFFER_TOO_LITTLE.format("class 0", _SHARE),
+        _NARROW_REPAIRS,
+    ),
+    "zero-covariance": (
+        _ABSOLUTE,
+        _ZERO_COVARIANCE,
+        [9.5, 10.7],
+        _DIFFER_TOO_LITTLE.format("class 0", _SHARE),
+        _NARROW_REPAIRS,
+    ),
+    "subnormal-covariance": (
+        _ABSOLUTE,
+        _SUBNORMAL,
+        [9.5, 10.7],
+        _DIFFER_TOO_LITTLE.format("class 0", _SHARE),
+        _NARROW_REPAIRS,
+    ),
+    "pooled-underflow": (
+        {**_ABSOLUTE, **_POOLED},
+        _UNDERFLOW,
+        [],
+        _shared_by(_DIFFER_TOO_LITTLE.format("the calibration examples", ""), "0, 1"),
+        [({**_ABSOLUTE, **_POOLED}, _APART)],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_UNSCORABLE))
+def test_outlier_scores_refuse_a_kde_whose_covariance_is_not_a_normal_float64(case):
+    """Calibration OOD distances whose KDE covariance float64 does not hold as a
+    normal number are refused, without a warning, naming the repairs (and the
+    classes that share a refused pooled KDE), and update_support's rollback keeps
+    the earlier KDEs; with each repair the fit succeeds and scores its calibration
+    rows in [0, 1]."""
+    options, calib_0, calib_1, refusal, repairs = _UNSCORABLE[case]
+    model = _fit_class_0(options, [0.1, 0.3], [9.5, 10.7])
+    kdes = dict(model.outlier_score_kde)
+    with warnings.catch_warnings(), pytest.raises(ValueError, match=refusal):
+        warnings.simplefilter("error")
+        _fit_class_0(options, calib_0, calib_1, model)
+    assert model.outlier_score_kde == kdes
+    for repair, rows in repairs:
+        rows = calib_0 if rows is None else rows
+        repaired = _fit_class_0(repair, rows, calib_1)
+        scores = repaired.predict(torch.tensor(rows, dtype=torch.float64)[:, None])
+        assert bool(((scores.ood_scores >= 0) & (scores.ood_scores <= 1)).all())
+
+
+@pytest.mark.parametrize(
+    "rows", [_UNDERFLOW, _SUBNORMAL], ids=["underflow", "subnormal-covariance"]
+)
+def test_a_pooled_class_whose_kde_covariance_is_not_normal_shares_the_pooled_kde(
+    rows,
+) -> None:
+    """With min_kde_samples, a class whose KDE covariance would be below float64's
+    smallest normal number scores with the pooled KDE, as a class with fewer
+    calibration examples than min_kde_samples does, and update_support warns once,
+    at its caller, naming the class and the refusal; the other class keeps its
+    own."""
+    with pytest.warns(UserWarning) as record:
+        model = _fit_class_0({**_ABSOLUTE, **_POOLED}, rows, [9.5, 10.7])
+    refusal = _DIFFER_TOO_LITTLE.format("class 0", "").removesuffix("$")
+    assert len(record) == 1
+    assert re.match(
+        refusal + r" Class 0 shares the pooled KDE\.$", str(record[0].message)
+    )
+    assert record[0].filename == __file__
+    assert "update_support(" in linecache.getline(__file__, record[0].lineno)
+    pooled = _fit_class_0({**_ABSOLUTE, "min_kde_samples": 9}, rows, [9.5, 10.7])
+    x = torch.tensor(rows, dtype=torch.float64)[:, None]
+    assert [kde.n for kde in model.outlier_score_kde.values()] == [8, 2]
+    assert torch.equal(model.predict(x).ood_scores, pooled.predict(x).ood_scores)
+
+
+def test_a_kde_covariance_a_few_times_the_smallest_normal_float64_is_fitted() -> None:
+    """A class whose KDE covariance is between 2 and 4 times
+    ``np.finfo(np.float64).tiny`` gets its own KDE, which scores its calibration
+    rows in [0, 1]."""
+    rows = [k * 2.5e-154 for k in range(1, 7)]
+    model = _fit_class_0(_ABSOLUTE, rows, [9.5, 10.7])
+    tiny = np.finfo(np.float64).tiny
+    assert 2 * tiny < model.outlier_score_kde[0].covariance[0, 0] < 4 * tiny
+    scores = model.predict(torch.tensor(rows, dtype=torch.float64)[:, None])
+    assert bool(((scores.ood_scores >= 0) & (scores.ood_scores <= 1)).all())
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["unused", "shared"])
+def test_the_pooled_kde_is_fitted_only_when_a_class_shares_it(shared) -> None:
+    """With min_kde_samples 2, OOD distances 0 and 3e-154 in each class give each
+    class a KDE covariance above float64's smallest normal number and all of them
+    one below it. They fit when every class has its own KDE; when class 2 has one
+    calibration example and shares the pooled KDE, they are refused and the KDEs
+    are kept."""
+    model, _, _ = quick_protonet(min_kde_samples=2)
+    kdes = dict(model.outlier_score_kde)
+    rows = 5 if shared else 6
+    ood_dists = torch.tensor([0.0, 3e-154] * 3, dtype=torch.float64)[:rows]
+    calib_y = torch.tensor([0, 0, 1, 1, 2, 2])[:rows]
+    fit = functools.partial(
+        model._fit_outlier_scores,
+        ood_dists,
+        calib_y,
+        ood_dists.abs(),
+        torch.arange(rows)[:, None],
+    )
+    if not shared:
+        fit()
+        assert [kde.n for kde in model.outlier_score_kde.values()] == [2, 2, 2]
+        return
+    refusal = _shared_by(_DIFFER_TOO_LITTLE.format("the calibration examples", ""), "2")
+    with pytest.raises(ValueError, match=refusal):
+        fit()
+    assert model.outlier_score_kde == kdes
+
+
+@pytest.mark.parametrize(
+    ("calib_0", "min_kde_samples"),
+    [([0.5, 0.5], 2), ([0.1, 0.3], 3)],
+    ids=["equal-distances", "too-few-examples"],
+)
+def test_a_class_sharing_the_pooled_kde_by_its_setting_does_not_warn(
+    calib_0, min_kde_samples
+) -> None:
+    """With min_kde_samples, a class whose OOD distances are equal or that has
+    fewer calibration examples than min_kde_samples shares the pooled KDE without a
+    warning."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model = _fit_class_0(
+            {"min_kde_samples": min_kde_samples}, calib_0, [9.5, 10.7, 10.1]
+        )
+    assert [kde.n for kde in model.outlier_score_kde.values()] == [5, 3]
+
+
+def test_train_model_warns_at_its_caller_for_a_refused_class_kde(monkeypatch) -> None:
+    """With min_kde_samples, train_model warns at its caller when a class's own KDE
+    is refused, naming the class and the refusal."""
+    outlier_kde = eq.equine_protonet._outlier_kde
+
+    def refuse_class_0(dists, label, **options):
+        if label == 0:
+            raise ValueError("Refused.")
+        return outlier_kde(dists, label, **options)
+
+    monkeypatch.setattr(eq.equine_protonet, "_outlier_kde", refuse_class_0)
+    with pytest.warns(UserWarning) as record:
+        quick_protonet(min_kde_samples=2)
+    shared = [warning for warning in record if "pooled KDE" in str(warning.message)]
+    assert [str(warning.message) for warning in shared] == [
+        "Refused. Class 0 shares the pooled KDE."
+    ]
+    assert shared[0].filename == quick_protonet.__code__.co_filename
 
 
 @pytest.mark.parametrize(
@@ -3386,6 +3624,33 @@ def test_outlier_scores_of_a_kde_off_the_grid_are_summed_directly(change) -> Non
     assert model._outlier_grids == {}
     expected = _direct_outlier_cdf(kde, dists)
     torch.testing.assert_close(scores, expected, atol=0, rtol=0, equal_nan=True)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_a_zero_bandwidth_kde_scores_a_tie_at_one_half(dtype) -> None:
+    """An assigned KDE of bandwidth 0 scores a distance as the weight of the points
+    below it plus half the weight of the points equal to it."""
+    model = copy.deepcopy(_model_with_labels_0_2_5()).to(dtype)
+    kde = gaussian_kde([0.5, 1.5, 2.5], bw_method=1e-200)
+    assert kde.covariance[0, 0] == 0.0
+    model.outlier_score_kde = OrderedDict((label, kde) for label in (0, 2, 5))
+    dists = torch.tensor([0.5, 1.0, 2.5, 3.0], dtype=dtype)
+    scores = model._compute_outlier_scores(dists, _first_label_predictions(4))
+    expected = torch.tensor([1 / 6, 1 / 3, 5 / 6, 1.0], dtype=dtype)
+    torch.testing.assert_close(scores, expected)
+
+
+def test_a_kde_assigned_on_a_reversed_view_predicts_saves_and_loads(tmp_path) -> None:
+    """A KDE assigned on a negative-stride view of its points predicts, and the
+    model saves and loads with the same OOD scores."""
+    model, x, _ = quick_protonet()
+    points = np.sort(model.outlier_score_kde[0].dataset[0])[::-1]
+    model.outlier_score_kde[0] = gaussian_kde(points)
+    assert model.outlier_score_kde[0].dataset.strides[1] < 0
+    scores = model.predict(x).ood_scores
+    model.save(str(tmp_path / "model.eq"))
+    loaded = eq.load_equine_model(str(tmp_path / "model.eq"))
+    assert torch.equal(loaded.predict(x).ood_scores, scores)
 
 
 def test_outlier_scores_of_a_kde_without_points_raise_zero_division() -> None:

@@ -7,6 +7,8 @@ import contextlib
 import hashlib
 import math
 import os
+import sys
+import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -143,7 +145,7 @@ def _kde_to_state(kde: gaussian_kde, where: str) -> dict[str, Any]:
             "without weights",
         )
     return {
-        "dataset": torch.as_tensor(kde.dataset, device="cpu"),
+        "dataset": torch.as_tensor(np.ascontiguousarray(kde.dataset), device="cpu"),
         "bw_factor": float(cast(float, kde.factor)),
     }
 
@@ -169,6 +171,58 @@ def _equal_up_to_rounding(dists: torch.Tensor, magnitudes: torch.Tensor) -> bool
     eps = torch.finfo(dists.dtype).eps
     tolerance = _SPREAD_EPSILONS * eps * float(magnitudes.max())
     return float(dists.max() - dists.min()) <= tolerance
+
+
+def _outlier_kde(
+    dists: torch.Tensor,
+    label: int | None,
+    *,
+    share_hint: bool = False,
+    sharers: list[int] | None = None,
+) -> gaussian_kde:
+    """A ``gaussian_kde`` fitted on the finite OOD distances ``dists`` of the
+    calibration examples of class ``label`` (of every class when None); else
+    ``ValueError`` when float64 cannot compute its covariance (as when the variance
+    of ``dists`` overflows) or the covariance is below float64's smallest normal
+    number, ``np.finfo(np.float64).tiny``. With ``share_hint``, the error for
+    distances that differ too little also names ``min_kde_samples`` as a repair;
+    ``sharers`` are the classes the error names as sharing the pooled KDE."""
+    with np.errstate(all="ignore"), contextlib.suppress(ValueError):
+        kde = gaussian_kde(dists.cpu().detach().numpy())
+        if kde.covariance[0, 0] >= np.finfo(np.float64).tiny:
+            return kde
+    whose = "the calibration examples" if label is None else f"class {label}"
+    span = f"{float(dists.min())} to {float(dists.max())}"
+    shared = ""
+    if sharers:
+        shared = f" Classes that share this pooled KDE: {', '.join(map(str, sharers))}."
+    if float(dists.max() - dists.min()) > 1.0:
+        raise ValueError(
+            f"The OOD distances of {whose} ({span}) spread too far for float64 to "
+            "hold their variance; give calibration examples whose OOD distances "
+            "spread less (calib_x and calib_y) or, with ood_distance='rmd_sq', use "
+            f"ood_distance='rmd_sqrt', which does not square the distances.{shared}"
+        )
+    pooled = ", or build the model with min_kde_samples to share the pooled KDE"
+    raise ValueError(
+        f"The OOD distances of {whose} ({span}) differ too little for float64 to "
+        "hold the covariance of their KDE in full precision, as with a "
+        "model.epsilon at or near 0; give calibration examples whose OOD distances "
+        f"differ by more (calib_x and calib_y){pooled if share_hint else ''}.{shared}"
+    )
+
+
+def _warn_at_caller(message: str) -> None:
+    """``warnings.warn(message, UserWarning)`` attributed to the innermost caller
+    outside EQUINE, beartype's wrappers and torch's function decorators."""
+    internal = (os.path.dirname(__file__) + os.sep, "<@beartype(")
+    frame, stacklevel = sys._getframe(1), 2
+    while frame.f_back is not None and (
+        frame.f_code.co_filename.startswith(internal)
+        or frame.f_globals.get("__name__") == "torch.utils._contextlib"
+    ):
+        frame, stacklevel = frame.f_back, stacklevel + 1
+    warnings.warn(message, UserWarning, stacklevel=stacklevel)
 
 
 def _same_rows(rows: torch.Tensor) -> bool:
@@ -247,7 +301,8 @@ class _OutlierGrid:
         ratio = step / bandwidth
         offsets = points - low
         table = torch.empty(nodes, 3, dtype=torch.float64, device="cpu")
-        # At most 2**22 (node, point) pairs at a time
+        # At most 2**22 (node, point) pairs at a time, or one node at a time for
+        # more than 2**22 points
         size = max(1, 2**22 // len(points))
         for start in range(0, nodes, size):
             stop = min(start + size, nodes)
@@ -1416,6 +1471,13 @@ class EquineProtonet(Equine):
             example's always are), shares one KDE fitted on every calibration
             example, and fewer than 2 calibration examples, every calibration row
             the same, or all their OOD distances equal up to rounding are refused.
+            With None, a class is also refused when float64 cannot compute the
+            covariance of its KDE or the covariance is below float64's smallest
+            normal number. With an int, such a class with at least
+            ``min_kde_samples`` calibration examples shares the KDE fitted on every
+            calibration example, with a ``UserWarning`` naming the class, and that
+            KDE is refused when float64 cannot compute its covariance or the
+            covariance is below float64's smallest normal number.
         cov_reg_type : str, optional
             How the class covariances are regularized, by default ``"epsilon"``.
             ``"epsilon"`` adds ``DEFAULT_EPSILON`` to the variances of each
@@ -1777,10 +1839,13 @@ class EquineProtonet(Equine):
             a covariance or a distance from an embedding to a prototype is NaN or
             infinite, a calibration example's embedding or OOD distance holds a NaN
             or infinite value; with ``min_kde_samples`` None, a class's calibration
-            examples all have the same OOD distance up to rounding; with it set, the
-            calibration
-            examples are fewer than 2 in all, are all one row, or have OOD distances
-            all equal up to rounding (see ``min_kde_samples``). The model is then
+            examples all have the same OOD distance up to rounding, or float64
+            cannot compute the covariance of their KDE or it is below float64's
+            smallest normal number; with it set, the calibration examples are fewer
+            than 2 in all, are all one row, or have OOD distances all equal up to
+            rounding, or a class shares the KDE fitted on every calibration example
+            and float64 cannot compute that KDE's covariance or it is below float64's
+            smallest normal number (see ``min_kde_samples``). The model is then
             untrained (see Notes).
             If ``dataset``'s inputs are float64 on MPS and the embedding model has
             no parameters; the model is then unchanged.
@@ -1791,6 +1856,13 @@ class EquineProtonet(Equine):
             If ``calib_frac`` or ``calibration_lr`` is not a float (an ``int``
             included, and a bool ``calibration_lr``), or ``num_calibration_epochs``
             is not an int, while contracts are on.
+
+        Warns
+        -----
+        UserWarning
+            With ``min_kde_samples`` set, once the pooled KDE fits, once per class
+            whose own outlier-score KDE is refused (see ``min_kde_samples``), naming
+            the class and the refusal; the class shares the pooled KDE.
 
         Notes
         -----
@@ -2196,7 +2268,7 @@ class EquineProtonet(Equine):
                 )
             class_ood_dists[label] = dists
         fitted = OrderedDict(
-            (label, gaussian_kde(dists.cpu().detach().numpy()))
+            (label, _outlier_kde(dists, label, share_hint=True))
             for label, dists in class_ood_dists.items()
         )
         self.outlier_score_kde = fitted
@@ -2214,7 +2286,10 @@ class EquineProtonet(Equine):
         Fit one KDE per class with at least ``min_kde_samples`` calibration
         examples whose OOD distances are not equal up to rounding
         (``_equal_up_to_rounding`` with the class's ``ood_magnitudes``), and share
-        one KDE fitted on every calibration example among the rest.
+        one KDE fitted on every calibration example among the rest and any class
+        whose KDE ``_outlier_kde`` refuses; that KDE is fitted only when a class
+        shares it. After every KDE fits, warn once per class whose KDE was refused,
+        naming the class and the refusal.
 
         Raises
         ------
@@ -2222,7 +2297,9 @@ class EquineProtonet(Equine):
             If an OOD distance is NaN or infinite, or there are fewer than 2
             calibration examples, all their OOD distances are equal up to
             rounding (with all of ``ood_magnitudes``) or every row of ``calib_x``
-            is the same; no KDE is changed then.
+            is the same, or a class shares the KDE of every calibration example and
+            ``_outlier_kde`` refuses it, naming the classes that share it; no KDE is
+            changed then.
         """
         if not bool(torch.isfinite(ood_dists).all()):
             raise ValueError(
@@ -2242,8 +2319,8 @@ class EquineProtonet(Equine):
                 "OOD distances (calib_x and calib_y, or a larger calib_frac)."
             )
         assert self.min_kde_samples is not None
-        pooled = gaussian_kde(ood_dists.cpu().detach().numpy())
-        fitted: OrderedDict[int, gaussian_kde] = OrderedDict()
+        own: dict[int, gaussian_kde] = {}
+        refused: list[str] = []
         labels = list(self.model.support_embeddings.keys())
         for label, rows in zip(
             labels, _rows_from_sort(calib_y, [int(label) for label in labels])
@@ -2254,10 +2331,17 @@ class EquineProtonet(Equine):
             if len(dists) >= self.min_kde_samples and not _equal_up_to_rounding(
                 dists, ood_magnitudes[rows]
             ):
-                fitted[label] = gaussian_kde(dists.cpu().detach().numpy())
-            else:
-                fitted[label] = pooled
-        self.outlier_score_kde = fitted
+                try:
+                    own[label] = _outlier_kde(dists, label)
+                except ValueError as error:
+                    refused.append(f"{error} Class {label} shares the pooled KDE.")
+        sharers = [label for label in labels if label not in own]
+        if sharers:
+            pooled = _outlier_kde(ood_dists, None, sharers=sharers)
+            own.update(dict.fromkeys(sharers, pooled))
+        for message in refused:
+            _warn_at_caller(message)
+        self.outlier_score_kde = OrderedDict((label, own[label]) for label in labels)
         self._fitted_settings = self._fit_settings()
 
     def _compute_outlier_scores(self, ood_dists, predictions) -> torch.Tensor:
@@ -2314,7 +2398,7 @@ class EquineProtonet(Equine):
                     f"The outlier-score KDE of support label {label} has {kde.d} "
                     "dimensions; it must have one."
                 )
-            data = torch.from_numpy(kde.dataset[0]).double()
+            data = torch.from_numpy(np.ascontiguousarray(kde.dataset[0])).double()
             weights = torch.from_numpy(kde.weights).double()
             bandwidth = float(np.sqrt(kde.covariance[0, 0]))
             grid = self._outlier_grid(label, data, weights, bandwidth, len(rows))
@@ -2323,9 +2407,11 @@ class EquineProtonet(Equine):
                 continue
             uniform = bool((weights == weights[0]).all())
             # 1 minus the KDE's mass above each distance, for at most 2**22
-            # (distance, KDE point) pairs at a time
+            # (distance, KDE point) pairs at a time, or one distance at a time
+            # for a KDE of more than 2**22 points
             for chunk in rows.split(max(1, 2**22 // len(data))):
-                z = (dists[chunk, None] - data) / bandwidth
+                diff = dists[chunk, None] - data
+                z = torch.where(diff == 0.0, 0.0, diff / bandwidth)
                 ood_scores[chunk] = 1.0 - _upper_tail(z, weights, uniform)
 
         return ood_scores.to(dtype=ood_dists.dtype, device=ood_dists.device)
@@ -2421,7 +2507,8 @@ class EquineProtonet(Equine):
         16,384 points at 8,192 nodes), when it has a NaN or infinite point or
         weight, a negative weight, unequal weights that do not sum to 1, or a
         bandwidth that is not a positive finite number, or when its points are
-        all equal and its bandwidth is too small to separate two nodes.
+        all equal and its bandwidth is too small to separate two nodes. A zero
+        bandwidth scores a distance equal to a point as half that point's weight.
 
         Parameters
         ----------
@@ -2540,10 +2627,13 @@ class EquineProtonet(Equine):
             ``Equine``), a covariance of the support holds a NaN or infinite value,
             or a calibration example's embedding, distance to a prototype or OOD
             distance holds one. With ``min_kde_samples`` None, also if a class has
-            fewer than 2 calibration
-            examples or all of them have the same OOD distance up to rounding; with
-            it set, if the calibration examples are fewer than 2 in all, are all one
-            row, or have OOD distances all equal up to rounding (see
+            fewer than 2 calibration examples, all of them have the same OOD
+            distance up to rounding, or float64 cannot compute the covariance of
+            their KDE or it is below float64's smallest normal number; with it set,
+            if the calibration examples are fewer than 2 in all, are all one row, or
+            have OOD distances all equal up to rounding, or a class shares the KDE
+            fitted on every calibration example and float64 cannot compute that KDE's
+            covariance or it is below float64's smallest normal number (see
             ``min_kde_samples``). A failed update leaves the model as it was.
             If ``support_x`` or ``calib_x`` is float64 on MPS and the embedding
             model has no parameters.
@@ -2553,6 +2643,13 @@ class EquineProtonet(Equine):
         beartype.roar.BeartypeCallHintParamViolation
             If ``calib_frac`` is not a float or None (an ``int`` included), while
             contracts are on.
+
+        Warns
+        -----
+        UserWarning
+            With ``min_kde_samples`` set, once the pooled KDE fits, once per class
+            whose own outlier-score KDE is refused (see ``min_kde_samples``), naming
+            the class and the refusal; the class shares the pooled KDE.
         """
         if args:
             raise TypeError(

@@ -1632,6 +1632,8 @@ class EquineGP(Equine):
         Runs with autograd on under the caller's grad or inference mode, also on
         inputs created under it (see ``Equine``).
 
+        Calibration uses evaluation mode and restores the previous training modes.
+
         Parameters
         ----------
         dataset : Dataset
@@ -1682,40 +1684,43 @@ class EquineGP(Equine):
         # Restored if calibration raises.
         initial_temperature = temperature.detach().clone()
         loss_fn = torch.nn.functional.cross_entropy
-        try:
-            temperature.requires_grad = True
-            optimizer = torch.optim.Adam([temperature], lr=calibration_lr)
-            for _ in range(num_calibration_epochs):
-                for xs, labels in calibration_loader:
-                    _require_whole_number_labels(labels, None, "dataset labels")
-                    _require_class_indices(labels, self.num_outputs, "dataset labels")
-                    optimizer.zero_grad()
-                    xs = self._input_to_model(xs)
-                    if xs.dim() < 2:
-                        raise ValueError(_SINGLE_NUMBERS)
-                    labels = labels.to(self.device)
-                    with torch.no_grad():
-                        logits = self.model(xs, self.support, "dataset")
-                    logits = logits / temperature
-                    loss = loss_fn(logits, labels.to(torch.long))
-                    loss.backward()
-                    optimizer.step()
-                    with torch.no_grad():
-                        temperature.clamp_(min=MIN_TEMPERATURE)
-                if not bool(torch.isfinite(temperature).all()):
-                    raise ValueError(
-                        "The temperature became NaN or infinite: the logits of a "
-                        "batch of dataset hold NaN or infinite values, or "
-                        f"calibration_lr ({calibration_lr}) is too large. Pass "
-                        "inputs without NaN or infinite values, scaled to a "
-                        "smaller range, or a smaller calibration_lr, such as 0.01."
-                    )
-        except BaseException:
-            with torch.no_grad():
-                temperature.copy_(initial_temperature)
-            raise
-        finally:
-            temperature.requires_grad = False
+        with _eval_mode(self):
+            try:
+                temperature.requires_grad = True
+                optimizer = torch.optim.Adam([temperature], lr=calibration_lr)
+                for _ in range(num_calibration_epochs):
+                    for xs, labels in calibration_loader:
+                        _require_whole_number_labels(labels, None, "dataset labels")
+                        _require_class_indices(
+                            labels, self.num_outputs, "dataset labels"
+                        )
+                        optimizer.zero_grad()
+                        xs = self._input_to_model(xs)
+                        if xs.dim() < 2:
+                            raise ValueError(_SINGLE_NUMBERS)
+                        labels = labels.to(self.device)
+                        with torch.no_grad():
+                            logits = self.model(xs, self.support, "dataset")
+                        logits = logits / temperature
+                        loss = loss_fn(logits, labels.to(torch.long))
+                        loss.backward()
+                        optimizer.step()
+                        with torch.no_grad():
+                            temperature.clamp_(min=MIN_TEMPERATURE)
+                    if not bool(torch.isfinite(temperature).all()):
+                        raise ValueError(
+                            "The temperature became NaN or infinite: the logits of a "
+                            "batch of dataset hold NaN or infinite values, or "
+                            f"calibration_lr ({calibration_lr}) is too large. Pass "
+                            "inputs without NaN or infinite values, scaled to a "
+                            "smaller range, or a smaller calibration_lr, such as 0.01."
+                        )
+            except BaseException:
+                with torch.no_grad():
+                    temperature.copy_(initial_temperature)
+                raise
+            finally:
+                temperature.requires_grad = False
 
     def _input_to_model(self, X: torch.Tensor) -> torch.Tensor:
         """

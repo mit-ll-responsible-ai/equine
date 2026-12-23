@@ -568,6 +568,100 @@ def test_gp_train_model_refuses_non_finite_validation_logits(device, dtype, valu
     assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
 
 
+_PRECISION_CASES = {
+    "lr-1e4-float16": (torch.float16, 1e4, 0.0),
+    "lr-1e25-bfloat16": (torch.bfloat16, 1e25, 0.0),
+    "lr-1e25-float32": (torch.float32, 1e25, 0.0),
+    "lr-1e200-float64": (torch.float64, 1e200, 0.0),
+    "batchnorm-6e4-float16": (torch.float16, 0.01, 6e4),
+}
+
+
+@pytest.mark.parametrize("device", devices())
+@pytest.mark.parametrize("validate", [False, True], ids=["no-val", "val"])
+@pytest.mark.parametrize("case", list(_PRECISION_CASES))
+def test_gp_train_model_refuses_a_non_finite_precision_matrix(
+    device, validate, case, tmp_path
+):
+    """One epoch of SGD on every parameter, in one batch of all rows: at a large
+    learning rate (lr cases), or at learning rate 0.01 through a float16 BatchNorm
+    embedding on inputs offset by 6e4, whose eval-mode features overflow float16
+    (batchnorm case). The precision matrix rebuilt after the epoch holds NaN, and
+    train_model raises before the validation pass, leaving the model untrained:
+    predict, calibrate_model and save refuse it, its precision matrix is the ridge
+    penalty times the identity and its num_data is 0. Each repair the message names,
+    followed on a new model with the same data and seed, trains a model with a
+    finite precision matrix that predicts: float32 for the float16 cases, the inputs
+    divided by 100 for the batchnorm case and learning rate 0.05 for the lr cases."""
+    dtype, lr, offset = _PRECISION_CASES[case]
+    if device == "mps" and dtype == torch.float64:
+        pytest.skip("MPS has no float64")
+    _, x, y = separable_dataset()
+    x = x + offset
+
+    def build(dtype):
+        torch.manual_seed(0)
+        embedding = BasicEmbeddingModel(FEATURES, CLASSES)
+        if offset:
+            embedding = torch.nn.Sequential(torch.nn.BatchNorm1d(FEATURES), embedding)
+        return eq.EquineGP(
+            embedding, CLASSES, CLASSES, num_random_features=16, device=device
+        ).to(dtype)
+
+    def train(model, lr, inputs):
+        validation = {}
+        if validate:
+            metric = torchmetrics.classification.MulticlassAccuracy(CLASSES)
+            validation = {
+                "validation_dataset": TensorDataset(inputs[:64], y[:64]),
+                "val_metrics": [metric],
+            }
+        return model.train_model(
+            TensorDataset(inputs, y),
+            torch.nn.CrossEntropyLoss(),
+            torch.optim.SGD(model.parameters(), lr=lr),
+            num_epochs=1,
+            batch_size=len(inputs),
+            **validation,
+        )
+
+    model = build(dtype)
+    with pytest.raises(ValueError) as refused:
+        train(model, lr, x)
+    assert str(refused.value) == (
+        "The precision matrix rebuilt after the last epoch holds NaN or infinite "
+        "values: in eval mode the embedding model maps the inputs of dataset to NaN "
+        "or infinite values, or to values too large for the model's dtype, or "
+        "training made the model's weights so large that the embeddings overflow "
+        "that dtype. Train a new model on the inputs of dataset scaled to a smaller "
+        "range or with a lower learning rate; for a float16 model, train a new model "
+        "in float32."
+    )
+    with pytest.raises(ValueError, match="EquineGP.predict needs a trained model"):
+        model.predict(x[:5])
+    with pytest.raises(ValueError, match="calibrate_model needs a trained model"):
+        model.calibrate_model(TensorDataset(x, y), calibration_batch_size=32)
+    with pytest.raises(RuntimeError, match="has not been trained"):
+        model.save(str(tmp_path / "model.eq"))
+    assert os.listdir(tmp_path) == []
+    precision = model.model.precision
+    ridge = model.model.ridge_penalty * torch.eye(
+        16, dtype=precision.dtype, device=precision.device
+    )
+    assert torch.equal(precision, ridge)
+    assert model.model.num_data == 0
+
+    repairs = [(torch.float32, lr, x)] if dtype == torch.float16 else []
+    repairs.append((dtype, lr, x / 100) if offset else (dtype, 0.05, x))
+    for repair_dtype, repair_lr, inputs in repairs:
+        model = build(repair_dtype)
+        result = train(model, repair_lr, inputs)
+        assert bool(torch.isfinite(model.model.precision).all())
+        if validate:
+            assert bool(torch.isfinite(result["val_metrics"][0][0]).all())
+        assert_valid_prediction(model.predict(inputs[:5]), 5, CLASSES)
+
+
 def test_gp_inverse_on_the_cpu_is_the_plain_cholesky_inverse():
     """On the CPU the helper is exactly ``cholesky_ex`` then ``cholesky_inverse``."""
     torch.manual_seed(0)

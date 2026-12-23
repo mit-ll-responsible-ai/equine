@@ -712,6 +712,18 @@
   metric summing the softmax probabilities, and from `MulticlassAccuracy` a
   value that counted each such row as a prediction (0.333 for 3 classes with
   every row NaN).
+- `EquineGP.train_model` raises `ValueError`, and leaves the model untrained,
+  when the precision matrix rebuilt after the last epoch holds NaN or infinite
+  values (in eval mode the embedding model maps the inputs of `dataset` to NaN
+  or infinite values, or to values too large for the model's dtype, or training
+  made the weights so large that the embeddings overflow that dtype), naming
+  the repair: train a new model on the inputs of `dataset` scaled to a smaller
+  range or with a lower learning rate, and a float16 model in float32. The
+  check runs once, before the last epoch's validation pass. For a float32
+  model whose learning rate made the weights that large, EQUINE 0.1.8 on the
+  CPU returned the model, which `save` wrote, whose `predict` raised
+  icontract's `ViolationError` (under `python -O` it returned NaN probabilities
+  and OOD scores), and whose temperature `calibrate_model` set to NaN.
 - `EquineProtonet` raises `ValueError` when a distance from an embedding to a
   prototype is NaN or infinite, naming the input (`X`, `support_x`, `calib_x`
   or the training `dataset`) and the repair: inputs without NaN or infinite

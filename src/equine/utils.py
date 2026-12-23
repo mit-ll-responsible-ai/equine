@@ -572,7 +572,11 @@ def _embed(
 ) -> torch.Tensor:
     """
     ``embedding(X)``. ``X`` holds one example when it has fewer dimensions than the
-    tensors of ``support``, else one example per row. When ``embedding`` raises an
+    tensors of ``support``, else one example per row; an ``X`` named other than
+    ``"X"`` (support, calibration and training inputs) holds one example per row
+    whenever it has a dimension. A tensor output for one example per row passes
+    through ``_one_row_per_example``; an ``X`` named ``"X"`` is not checked when
+    ``support`` is empty and no ``example`` is given. When ``embedding`` raises an
     ``Exception`` and the examples of ``X`` have another shape or dtype than those of
     ``support``, a ValueError naming ``X`` as ``name`` and the shape and dtype of
     both is raised from it; otherwise, also when ``support`` is empty, the error
@@ -581,7 +585,7 @@ def _embed(
     ``torch.OutOfMemoryError`` propagates as it is.
     """
     try:
-        return embedding(X)
+        output = embedding(X)
     except torch.OutOfMemoryError:
         raise
     except Exception as err:
@@ -602,6 +606,32 @@ def _embed(
             f"{example.dtype}; pass {name} with examples of that shape and dtype, or "
             "make the embedding model read these."
         ) from err
+    reference = example if example is not None else next(iter(support.values()), None)
+    rows_from = 1 if name != "X" else None if reference is None else reference.dim()
+    if rows_from is None or X.dim() < rows_from or not isinstance(output, torch.Tensor):
+        return output
+    return _one_row_per_example(output, len(X), name)
+
+
+def _one_row_per_example(output: torch.Tensor, rows: int, name: str) -> torch.Tensor:
+    """
+    ``output``, an embedding model's output for ``rows`` examples of ``name``, with a
+    row dimension added when it is 1-D and ``rows`` is 1.
+
+    Raises
+    ------
+    ValueError
+        Naming ``name``, if ``output`` does not have one row per example.
+    """
+    if output.dim() == 1 and rows == 1:
+        return output.unsqueeze(0)
+    if output.dim() < 2 or len(output) != rows:
+        raise ValueError(
+            f"The embedding model outputs shape {_truncate(str(tuple(output.shape)), 80)}"
+            f" for the {rows} example(s) of {name}, not one row per example; make it "
+            "output one row per example."
+        )
+    return output
 
 
 _MODULE_EXAMPLE = "a torch.nn.Module, such as equine.MLP(6, [16], 3)"

@@ -206,13 +206,15 @@ class Equine(torch.nn.Module, ABC):
     that of the examples an ``EquineGP`` trained on, or else from that of the
     support examples, when the embedding model raises any error on them but
     ``torch.OutOfMemoryError``. Against the examples an ``EquineGP`` trained on,
-    any two floating dtypes count as the same. An ``EquineProtonet`` also refuses
-    examples that its embedding model does not embed to one row per example.
+    any two floating dtypes count as the same. Both models also refuse examples that
+    their embedding model embeds to another number of rows than examples, and an
+    ``EquineProtonet`` examples it embeds to rows with an extra dimension.
     ``EquineGP.train_model`` and ``calibrate_model`` refuse a dataset whose examples
     are single numbers. A model that has taken in no data (in its first
     ``train_model`` or ``update_support``), and an ``EquineGP`` loaded from a file
     without ``input_example`` and without a support, pass on the embedding model's
-    error as it is.
+    error as it is, and neither counts the rows that the ``X`` of ``predict``,
+    ``forward`` or ``compute_embeddings`` embeds to.
     """
 
     temperature: torch.Tensor

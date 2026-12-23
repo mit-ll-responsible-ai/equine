@@ -38,7 +38,14 @@ from conftest import (
     model_state,
     skip_without_torchscript,
 )
-from golden_data import CLASSES, FEATURES, ROWS, fixture_query_batch, separable_dataset
+from golden_data import (
+    CLASSES,
+    FEATURES,
+    ROWS,
+    fixture_query_batch,
+    golden_dtype,
+    separable_dataset,
+)
 from torch.overrides import TorchFunctionMode
 from torch.utils._device import _device_constructors
 from torch.utils.data import TensorDataset
@@ -704,6 +711,39 @@ def test_a_training_pass_moved_to_mps_and_back_keeps_every_batch():
             k = laplace._forward_with_features(torch.randn(32, 16, device=device))[1]
             expected += k.cpu().double().t() @ k.cpu().double()
     torch.testing.assert_close(laplace.precision.double(), expected, rtol=0, atol=1e-4)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not HAS_MPS, reason=MPS_STATUS)
+def test_a_float32_gp_trains_on_mps_under_a_float64_default_dtype():
+    """Under a float64 default dtype, a float32 GP on MPS trains with a float32
+    precision matrix, and has the precision matrix and predictions that the same
+    training gives under a float32 default."""
+    torch.manual_seed(0)
+    _, x, y = separable_dataset()
+    x, y = x.float().to("mps"), y.long().to("mps")
+    model = eq.EquineGP(
+        BasicEmbeddingModel(FEATURES, CLASSES),
+        CLASSES,
+        CLASSES,
+        num_random_features=16,
+    ).to(device="mps", dtype=torch.float32)
+    models = {torch.float32: model, torch.float64: copy.deepcopy(model)}
+    for default, trained in models.items():
+        torch.manual_seed(0)
+        with golden_dtype(default):
+            trained.train_model(
+                TensorDataset(x, y),
+                torch.nn.CrossEntropyLoss(),
+                torch.optim.SGD(trained.parameters(), lr=0.05),
+                num_epochs=2,
+                batch_size=32,
+            )
+        assert trained.model.precision.dtype == torch.float32
+        assert_on_device(trained, "mps")
+    expected, actual = models.values()
+    torch.testing.assert_close(actual.model.precision, expected.model.precision)
+    assert_predictions_close(actual.predict(x[:5]), expected.predict(x[:5]))
 
 
 @pytest.mark.parametrize("device", devices())

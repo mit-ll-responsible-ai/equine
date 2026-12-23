@@ -1316,6 +1316,10 @@
   rows), predicted classes do not, and their saved files hold a float64
   precision matrix. Under a float16 or bfloat16 default, where the precision
   was half precision, it is now float32 or wider (#294).
+- With a float64 default dtype, `train_model` on a float32 `EquineGP` on MPS
+  raised torch's `TypeError` about float64, because the precision matrix it
+  starts each epoch from took the default dtype, which MPS does not have. On
+  MPS the precision matrix now keeps its own dtype in that case (#403).
 - In a float16 or bfloat16 `EquineGP`, and in a float32 `EquineGP` trained
   under `torch.autocast`, each batch's precision update `k.t() @ k` ran in
   half precision. Its rounding could leave the precision matrix without

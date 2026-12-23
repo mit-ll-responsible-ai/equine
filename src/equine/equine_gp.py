@@ -393,10 +393,13 @@ class _Laplace(torch.nn.Module):
         """
         Reset the precision matrix to the identity matrix times the ridge penalty,
         in the dtype that the ``beta`` weights' dtype, the default dtype and float32
-        promote to, and drop ``_wide``.
+        promote to (on MPS, which has no float64, the precision matrix's own dtype when
+        they promote to float64), and drop ``_wide``.
         """
         dtype = torch.promote_types(self.beta.weight.dtype, torch.get_default_dtype())
         dtype = torch.promote_types(dtype, torch.float32)
+        if dtype == torch.float64 and self.precision.device.type == "mps":
+            dtype = self.precision.dtype
         identity = torch.eye(
             self.precision.shape[0], dtype=dtype, device=self.precision.device
         )

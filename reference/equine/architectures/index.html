@@ -916,6 +916,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#equine.architectures.SpectralResidualMLP.extra_repr" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        extra_repr
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#equine.architectures.SpectralResidualMLP.forward" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1366,6 +1377,17 @@
   
     <nav class="md-nav" aria-label="SpectralResidualMLP">
       <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#equine.architectures.SpectralResidualMLP.extra_repr" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        extra_repr
+      
+    </span>
+  </a>
+  
+</li>
         
           <li class="md-nav__item">
   <a href="#equine.architectures.SpectralResidualMLP.forward" class="md-nav__link">
@@ -1956,7 +1978,8 @@ serializes parametrized modules only through <code>state_dict()</code>, which
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Bound on each residual branch's Lipschitz constant, by default 0.95
+                <p>Bound on each residual branch's Lipschitz constant once torch's
+power-iteration estimate has converged (see above), by default 0.95
 (SNGP's value). Must be a float strictly between 0 and 1.</p>
               </div>
             </td>
@@ -2119,7 +2142,12 @@ if the resulting parameter count exceeds <code>MAX_PARAMETERS</code>.</p>
 <span class="normal">271</span>
 <span class="normal">272</span>
 <span class="normal">273</span>
-<span class="normal">274</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@embedding_architecture</span><span class="p">(</span><span class="s2">"equine.spectral_residual_mlp"</span><span class="p">)</span>
+<span class="normal">274</span>
+<span class="normal">275</span>
+<span class="normal">276</span>
+<span class="normal">277</span>
+<span class="normal">278</span>
+<span class="normal">279</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@embedding_architecture</span><span class="p">(</span><span class="s2">"equine.spectral_residual_mlp"</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">SpectralResidualMLP</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    A residual multilayer perceptron under spectral normalization, the embedding</span>
@@ -2155,7 +2183,8 @@ if the resulting parameter count exceeds <code>MAX_PARAMETERS</code>.</p>
 <span class="sd">        Number of residual blocks, by default 1. Must be &gt;= 1 and at most</span>
 <span class="sd">        ``MAX_HIDDEN_LAYERS``.</span>
 <span class="sd">    coefficient : float, optional</span>
-<span class="sd">        Bound on each residual branch's Lipschitz constant, by default 0.95</span>
+<span class="sd">        Bound on each residual branch's Lipschitz constant once torch's</span>
+<span class="sd">        power-iteration estimate has converged (see above), by default 0.95</span>
 <span class="sd">        (SNGP's value). Must be a float strictly between 0 and 1.</span>
 
 <span class="sd">    Raises</span>
@@ -2219,6 +2248,10 @@ if the resulting parameter count exceeds <code>MAX_PARAMETERS</code>.</p>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">coefficient</span> <span class="o">=</span> <span class="n">coefficient</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">extra_repr</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""``coefficient=`` and its value, which ``save`` compares with the recipe's."""</span>
+        <span class="k">return</span> <span class="sa">f</span><span class="s2">"coefficient=</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">coefficient</span><span class="si">!r}</span><span class="s2">"</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Project ``x``, apply the residual blocks, and project to the embedding."""</span>
         <span class="n">h</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">relu</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">inp</span><span class="p">(</span><span class="n">x</span><span class="p">))</span>
@@ -2244,6 +2277,33 @@ if the resulting parameter count exceeds <code>MAX_PARAMETERS</code>.</p>
 <div class="doc doc-object doc-function">
 
 
+<h3 id="equine.architectures.SpectralResidualMLP.extra_repr" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">extra_repr</span><span class="p">()</span></code>
+
+<a href="#equine.architectures.SpectralResidualMLP.extra_repr" class="headerlink" title="Permanent link">¤</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p><code>coefficient=</code> and its value, which <code>save</code> compares with the recipe's.</p>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>src/equine/architectures.py</code></summary>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">270</span>
+<span class="normal">271</span>
+<span class="normal">272</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">extra_repr</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""``coefficient=`` and its value, which ``save`` compares with the recipe's."""</span>
+    <span class="k">return</span> <span class="sa">f</span><span class="s2">"coefficient=</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">coefficient</span><span class="si">!r}</span><span class="s2">"</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
 <h3 id="equine.architectures.SpectralResidualMLP.forward" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">forward</span><span class="p">(</span><span class="n">x</span><span class="p">)</span></code>
 
@@ -2257,12 +2317,12 @@ if the resulting parameter count exceeds <code>MAX_PARAMETERS</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/architectures.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">269</span>
-<span class="normal">270</span>
-<span class="normal">271</span>
-<span class="normal">272</span>
-<span class="normal">273</span>
-<span class="normal">274</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">274</span>
+<span class="normal">275</span>
+<span class="normal">276</span>
+<span class="normal">277</span>
+<span class="normal">278</span>
+<span class="normal">279</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Project ``x``, apply the residual blocks, and project to the embedding."""</span>
     <span class="n">h</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">relu</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">inp</span><span class="p">(</span><span class="n">x</span><span class="p">))</span>
     <span class="k">for</span> <span class="n">block</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">blocks</span><span class="p">:</span>

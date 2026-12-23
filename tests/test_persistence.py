@@ -12,6 +12,7 @@ import copy
 import enum
 import os
 import pickle
+import re
 import subprocess
 import sys
 import time
@@ -2722,8 +2723,9 @@ _FILE_COV_REG_TYPE = (
     r"was changed after\. Save the model again"
 )
 _FILE_EPSILON = (
-    r"settings\['epsilon'\] is not a finite number; the file was not written by "
-    r"save\(\) or was changed after\. Save the model again"
+    r"settings\['epsilon'\] must be 0, or a number that float32 holds as a finite "
+    r"value above 0, such as 1e-5; got .*; the file was not written by save\(\) "
+    r"or was changed after\. Save the model again"
 )
 
 
@@ -2803,6 +2805,10 @@ _FILE_EPSILON = (
         pytest.param(*_G, {"device": "meta"}, "device", id="gp-meta"),
         pytest.param(*_P, {"epsilon": "1e-5"}, _FILE_EPSILON, id="epsilon-str"),
         pytest.param(*_P, {"epsilon": float("nan")}, _FILE_EPSILON, id="epsilon-nan"),
+        pytest.param(*_P, {"epsilon": -1.0}, _FILE_EPSILON, id="epsilon-negative"),
+        pytest.param(*_P, {"epsilon": 1e-46}, _FILE_EPSILON, id="epsilon-0-in-float32"),
+        pytest.param(*_P, {"epsilon": 1e39}, _FILE_EPSILON, id="epsilon-1e39"),
+        pytest.param(*_P, {"epsilon": 1e308}, _FILE_EPSILON, id="epsilon-1e308"),
     ],
 )
 def test_file_supplied_setting_values_are_type_checked(
@@ -3220,17 +3226,70 @@ def test_an_embedding_whose_to_raises_at_load_is_refused_by_both_loaders(
             _refit_protonet,
             id="protonet-second-class-narrower",
         ),
+        *(
+            pytest.param(
+                train,
+                lambda model, name=name, stale=stale: setattr(model, name, stale),
+                rf"model\.{name} \({stale}\) is not the model's {size}; assign {size}, "
+                r"then save\.$",
+                lambda model, name=name, size=size: setattr(model, name, size),
+                id=f"{name}-assigned-{stale!r}",
+            )
+            for train, name, stale, size in (
+                (train_gp, "num_deep_features", 4, 3),
+                (train_gp, "num_random_features", 8, 16),
+                (train_protonet, "emb_out_dim", 0, 3),
+                (train_protonet, "emb_out_dim", 3.0, 3),
+                (train_gp, "num_outputs", 2, 3),
+            )
+        ),
+        *(
+            pytest.param(
+                train,
+                lambda model, name=name, names=names: setattr(model, name, names),
+                rf"model\.{name} is the string '{names}', not a list of strings; "
+                r"assign a list of strings, then save\.$",
+                lambda model, name=name, names=names: setattr(model, name, list(names)),
+                id=f"{kind}-string-{name}",
+            )
+            for kind, train in (("protonet", train_protonet), ("gp", train_gp))
+            for name, names in (("feature_names", "abcdef"), ("label_names", "abc"))
+        ),
+        *(
+            pytest.param(
+                train,
+                lambda model: model.train_summary.update(modelType="Equine"),
+                rf"the model's train_summary\['modelType'\] is 'Equine', not its class "
+                rf"'{cls.__name__}'; set it to '{cls.__name__}', then save\.$",
+                lambda model: model.train_summary.update(
+                    modelType=type(model).__name__
+                ),
+                id=f"{cls.__name__}-model-type-of-another-class",
+            )
+            for train, cls in (_P, _G)
+        ),
+        pytest.param(
+            train_protonet,
+            lambda model: setattr(model.model, "cov_type", "diag"),
+            r"model\.model\.cov_type must be one of .*; got 'diag'\. CovType\(value\) "
+            r"converts one of 'unit', 'diag', 'full'\.$",
+            lambda model: setattr(model.model, "cov_type", eq.CovType("diag")),
+            id="protonet-cov-type-not-a-cov-type",
+        ),
     ],
 )
 def test_save_refuses_what_load_refuses_naming_the_repair(
     tmp_path, train, change, message, repair
 ) -> None:
-    """A model whose train_summary has no modelType, whose outlier-score KDEs and
-    support hold different labels, whose support's second class has examples its
-    embedding model raises on, or whose support's classes hold examples of different
-    shapes (over an embedding model that reads both), refuses to save and writes
-    nothing; after the repair the message names it saves a file that loads and
-    predicts as it does."""
+    """A model whose train_summary has no modelType or names another class, whose
+    outlier-score KDEs and support hold different labels, whose support's second
+    class has examples its embedding model raises on, whose support's classes hold
+    examples of different shapes (over an embedding model that reads both), whose
+    num_deep_features, num_random_features or emb_out_dim differs from the size its
+    modules have, whose feature_names or label_names is a string, or whose
+    model.model.cov_type is not a CovType, refuses to save and writes nothing; after
+    the repair the message names it saves a file that loads and predicts as it
+    does."""
     model, X = train(BasicEmbeddingModel(6, 3))
     change(model)
     path = str(tmp_path / "m.eq")
@@ -3241,6 +3300,180 @@ def test_save_refuses_what_load_refuses_naming_the_repair(
     model.save(path)
     for loader in (type(model).load, eq.load_equine_model):
         assert_same(model, loader(path), X)
+
+
+def _epsilon_assigned_and_refitted(model) -> None:
+    model.epsilon = equine.equine_protonet.DEFAULT_EPSILON
+    _refit_protonet(model)
+
+
+@pytest.mark.parametrize(
+    "setting, value, refit, message, repair",
+    [
+        pytest.param(
+            "epsilon",
+            -1e-8,
+            True,
+            r"Cannot save: model\.epsilon must be 0, or a number that float32 holds as "
+            r"a finite value above 0, such as 1e-5; got -1e-08; assign 0 or such a "
+            r"number, refit with EquineProtonet\.update_support or train_model, then "
+            r"save\.$",
+            _epsilon_assigned_and_refitted,
+            id="epsilon",
+        ),
+        pytest.param(
+            "epsilon",
+            "1e-5",
+            False,
+            r"EquineProtonet\.save: model\.model\.epsilon changed after the "
+            r"covariances and outlier scores were fitted; refit them with "
+            r"update_support or train_model, or assign the value each had then\.$",
+            lambda model: setattr(model, "epsilon", 1e-5),
+            id="epsilon-str",
+        ),
+        pytest.param(
+            "min_kde_samples",
+            0,
+            True,
+            r"Cannot save: model\.min_kde_samples must be a positive integer \(an int "
+            r">= 1, not a bool\); got int 0\. Assign None or such an int, then save\.$",
+            lambda model: setattr(model, "min_kde_samples", None),
+            id="min_kde_samples",
+        ),
+        pytest.param(
+            "min_kde_samples",
+            2.5,
+            True,
+            r"Cannot save: model\.min_kde_samples must be a positive integer \(an int "
+            r">= 1, not a bool\); got float\. Assign None or such an int, then save\.$",
+            lambda model: setattr(model, "min_kde_samples", 2),
+            id="min_kde_samples-float",
+        ),
+    ],
+)
+def test_a_pickled_setting_its_setter_refuses_is_refused_at_save(
+    tmp_path, setting, value, refit, message, repair
+) -> None:
+    """A Protonet given epsilon -1e-8 or "1e-5", or min_kde_samples 0 or 2.5, in
+    its instance dict, as a pickle made without the setters holds them, and
+    refitted (but not with "1e-5"), then unpickled, refuses to save with the same
+    ValueError with and without contracts, naming the setting and the repair, and
+    writes nothing; after the repair it saves a file that loads and predicts as it
+    does."""
+    model, X = train_protonet(BasicEmbeddingModel(6, 3))
+    vars(model.model if setting == "epsilon" else model)[setting] = value
+    if refit:
+        _refit_protonet(model)
+    model = pickle.loads(pickle.dumps(model))
+    path = str(tmp_path / "m.eq")
+    with pytest.raises(ValueError, match="^" + message):
+        model.save(path)
+    assert not os.path.exists(path)
+    repair(model)
+    model.save(path)
+    for loader in (eq.EquineProtonet.load, eq.load_equine_model):
+        assert_same(model, loader(path), X)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [np.float32(1e-5), torch.tensor(1e-5), torch.tensor([1e-5])],
+    ids=["numpy-float32", "tensor", "one-element-tensor"],
+)
+@pytest.mark.parametrize("pickled", [False, True], ids=["assigned", "pickled"])
+def test_the_float32_form_of_the_fitted_epsilon_is_refused_as_changed_until_reassigned(
+    tmp_path, value, pickled
+) -> None:
+    """A Protonet fitted with epsilon 1e-5, then given its float32 form as a numpy
+    float32 or a tensor, assigned or held in its instance dict as a pickle made
+    without the setter holds it, refuses to predict and save naming
+    model.model.epsilon as changed; after ``model.model.epsilon = 1e-5`` it
+    predicts and saves a file that loads and predicts as it does."""
+    model, X = train_protonet(BasicEmbeddingModel(6, 3))
+    if pickled:
+        vars(model.model)["epsilon"] = value
+        model = pickle.loads(pickle.dumps(model))
+    else:
+        model.model.epsilon = value
+    path = str(tmp_path / "m.eq")
+    changed = r"model\.model\.epsilon changed after the covariances and outlier scores"
+    with pytest.raises(ValueError, match=r"^EquineProtonet\.predict: " + changed):
+        model.predict(X[:8])
+    with pytest.raises(ValueError, match=r"^EquineProtonet\.save: " + changed):
+        model.save(path)
+    assert not os.path.exists(path)
+    model.model.epsilon = 1e-5
+    model.save(path)
+    for loader in (eq.EquineProtonet.load, eq.load_equine_model):
+        assert_same(model, loader(path), X)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [0, np.float32(1e-5), torch.tensor(1e-5), torch.tensor([1e-5])],
+    ids=["int", "numpy-float32", "tensor", "one-element-tensor"],
+)
+def test_a_pickled_epsilon_the_fit_used_is_restored_as_a_float(tmp_path, value) -> None:
+    """A Protonet fitted with epsilon held in its instance dict as an int, a numpy
+    float32 or a tensor, as a pickle made without the setter holds it, unpickles
+    with that epsilon as a float, then predicts and saves a file that loads and
+    predicts as it does."""
+    model, X = train_protonet(BasicEmbeddingModel(6, 3))
+    vars(model.model)["epsilon"] = value
+    _refit_protonet(model)
+    model = pickle.loads(pickle.dumps(model))
+    assert type(model.model.epsilon) is float
+    model.predict(X[:8])
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    for loader in (eq.EquineProtonet.load, eq.load_equine_model):
+        assert_same(model, loader(path), X)
+
+
+@pytest.mark.parametrize("value", [1e39, 1e308])
+def test_a_pickled_epsilon_float32_holds_as_infinity_is_refused_at_save(
+    tmp_path, value
+) -> None:
+    """A Protonet whose instance dict and record of the fit hold epsilon 1e39 or
+    1e308, which float32 holds as infinity, as a pickle made without the setter can
+    hold them, refuses to save naming the value and the repair, and writes
+    nothing."""
+    model, _ = train_protonet(BasicEmbeddingModel(6, 3))
+    vars(model.model)["epsilon"] = value
+    model._fitted_settings = model._fit_settings()
+    model = pickle.loads(pickle.dumps(model))
+    path = str(tmp_path / "m.eq")
+    with pytest.raises(
+        ValueError,
+        match=r"^Cannot save: model\.epsilon must be 0, or a number that float32 holds "
+        rf"as a finite value above 0, such as 1e-5; got {re.escape(repr(value))}; "
+        r"assign 0 or such a number, refit with EquineProtonet\.update_support or "
+        r"train_model, then save\.$",
+    ):
+        model.save(path)
+    assert not os.path.exists(path)
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_loaded_model_records_the_loading_class_as_its_model_type(
+    tmp_path, train, cls
+) -> None:
+    """A file saved by the class and loaded by a subclass, or saved by the subclass
+    and loaded by the class, gives a model whose train_summary['modelType'] is the
+    loading class's name; the loaded model saves."""
+
+    class Subclass(cls):
+        pass
+
+    model, _ = train(BasicEmbeddingModel(6, 3))
+    path, again = str(tmp_path / "m.eq"), str(tmp_path / "again.eq")
+    model.save(path)
+    loaded = Subclass.load(path)
+    assert loaded.train_summary["modelType"] == "Subclass"
+    loaded.save(again)
+    loaded = cls.load(again)
+    assert loaded.train_summary["modelType"] == cls.__name__
+    loaded.save(path)
 
 
 def test_a_gp_whose_precision_holds_infinity_loads(tmp_path) -> None:

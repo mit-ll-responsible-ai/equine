@@ -337,8 +337,13 @@ ASSIGNED = st.none() | st.sampled_from([*ASSIGNED, ("epsilon", 0.5)])
 # ("rows"), its examples cut to one feature fewer ("width"), its relative_mahal
 # (even index) or use_temperature set to 1 ("flag"), or 0.1 added to its embedding
 # model's first weight (even index) or a NaN put into its first class's last support
-# row ("embedding").
+# row ("embedding"); for either model, emb_out_dim set to 0 (Protonet), or
+# num_deep_features, num_random_features or num_outputs (index modulo 3) increased by
+# 1 (GP) ("copy"),
+# feature_names (even index) or label_names set to a string ("names"), or the train
+# summary's modelType set to "Equine" ("summary").
 FAULTS = ["state", "rows", "width", "flag", "column", "key", "embedding"]
+FAULTS += ["copy", "names", "summary"]
 FAULTS = st.sampled_from([NAN, -INF, *FAULTS])
 FAULTS = st.tuples(FAULTS, st.integers())
 
@@ -360,6 +365,17 @@ def spoil(model, fault, index):
     if fault == "key" and len(model.support if gp else inner.support) > 0:
         support = model.get_support()
         support[(0.5, -1, CLASSES)[index % 3]] = next(iter(support.values()))
+        return
+    if fault == "copy" and not gp:
+        model.emb_out_dim = 0
+        return
+    if fault == "copy":
+        name = ("num_deep_features", "num_random_features", "num_outputs")[index % 3]
+        return setattr(model, name, getattr(model, name) + 1)
+    if fault == "names":
+        return setattr(model, ("feature_names", "label_names")[index % 2], "abcd")
+    if fault == "summary":
+        model.train_summary["modelType"] = "Equine"
         return
     if isinstance(fault, str) and gp:
         return inner.reset_precision_matrix()
@@ -526,6 +542,21 @@ ROUND_TRIP = {
         ("embedding", 0),
     ),
     "protonet-nan-support-row": ("protonet", {}, None, False, False, ("embedding", 1)),
+    "zero-emb-out-dim": ("protonet", {}, None, False, False, ("copy", 0)),
+    "gp-num-deep-features-assigned": ("gp", {}, None, False, False, ("copy", 0)),
+    "gp-num-random-features-assigned": ("gp", {}, None, False, False, ("copy", 1)),
+    "gp-num-outputs-assigned": ("gp", {}, None, False, False, ("copy", 2)),
+    "string-feature-names": ("protonet", {}, None, False, False, ("names", 0)),
+    "gp-string-label-names": ("gp", {}, None, False, False, ("names", 1)),
+    "protonet-model-type-of-another-class": (
+        "protonet",
+        {},
+        None,
+        False,
+        False,
+        ("summary", 0),
+    ),
+    "gp-model-type-of-another-class": ("gp", {}, None, False, False, ("summary", 0)),
 }
 test_round_trip_defects = defects(test_round_trip, ROUND_TRIP)
 

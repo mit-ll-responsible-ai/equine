@@ -1250,6 +1250,40 @@ def test_a_constructor_error_without_a_message_is_named_by_its_type() -> None:
         )
 
 
+def test_spectral_residual_mlp_coefficient_set_after_construction_is_refused_at_save(
+    tmp_path,
+) -> None:
+    """A model over a SpectralResidualMLP whose coefficient was assigned after
+    construction is refused at save, naming both coefficients; built with that
+    coefficient as a constructor argument, as the message asks, it saves, and the
+    loaded model predicts as it does."""
+    torch.manual_seed(0)
+    x, y = torch.rand(60, 4), torch.arange(3).repeat(20)
+    changed = eq.SpectralResidualMLP(4, 8, 3).eval()
+    changed.coefficient = 0.1
+    model = eq.EquineProtonet(changed, 3).eval()
+    model.update_support(x, y, calib_frac=0.2)
+    path = tmp_path / "m.eq"
+    with pytest.raises(
+        ValueError,
+        match=r"SpectralResidualMLP\(coefficient=0\.1\) in the model, "
+        r"SpectralResidualMLP\(coefficient=0\.95\) from the recipe\); every "
+        r"architectural choice must be a constructor argument",
+    ):
+        model.save(str(path))
+    assert not path.exists()
+    built = eq.SpectralResidualMLP(4, 8, 3, coefficient=0.1).eval()
+    built.load_state_dict(changed.state_dict())
+    model = eq.EquineProtonet(built, 3).eval()
+    model.update_support(x, y, calib_frac=0.2)
+    model.save(str(path))
+    loaded = eq.EquineProtonet.load(str(path))
+    assert loaded.embedding_model.coefficient == 0.1
+    expected, actual = model.predict(x), loaded.predict(x)
+    assert torch.equal(expected.classes, actual.classes)
+    assert torch.equal(expected.ood_scores, actual.ood_scores)
+
+
 def test_spectral_residual_mlp_saves_through_state_dict_not_pickle(tmp_path) -> None:
     """torch refuses to pickle parametrized modules; deepcopy and the recipe work."""
     sn = eq.SpectralResidualMLP(6, 16, 3)

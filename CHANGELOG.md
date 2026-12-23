@@ -24,7 +24,9 @@
   class with fewer than 2 calibration examples or equal distances failed
   with a scipy error; `None` (the default) refuses such a class with a
   message naming it. With a UNIT `pred_cov_type`, `update_support` accepts a
-  class with one support example.
+  class with one support example. Assigning `min_kde_samples` a value other
+  than `None` or an int of at least 1 raises `ValueError` with the
+  constructor's message, and `save` refuses an unpickled model holding one.
 - **`EquineProtonet(cov_reg_type=)`**: `"epsilon"` (the default) or
   `"shared"`, which blends each DIAGONAL or FULL class covariance with the
   covariance pooled over the classes and uses a UNIT covariance as is. Any
@@ -47,7 +49,9 @@
   variance is not guaranteed to grow with an input's distance from the training
   data. Its arguments are validated like `MLP`'s (`MAX_HIDDEN_LAYERS` caps
   `num_blocks`, `MAX_PARAMETERS` the size), and it saves as a recipe like any
-  registered architecture. A model using it cannot be pickled: torch serializes
+  registered architecture. `save()` refuses a model whose `coefficient` was
+  assigned after construction, naming both values; build the module with that
+  `coefficient` instead. A model using it cannot be pickled: torch serializes
   parametrized modules only through `state_dict()`, which `save()` uses;
   `copy.deepcopy` works.
 - `EquineProtonet.train_model` returns each episode's loss, in episode
@@ -279,10 +283,12 @@
   complex32, int64, int32, int16, int8, uint8 and bool are stored), settings, a
   recipe, feature and label names and a summary that need more than 4 MiB of JSON
   (a recipe whose lists contain each other many levels deep can reach it), a
-  model file header longer than 12 MiB, and an integer or bool tensor of the
+  model file header longer than 12 MiB, an integer or bool tensor of the
   embedding holding a value outside the range of the dtype its recipe builds
-  (loading refuses such a file too). `EquineProtonet.save()` and
-  `equine.upgrade` refuse an outlier-score KDE whose weights are not all equal,
+  (loading refuses such a file too), and a `feature_names` or `label_names` that
+  is a string, naming it and the repair (a list of strings).
+  `EquineProtonet.save()` and `equine.upgrade` refuse an outlier-score KDE
+  whose weights are not all equal,
   naming its label: a model file stores unweighted KDEs (EQUINE 0.1.8 pickled the
   KDE with its weights; EQUINE fits only unweighted ones).
 - Loading refuses a header other than the ones `save` writes: a header longer
@@ -385,9 +391,16 @@
 - `EquineProtonet.cov_type`, `cov_reg_type` and `epsilon` read and set the
   model's `Protonet` (`model.model`), and `cov_type` takes effect at the next
   `train_model`; after a fit, a new `epsilon` or (unless `pred_cov_type` is
-  UNIT) `cov_reg_type` makes the model refuse to predict or save (see below). In
-  EQUINE 0.1.8 they were copies that an assignment changed without changing the
-  model, and `save()` wrote the copy of `cov_type`, so the loaded model trained
+  UNIT) `cov_reg_type` makes the model refuse to predict or save (see below).
+  `epsilon` (also `model.model.epsilon`) is 0, or a number that float32 holds as
+  a finite value above 0: assigning another value raises `ValueError` naming it,
+  the value and the repair, `save` refuses an unpickled model holding one, and
+  `load` refuses a file whose `epsilon` is negative or that float32 rounds to 0
+  or holds as infinity.
+  `save` refuses a model whose `model.model.cov_type` is not a `CovType`,
+  naming the value and the repair. In EQUINE 0.1.8 they were copies that an
+  assignment changed without changing the model, and `save()` wrote the copy of
+  `cov_type`, so the loaded model trained
   with another covariance than the saved one. A model file stores `epsilon`
   (EQUINE 0.1.8 did not, so the loaded model used 1e-05).
 - After a fit (`train_model`, `update_support` or `load`), assigning a new
@@ -728,6 +741,20 @@
   `load_state_dict` does not copy, `predict` raises a `RuntimeError` naming the
   repair (`train_model`, or `save` and `EquineGP.load`), where EQUINE 0.1.8
   raised `AssertionError: Not seen sufficient data for precision matrix`.
+- `save()` refuses a model whose `emb_out_dim` (`EquineProtonet`), or
+  `num_deep_features`, `num_random_features` or `num_outputs` (`EquineGP`), was
+  assigned a value other than the size its modules were built with, or whose
+  `train_summary['modelType']` is not the name of its class, naming the value
+  and the repair, and writes nothing. A loaded model's `modelType` is the name
+  of the class whose `load` read the file. In EQUINE 0.1.8 a model whose size
+  was assigned saved, and both loaders then raised torch's `RuntimeError` (`The
+  size of tensor a (3) must match the size of tensor b (0) at non-singleton
+  dimension 1` for an `emb_out_dim` of 0, `Error(s) in loading state_dict for
+  _Laplace` for a GP's sizes); `MyProtonet.load` of a file saved by an
+  `EquineProtonet` gave a `MyProtonet` whose `modelType` was `EquineProtonet`,
+  and the reverse; and an `EquineProtonet` whose `modelType` was set to
+  `EquineGP` saved, after which `load_equine_model` raised `TypeError:
+  EquineGP.__init__() got an unexpected keyword argument 'cov_type'`.
 - `generate_support` compares each selected label with `train_y` exactly.
   EQUINE 0.1.8 compared them in `train_y`'s dtype, or in the default dtype for
   a float label and integer labels, so float16 took 2049.0 as 2048 and float32
@@ -835,7 +862,11 @@
   model that overflowed it) is refused first, with
   `ValueError` naming the repair: `update_support` or `train_model` with a
   support without NaN or infinite values, scaled to a smaller range or with
-  the model cast to float64. In EQUINE 0.1.8 finite inputs whose embeddings
+  the model cast to float64. Before either, a parameter of the embedding model
+  that requires grad and holds a NaN or infinite value (as after a training
+  step or `load_state_dict` outside `train_model`) is named, with the repair:
+  restore finite weights and call `update_support`, or train a new model. In
+  EQUINE 0.1.8 finite inputs whose embeddings
   lie so far apart that their squared distance overflows (about 1e19 apart in
   float32) made `predict` and `forward` return NaN probabilities and OOD
   scores, `update_support` raise NumPy's `ValueError: array must not contain

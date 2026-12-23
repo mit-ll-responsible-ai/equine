@@ -6,6 +6,7 @@ import contextlib
 import inspect
 import itertools
 import math
+import numbers
 import os
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
@@ -207,28 +208,52 @@ def _load_checkpoint_for_device(
     return checkpoint
 
 
-def _plain_names(names: list[str] | None) -> list[str] | None:
+def _plain_names(names: list[str] | None, what: str) -> list[str] | None:
     """
-    ``feature_names`` / ``label_names`` as plain ``str`` for a checkpoint.
+    ``feature_names`` / ``label_names`` (``what``) as plain ``str`` for a checkpoint.
 
     Names often come from numpy (``LabelEncoder.inverse_transform`` returns
-    ``numpy.str_``), which a model file does not store.
+    ``numpy.str_``), which a model file does not store. A ``str`` raises
+    ``ValueError`` naming ``model.<what>``.
     """
+    if isinstance(names, str):
+        raise _model_file._cannot_save(
+            f"model.{what}",
+            f"is the string {_shown(names)}, not a list of strings; assign a list "
+            "of strings, then save",
+        )
     return None if names is None else [str(name) for name in names]
 
 
-def _plain_train_summary(summary: Any) -> Any:
+def _require_size_copy(model: Any, name: str, size: int) -> None:
+    """Raise ``ValueError`` naming ``model.<name>`` unless it is exactly the int ``size``."""
+    value = getattr(model, name)
+    if type(value) is not int or value != size:
+        raise _model_file._cannot_save(
+            f"model.{name}",
+            f"({_truncate(repr(value), 40)}) is not the model's {size}; assign {size}, "
+            "then save",
+        )
+
+
+def _plain_train_summary(summary: Any, model_type: str) -> Any:
     """
     Return ``summary`` after the plain-value check, accepting tensors (not quantized,
     without Python attributes), ``torch.Size`` and ``OrderedDict`` too, and str, int,
     float, bool and None dict keys. A refused entry, or a summary that is not a
-    dictionary with a string ``modelType``, raises ``ValueError``.
+    dictionary whose ``modelType`` is ``model_type``, raises ``ValueError``.
     """
     if not (isinstance(summary, dict) and isinstance(summary.get("modelType"), str)):
         raise ValueError(
             "Cannot save: the model's train_summary must be a dictionary with a "
             f"string 'modelType', but it is {_shown(summary)}; set it to a dictionary "
             "whose 'modelType' is the model's class name, then save."
+        )
+    if summary["modelType"] != model_type:
+        raise ValueError(
+            "Cannot save: the model's train_summary['modelType'] is "
+            f"{_shown(summary['modelType'])}, not its class {model_type!r}; set it "
+            f"to {model_type!r}, then save."
         )
     try:
         _check_plain(
@@ -1254,6 +1279,29 @@ def _finite_float(value: Any) -> float | None:
     return converted if math.isfinite(converted) else None
 
 
+def _require_epsilon(value: Any, what: str, repair: str) -> float:
+    """``value`` as a ``float`` if it is 0, or a number that float32 holds as a finite
+    value above 0, given as a real number or a tensor of one (a ``bool`` is refused);
+    else ``ValueError`` naming ``what`` and the value, then ``repair``."""
+    if isinstance(value, torch.Tensor) and value.numel() == 1:
+        value = value.item()
+    if isinstance(value, numbers.Real) and type(value) not in (bool, int):
+        with contextlib.suppress(OverflowError):
+            value = float(value)
+    number = _finite_float(value)
+    if number is not None and (
+        number == 0
+        or 0 < float(torch.tensor(number, dtype=torch.float32, device="cpu")) < math.inf
+    ):
+        return number
+    as_float = isinstance(value, float) or number is not None
+    raise ValueError(
+        f"{what} must be 0, or a number that float32 holds as a finite value above "
+        f"0, such as 1e-5; got {repr(float(value)) if as_float else _shown(value)}; "
+        f"{repair}"
+    )
+
+
 def _kde_from_state(state: Any) -> gaussian_kde:
     """Rebuild one outlier-score KDE from the state that ``save`` writes."""
     if not (isinstance(state, dict) and set(state) == {"dataset", "bw_factor"}):
@@ -1438,16 +1486,17 @@ def _submodule_layout(module: torch.nn.Module) -> list[tuple[str, str, str, str]
 
     A class is identified by its module and qualified name. A class created anew for
     each instance (as torch's parametrizations do) or defined again by re-running its
-    definition matches. Hyper-parameters come from ``extra_repr`` for torch's own layers
-    only. For a user-defined module only its class is compared (its children are listed
-    separately).
+    definition matches. Hyper-parameters come from ``extra_repr`` for torch's and
+    EQUINE's own layers only. For a user-defined module only its class is compared (its
+    children are listed separately).
     """
+    own = ("torch.", "equine.")
     return [
         (
             name,
             type(sub).__module__,
             type(sub).__qualname__,
-            sub.extra_repr() if type(sub).__module__.startswith("torch.") else "",
+            sub.extra_repr() if type(sub).__module__.startswith(own) else "",
         )
         for name, sub in module.named_modules()
     ]

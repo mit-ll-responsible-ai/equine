@@ -554,9 +554,9 @@ def embedding_architecture(name: str) -> Callable[[type[_M]], type[_M]]:
 
     Every architectural choice must be a constructor argument. ``save()`` rebuilds the
     recipe the same way and refuses a module it cannot rebuild, comparing the rebuild's
-    submodules (their names, classes and, for torch's own layers, hyper-parameters such
-    as an activation's options) and weights with the live module; a submodule replaced
-    or reconfigured after construction is refused.
+    submodules (their names, classes and, for torch's and EQUINE's own layers,
+    hyper-parameters such as an activation's options) and weights with the live module;
+    a submodule replaced or reconfigured after construction is refused.
 
     If a registered class is also decorated with ``@beartype``, put
     ``@embedding_architecture`` ABOVE ``@beartype`` (closer to the class statement runs

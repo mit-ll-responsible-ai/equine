@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+import os
 from collections import OrderedDict
 from collections.abc import Callable
 from datetime import datetime
@@ -28,6 +29,7 @@ from .equine import (
 )
 from .registry import _describe_error, _positive_int, _truncate
 from .utils import (
+    _FILE_REPAIR,
     _OOD_DISTANCES,
     EQUINE_FORMAT_VERSION,
     _adopt_stored_dtypes,
@@ -53,6 +55,7 @@ from .utils import (
     _require_entries,
     _require_examples,
     _require_finite_parameters,
+    _require_finite_weights,
     _require_fraction,
     _require_names,
     _require_rows,
@@ -63,9 +66,16 @@ from .utils import (
     _shown,
     _state_dict_mismatch,
     _support_from_file,
+    _train_summary_from_file,
+    _unembedded_support,
     generate_support,
     generate_train_summary,
     stratified_train_test_split,
+)
+
+_ONE_CLASS = (
+    "The model's support holds one class; an EquineProtonet needs at least 2. Call "
+    "update_support or train_model with examples of at least 2 classes."
 )
 
 
@@ -335,7 +345,8 @@ def _load_head_weights(head: torch.nn.Module, stored: dict[str, Any]) -> None:
     ------
     ValueError
         If the stored names, shapes, dtype kinds or extra-state entries differ
-        from ``head``'s.
+        from ``head``'s, a stored integer or bool tensor holds a value its dtype in
+        ``head`` cannot hold, or a stored tensor holds a NaN or infinite value.
     """
     owned = head.state_dict(keep_vars=True)
     problem = _state_dict_mismatch(owned, stored) or _dtype_kind_mismatch(owned, stored)
@@ -346,6 +357,7 @@ def _load_head_weights(head: torch.nn.Module, stored: dict[str, Any]) -> None:
             "Model file's model_head_save does not match the model head its "
             f"settings build ({problem}); {_model_file._FILE_CHANGED}"
         )
+    _require_finite_weights(stored, "model_head_save")
     _adopt_stored_dtypes(head, stored, "model_head_save")
     head.load_state_dict(stored)
 
@@ -835,8 +847,8 @@ class Protonet(torch.nn.Module):
         Raises
         ------
         ValueError
-            If the model has no support, or the embeddings of ``X`` or their
-            distances to the prototypes hold a NaN or infinite value.
+            If the model's support holds fewer than 2 classes, or the embeddings of
+            ``X`` or their distances to the prototypes hold a NaN or infinite value.
         """
         classes, distances, _ = self._forward_with_embeddings(X)
         return classes, distances
@@ -857,14 +869,16 @@ class Protonet(torch.nn.Module):
         Raises
         ------
         ValueError
-            If the model has no support, or the embeddings of ``X`` or their
-            distances to the prototypes hold a NaN or infinite value.
+            If the model's support holds fewer than 2 classes, or the embeddings of
+            ``X`` or their distances to the prototypes hold a NaN or infinite value.
         """
         if len(self.support) == 0 or len(self.support_embeddings) == 0:
             raise ValueError(
                 "No support examples found. Protonet Model requires model support to "
                 "be set with the 'update_support()' method before calling forward."
             )
+        if len(self.support) == 1:
+            raise ValueError(_ONE_CLASS)
 
         X_embed = self.compute_embeddings(X)
         if X_embed.shape == torch.Size([self.emb_out_dim]):
@@ -1010,6 +1024,16 @@ def _require_calibration_set(
             f"calib_y holds label {_label_text(unknown[0])}, which support_y does not; "
             "give calibration examples of the support's classes only."
         )
+
+
+def _embed_first_example(
+    embedding: torch.nn.Module, support: OrderedDict[int, torch.Tensor], device: str
+) -> torch.Tensor:
+    """``embedding`` of the first example of ``support`` on ``device``, in eval mode
+    and without autograd; every submodule's mode is restored (see ``_eval_mode``)."""
+    first = next(iter(support.values()))[:1]
+    with _eval_mode(embedding), torch.no_grad():
+        return embedding(_input_to_model(first, embedding, device))
 
 
 ###############################################
@@ -1316,9 +1340,9 @@ class EquineProtonet(Equine):
         Raises
         ------
         ValueError
-            If ``X`` is empty, the model has no support, a setting was assigned
-            after the fit (see ``__init__``), or the embeddings of ``X`` or their
-            distances to the prototypes hold a NaN or infinite value.
+            If ``X`` is empty, the model's support holds fewer than 2 classes, a
+            setting was assigned after the fit (see ``__init__``), or the embeddings
+            of ``X`` or their distances to the prototypes hold a NaN or infinite value.
             If ``X`` is float64 on MPS and the embedding model has no parameters.
         """
         _require_examples(X, "forward")
@@ -1967,9 +1991,10 @@ class EquineProtonet(Equine):
         Raises
         ------
         ValueError
-            If ``X`` is empty, a setting was assigned after the fit (see
-            ``__init__``), its embeddings or their distances to the prototypes hold
-            a NaN or infinite value, or a support label has no outlier-score KDE.
+            If ``X`` is empty, the model's support holds fewer than 2 classes, a
+            setting was assigned after the fit (see ``__init__``), its embeddings or
+            their distances to the prototypes hold a NaN or infinite value, or a
+            support label has no outlier-score KDE.
             If ``X`` is float64 on MPS and the embedding model has no parameters.
         """
         _require_examples(X, "predict")
@@ -2180,7 +2205,7 @@ class EquineProtonet(Equine):
         )
         return self.model.prototypes
 
-    def save(self, path: str) -> None:
+    def save(self, path: str | os.PathLike[str]) -> None:
         """
         Save all model parameters to a file.
 
@@ -2190,21 +2215,26 @@ class EquineProtonet(Equine):
 
         Parameters
         ----------
-        path : str
+        path : str | os.PathLike[str]
             Filename to write the model.
 
         Raises
         ------
         ValueError
-            If the embedding model is not a registered architecture, the model
-            holds a value a model file does not store (see ``equine._model_file``),
-            an outlier-score KDE has unequal weights, or its temperature is not a
-            finite value above 0. Nothing is written.
-        ValueError
-            If ``model.model.cov_reg_type``, set after construction, is not
-            ``"epsilon"`` or ``"shared"``, or is ``"shared"`` while ``cov_type``
-            and ``pred_cov_type`` are both UNIT, or if a setting was assigned after
-            the fit (see ``__init__``). Nothing is written.
+            If the support holds one class; ``model.model.cov_reg_type``, set after
+            construction, is not ``"epsilon"`` or ``"shared"``, or is ``"shared"``
+            while ``cov_type`` and ``pred_cov_type`` are both UNIT;
+            ``relative_mahal`` or ``use_temperature`` is not True or False; a setting
+            was assigned after the fit (see ``__init__``); the support holds a class
+            with fewer examples than ``pred_cov_type`` needs (2, or 1 when it is
+            UNIT); the embedding model raises on the first example of the support;
+            the outlier-score KDEs and the support hold different labels; the
+            embedding model is not a registered architecture; an outlier-score KDE
+            has unequal weights; its ``train_summary`` is not a dictionary with a
+            string ``modelType``; its temperature is not a finite value above 0; a
+            tensor of the model head holds a NaN or infinite value; or the model
+            holds a value a model file does not store (see ``equine._model_file``).
+            Nothing is written.
         RuntimeError
             If the model has no support examples (neither ``train_model`` nor
             ``update_support`` has run).
@@ -2214,6 +2244,8 @@ class EquineProtonet(Equine):
                 "The model has no support examples to save; call train_model or "
                 "update_support first."
             )
+        if len(self.model.support) == 1:
+            raise ValueError(_ONE_CLASS)
         _require_cov_reg_type(
             self.model.cov_reg_type,
             self.cov_type,
@@ -2223,9 +2255,43 @@ class EquineProtonet(Equine):
             unknown_unit_repair="set model.model.cov_reg_type to 'epsilon', then save.",
             unit_repair="set model.model.cov_reg_type to 'epsilon', then save.",
         )
+        for flag in ("relative_mahal", "use_temperature"):
+            if not isinstance(getattr(self, flag), bool):
+                raise _model_file._cannot_save(
+                    f"model.{flag}",
+                    f"is not True or False; set model.{flag} to True or False, then "
+                    "save",
+                )
         self._require_fitted_settings("save")
+        need = 1 if self.model.pred_cov_type == CovType.UNIT else 2
+        for label, rows in self.model.support.items():
+            if len(rows) < need:
+                raise _model_file._cannot_save(
+                    "the support",
+                    f"holds {len(rows)} example(s) of class {label}; pred_cov_type "
+                    f"needs at least {need} per "
+                    "class; refit it with EquineProtonet.update_support",
+                )
+        try:
+            _embed_first_example(self.embedding_model, self.model.support, self.device)
+        except Exception as err:
+            raise _model_file._cannot_save(
+                "the embedding model",
+                "raised on the first example of the support "
+                f"({_truncate(_describe_error(err), 200)}); save once it embeds the "
+                "support, refitting a support it cannot read with "
+                "EquineProtonet.update_support",
+            ) from err
+        if set(self.outlier_score_kde) != set(self.model.support):
+            raise _model_file._cannot_save(
+                "outlier_score_kde",
+                f"has labels {_truncate(str(sorted(self.outlier_score_kde)), 80)} and "
+                f"the support {_truncate(str(sorted(self.model.support)), 80)}; refit "
+                "the outlier scores with EquineProtonet.update_support",
+            )
         checkpoint = self._to_checkpoint()
         _checked_temperature(checkpoint, saving=True)
+        _require_finite_weights(checkpoint["model_head_save"], "model_head_save", True)
         _model_file.write(path, checkpoint)
 
     def _to_checkpoint(self) -> dict[str, Any]:
@@ -2274,7 +2340,7 @@ class EquineProtonet(Equine):
     @classmethod
     def load(
         cls,
-        path: str,
+        path: str | os.PathLike[str],
         device: str | None = None,
         *,
         embedding_model: torch.nn.Module | None = None,
@@ -2290,7 +2356,7 @@ class EquineProtonet(Equine):
 
         Parameters
         ----------
-        path : str
+        path : str | os.PathLike[str]
             The filename of the saved model.
         device : str | None
             The device to load the model onto. Overrides the device recorded
@@ -2312,8 +2378,8 @@ class EquineProtonet(Equine):
             As ``EquineGP.load`` raises it.
         ValueError
             As ``EquineGP.load`` raises it for the file's format, TorchScript,
-            architecture, ``device`` and ``temperature``. If the file's support
-            holds one class.
+            architecture, ``device``, ``temperature`` and ``train_summary``, and
+            for a subclass's ``__init__``. If the file's support holds one class.
             If the file's ``cov_reg_type`` is not
             ``"epsilon"`` or ``"shared"``, or is ``"shared"`` with a UNIT
             ``cov_type`` and ``pred_cov_type`` (a file without ``cov_reg_type``
@@ -2322,7 +2388,9 @@ class EquineProtonet(Equine):
             ``model_head_save`` differs from the model head's weights in names,
             shapes or dtype kinds, or holds an integer or bool value the head's dtype
             for it cannot hold. If the file's ``settings['epsilon']`` is not a
-            finite number.
+            finite number. If a tensor of the file's ``model_head_save`` holds a
+            NaN or infinite value, or its ``outlier_kde`` and ``support`` hold
+            different labels.
         """
         model_save = _load_checkpoint_for_device(path, device)
         return cls._from_checkpoint(model_save, device, embedding_model=embedding_model)
@@ -2369,7 +2437,7 @@ class EquineProtonet(Equine):
         if len(support) == 1:
             raise ValueError(
                 "Model file's support holds one class; an EquineProtonet needs at "
-                "least 2."
+                "least 2. Save a model whose support holds 2 classes or more."
             )
         file_settings = model_save["settings"]
         epsilon: float | None = DEFAULT_EPSILON
@@ -2397,12 +2465,19 @@ class EquineProtonet(Equine):
                     "`python -m equine.upgrade`."
                 )
         outlier_kde = _outlier_kde_from_file(model_save["outlier_kde"])
+        if set(outlier_kde) != set(support):
+            raise ValueError(
+                "Model file's outlier_kde has labels "
+                f"{_truncate(str(sorted(outlier_kde)), 80)} and its support "
+                f"{_truncate(str(sorted(support)), 80)}; {_FILE_REPAIR}"
+            )
         for key in ("feature_names", "label_names"):
             _require_names(model_save.get(key), key)
         head_save = model_save["model_head_save"]
         temperature = _checked_temperature(model_save)
+        train_summary = _train_summary_from_file(model_save)
 
-        settings = _checked_settings(cls, file_settings)
+        settings = _checked_settings(cls, file_settings, EquineProtonet)
         # The model is built from the file's settings and then gets the file's
         # ood_distance, or "rmd_sqrt" for a file without it.
         ood_distance = settings.get("ood_distance", "rmd_sqrt")
@@ -2451,22 +2526,14 @@ class EquineProtonet(Equine):
             _require_device(settings, hint=" (pass device= to choose another)")
 
         _require_weights_dict(head_save, "model_head_save")
-        support_error = (
-            "Model file's support could not be passed through its embedding model "
-            "({}); the file is inconsistent or was tampered with."
-        )
+        supplied = embedding_model is not None
         # emb_out_dim must be the embedding's output width, measured on one support
         # row on the CPU before the model is built.
         try:
-            with _eval_mode(embedding), torch.no_grad():
-                embedding.to("cpu")
-                probe = embedding(
-                    _input_to_model(next(iter(support.values()))[:1], embedding, "cpu")
-                )
+            embedding.to("cpu")
+            probe = _embed_first_example(embedding, support, "cpu")
         except Exception as err:
-            raise ValueError(
-                support_error.format(_truncate(_describe_error(err), 200))
-            ) from err
+            raise _unembedded_support(err, supplied) from err
         width = probe.shape[-1] if probe.dim() > 0 else 1
         if settings["emb_out_dim"] != width:
             raise ValueError(
@@ -2493,14 +2560,14 @@ class EquineProtonet(Equine):
             with torch.no_grad():
                 eq_model.model.update_support(support)
         except Exception as err:
-            raise ValueError(
-                support_error.format(_truncate(_describe_error(err), 200))
+            raise _unembedded_support(
+                err, supplied and not eq_model.model.support
             ) from err
 
         eq_model.feature_names = model_save.get("feature_names")
         eq_model.label_names = model_save.get("label_names")
         eq_model.outlier_score_kde = outlier_kde
         eq_model._fitted_settings = eq_model._fit_settings()
-        eq_model.train_summary = cast(dict[str, Any], model_save.get("train_summary"))
+        eq_model.train_summary = train_summary
 
         return eq_model

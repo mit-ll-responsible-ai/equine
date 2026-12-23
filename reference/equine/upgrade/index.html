@@ -1591,9 +1591,9 @@ or if its embedding does not reproduce the archive's outputs.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>When Linear-head weights were dropped, when <code>allow_unchecked</code> let
-the upgrade write a file whose embedding was not compared, or when
-the permission bits could not be copied.</p>
+                <p>When an <code>emb_out_dim</code> of 1 was set to the embedding's output width, when
+<code>allow_unchecked</code> let the upgrade write a file whose embedding was not
+compared, or when the permission bits could not be copied.</p>
               </div>
             </td>
           </tr>
@@ -1603,34 +1603,7 @@ the permission bits could not be copied.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/upgrade.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">829</span>
-<span class="normal">830</span>
-<span class="normal">831</span>
-<span class="normal">832</span>
-<span class="normal">833</span>
-<span class="normal">834</span>
-<span class="normal">835</span>
-<span class="normal">836</span>
-<span class="normal">837</span>
-<span class="normal">838</span>
-<span class="normal">839</span>
-<span class="normal">840</span>
-<span class="normal">841</span>
-<span class="normal">842</span>
-<span class="normal">843</span>
-<span class="normal">844</span>
-<span class="normal">845</span>
-<span class="normal">846</span>
-<span class="normal">847</span>
-<span class="normal">848</span>
-<span class="normal">849</span>
-<span class="normal">850</span>
-<span class="normal">851</span>
-<span class="normal">852</span>
-<span class="normal">853</span>
-<span class="normal">854</span>
-<span class="normal">855</span>
-<span class="normal">856</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">856</span>
 <span class="normal">857</span>
 <span class="normal">858</span>
 <span class="normal">859</span>
@@ -1695,7 +1668,34 @@ the permission bits could not be copied.</p>
 <span class="normal">918</span>
 <span class="normal">919</span>
 <span class="normal">920</span>
-<span class="normal">921</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">upgrade_model_file</span><span class="p">(</span>
+<span class="normal">921</span>
+<span class="normal">922</span>
+<span class="normal">923</span>
+<span class="normal">924</span>
+<span class="normal">925</span>
+<span class="normal">926</span>
+<span class="normal">927</span>
+<span class="normal">928</span>
+<span class="normal">929</span>
+<span class="normal">930</span>
+<span class="normal">931</span>
+<span class="normal">932</span>
+<span class="normal">933</span>
+<span class="normal">934</span>
+<span class="normal">935</span>
+<span class="normal">936</span>
+<span class="normal">937</span>
+<span class="normal">938</span>
+<span class="normal">939</span>
+<span class="normal">940</span>
+<span class="normal">941</span>
+<span class="normal">942</span>
+<span class="normal">943</span>
+<span class="normal">944</span>
+<span class="normal">945</span>
+<span class="normal">946</span>
+<span class="normal">947</span>
+<span class="normal">948</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">upgrade_model_file</span><span class="p">(</span>
     <span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
     <span class="n">embedding_model</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">out_path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -1771,9 +1771,9 @@ the permission bits could not be copied.</p>
 <span class="sd">    FutureWarning</span>
 <span class="sd">        When the file's embedding is TorchScript: reading these files is deprecated.</span>
 <span class="sd">    UserWarning</span>
-<span class="sd">        When Linear-head weights were dropped, when ``allow_unchecked`` let</span>
-<span class="sd">        the upgrade write a file whose embedding was not compared, or when</span>
-<span class="sd">        the permission bits could not be copied.</span>
+<span class="sd">        When an ``emb_out_dim`` of 1 was set to the embedding's output width, when</span>
+<span class="sd">        ``allow_unchecked`` let the upgrade write a file whose embedding was not</span>
+<span class="sd">        compared, or when the permission bits could not be copied.</span>
 <span class="sd">    """</span>
     <span class="k">if</span> <span class="n">_read_safely</span><span class="p">(</span><span class="n">path</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">return</span> <span class="kc">None</span>

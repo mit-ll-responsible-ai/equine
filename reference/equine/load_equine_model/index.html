@@ -1456,15 +1456,26 @@ into it, and its floating-point tensors take their stored dtypes.</p>
       <tbody>
           <tr class="doc-section-item">
             <td>
+                  <code><a class="autorefs autorefs-internal" title="LegacyFormatError (equine.utils.LegacyFormatError)" href="../utils/#equine.utils.LegacyFormatError">LegacyFormatError</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the file is a PyTorch archive or a pickle, as files saved by EQUINE
+0.1.x are (see <code>equine.utils.load_checkpoint</code>); a <code>ValueError</code>.
+Rewrite a file from EQUINE 0.1.x once with <code>python -m equine.upgrade</code>.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
                   <code><span title="ValueError">ValueError</span></code>
             </td>
             <td>
               <div class="doc-md-description">
                 <p>If the model type is missing or unknown, the file is not in the
-current EQUINE format (files from earlier releases must first be
-rewritten with <code>python -m equine.upgrade</code>), it holds a TorchScript
-embedding (see <code>equine.utils.load_checkpoint</code>), or its recipe names an
-unregistered architecture.
+current EQUINE format, it holds a TorchScript embedding (see
+<code>equine.utils.load_checkpoint</code>), or its recipe names an unregistered
+architecture.
 If <code>device</code> is unavailable here, names an
 index at or above its device count, or lacks a dtype the file holds
 (float64 on MPS: load such a file with <code>device="cpu"</code>).</p>
@@ -1544,7 +1555,10 @@ architecture registry.</p>
 <span class="normal">72</span>
 <span class="normal">73</span>
 <span class="normal">74</span>
-<span class="normal">75</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">load_equine_model</span><span class="p">(</span>
+<span class="normal">75</span>
+<span class="normal">76</span>
+<span class="normal">77</span>
+<span class="normal">78</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">load_equine_model</span><span class="p">(</span>
     <span class="n">model_path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
     <span class="n">device</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
@@ -1572,12 +1586,15 @@ architecture registry.</p>
 
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
+<span class="sd">    LegacyFormatError</span>
+<span class="sd">        If the file is a PyTorch archive or a pickle, as files saved by EQUINE</span>
+<span class="sd">        0.1.x are (see ``equine.utils.load_checkpoint``); a ``ValueError``.</span>
+<span class="sd">        Rewrite a file from EQUINE 0.1.x once with ``python -m equine.upgrade``.</span>
 <span class="sd">    ValueError</span>
 <span class="sd">        If the model type is missing or unknown, the file is not in the</span>
-<span class="sd">        current EQUINE format (files from earlier releases must first be</span>
-<span class="sd">        rewritten with ``python -m equine.upgrade``), it holds a TorchScript</span>
-<span class="sd">        embedding (see ``equine.utils.load_checkpoint``), or its recipe names an</span>
-<span class="sd">        unregistered architecture.</span>
+<span class="sd">        current EQUINE format, it holds a TorchScript embedding (see</span>
+<span class="sd">        ``equine.utils.load_checkpoint``), or its recipe names an unregistered</span>
+<span class="sd">        architecture.</span>
 <span class="sd">        If ``device`` is unavailable here, names an</span>
 <span class="sd">        index at or above its device count, or lacks a dtype the file holds</span>
 <span class="sd">        (float64 on MPS: load such a file with ``device="cpu"``).</span>

@@ -875,6 +875,34 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#equine.architectures.SpectralResidualMLP" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SpectralResidualMLP
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="SpectralResidualMLP">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#equine.architectures.SpectralResidualMLP.forward" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        forward
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1299,6 +1327,34 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#equine.architectures.SpectralResidualMLP" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SpectralResidualMLP
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="SpectralResidualMLP">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#equine.architectures.SpectralResidualMLP.forward" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        forward
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1338,6 +1394,12 @@ arguments. Raising either cap later is a compatible change; lowering one is not.
 parameter names and their order (<code>net.0.weight</code>, <code>net.0.bias</code>, ...) must
 not change, and any new constructor option must not shift the indices of the
 existing <code>torch.nn.Sequential</code> layers.</p>
+<p><code>SpectralResidualMLP</code> follows the embedding SNGP pairs with a Gaussian-process
+head: residual blocks under spectral normalization, each of which, once torch's
+power-iteration estimate has converged, keeps the distance between two hidden states
+within fixed bounds. Its caps and its <code>state_dict()</code>
+layout (<code>inp.*</code>, <code>blocks.&lt;i&gt;.*</code>, <code>out.*</code>) are part of the format in the same
+way.</p>
 
 
 
@@ -1513,14 +1575,7 @@ the resulting parameter count exceeds <code>MAX_PARAMETERS</code>; or if
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/equine/architectures.py</code></summary>
-                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 58</span>
-<span class="normal"> 59</span>
-<span class="normal"> 60</span>
-<span class="normal"> 61</span>
-<span class="normal"> 62</span>
-<span class="normal"> 63</span>
-<span class="normal"> 64</span>
-<span class="normal"> 65</span>
+                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 65</span>
 <span class="normal"> 66</span>
 <span class="normal"> 67</span>
 <span class="normal"> 68</span>
@@ -1601,7 +1656,14 @@ the resulting parameter count exceeds <code>MAX_PARAMETERS</code>; or if
 <span class="normal">143</span>
 <span class="normal">144</span>
 <span class="normal">145</span>
-<span class="normal">146</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@embedding_architecture</span><span class="p">(</span><span class="s2">"equine.mlp"</span><span class="p">)</span>
+<span class="normal">146</span>
+<span class="normal">147</span>
+<span class="normal">148</span>
+<span class="normal">149</span>
+<span class="normal">150</span>
+<span class="normal">151</span>
+<span class="normal">152</span>
+<span class="normal">153</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@embedding_architecture</span><span class="p">(</span><span class="s2">"equine.mlp"</span><span class="p">)</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">MLP</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    A plain multilayer perceptron for tabular features.</span>
@@ -1722,11 +1784,462 @@ the resulting parameter count exceeds <code>MAX_PARAMETERS</code>; or if
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/architectures.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">144</span>
-<span class="normal">145</span>
-<span class="normal">146</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">151</span>
+<span class="normal">152</span>
+<span class="normal">153</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Embed ``x`` by applying the linear/activation stack in ``self.net``."""</span>
     <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">net</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+</code></pre></div></td></tr></table></div>
+            </details>
+    </div>
+
+</div>
+
+
+
+  </div>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h2 id="equine.architectures.SpectralResidualMLP" class="doc doc-heading">
+            <code>SpectralResidualMLP</code>
+
+
+<a href="#equine.architectures.SpectralResidualMLP" class="headerlink" title="Permanent link">¤</a></h2>
+
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><span title="torch.nn.Module">Module</span></code></p>
+
+
+
+        <p>A residual multilayer perceptron under spectral normalization, the embedding
+that Spectral-normalized Neural Gaussian Processes (SNGP; Liu et al., 2020)
+pair with a Gaussian-process head.</p>
+<p>A linear projection to <code>hidden_size</code> and a ReLU are followed by
+<code>num_blocks</code> residual blocks, <code>h + coefficient * relu(W h + b)</code>, and a
+linear map to <code>out_features</code>. The blocks' <code>W</code> and the final map's weight
+are spectrally normalized: torch divides each by its power-iteration
+estimate of the largest singular value. The estimate is at most the true
+value and approaches it as training runs the iteration, and it is saved
+with the model. Once it has converged, each block changes the distance
+between two hidden states by a factor between <code>1 - coefficient</code> and
+<code>1 + coefficient</code>. The input projection, its ReLU and the final map have
+no such lower bound: with <code>out_features</code> below <code>in_features</code>, some
+distinct inputs map to nearly the same embedding. For the embedding as a
+whole, and for <code>EquineGP</code>'s variance, the class gives no distance
+guarantee. Its spectrally normalized layers cannot be pickled: torch
+serializes parametrized modules only through <code>state_dict()</code>, which
+<code>save()</code> uses; <code>copy.deepcopy</code> works.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>in_features</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Number of input features. Must be &gt;= 1.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>hidden_size</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Width of the projection and of every residual block. Must be &gt;= 1.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>out_features</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Embedding dimension (<code>emb_out_dim</code> for the EQUINE model). Must be</p>
+<blockquote>
+<p>= 1.</p>
+</blockquote>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>num_blocks</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Number of residual blocks, by default 1. Must be &gt;= 1 and at most
+<code>MAX_HIDDEN_LAYERS</code>.</p>
+              </div>
+            </td>
+            <td>
+                  <code>1</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>coefficient</code>
+            </td>
+            <td>
+                  <code><span title="float">float</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Bound on each residual branch's Lipschitz constant, by default 0.95
+(SNGP's value). Must be a float strictly between 0 and 1.</p>
+              </div>
+            </td>
+            <td>
+                  <code>0.95</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="TypeError">TypeError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If an argument is not a plain value, which a recipe could not store;
+raised when the instance records its recipe, before the checks below.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>in_features</code>, <code>hidden_size</code>, <code>out_features</code> or
+<code>num_blocks</code> is not exactly an <code>int</code> (<code>bool</code> is rejected) or is
+&lt; 1; if <code>num_blocks</code> exceeds <code>MAX_HIDDEN_LAYERS</code>; if
+<code>coefficient</code> is not exactly a <code>float</code> strictly between 0 and 1; or
+if the resulting parameter count exceeds <code>MAX_PARAMETERS</code>.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+
+
+
+
+
+
+              <details class="mkdocstrings-source">
+                <summary>Source code in <code>src/equine/architectures.py</code></summary>
+                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">169</span>
+<span class="normal">170</span>
+<span class="normal">171</span>
+<span class="normal">172</span>
+<span class="normal">173</span>
+<span class="normal">174</span>
+<span class="normal">175</span>
+<span class="normal">176</span>
+<span class="normal">177</span>
+<span class="normal">178</span>
+<span class="normal">179</span>
+<span class="normal">180</span>
+<span class="normal">181</span>
+<span class="normal">182</span>
+<span class="normal">183</span>
+<span class="normal">184</span>
+<span class="normal">185</span>
+<span class="normal">186</span>
+<span class="normal">187</span>
+<span class="normal">188</span>
+<span class="normal">189</span>
+<span class="normal">190</span>
+<span class="normal">191</span>
+<span class="normal">192</span>
+<span class="normal">193</span>
+<span class="normal">194</span>
+<span class="normal">195</span>
+<span class="normal">196</span>
+<span class="normal">197</span>
+<span class="normal">198</span>
+<span class="normal">199</span>
+<span class="normal">200</span>
+<span class="normal">201</span>
+<span class="normal">202</span>
+<span class="normal">203</span>
+<span class="normal">204</span>
+<span class="normal">205</span>
+<span class="normal">206</span>
+<span class="normal">207</span>
+<span class="normal">208</span>
+<span class="normal">209</span>
+<span class="normal">210</span>
+<span class="normal">211</span>
+<span class="normal">212</span>
+<span class="normal">213</span>
+<span class="normal">214</span>
+<span class="normal">215</span>
+<span class="normal">216</span>
+<span class="normal">217</span>
+<span class="normal">218</span>
+<span class="normal">219</span>
+<span class="normal">220</span>
+<span class="normal">221</span>
+<span class="normal">222</span>
+<span class="normal">223</span>
+<span class="normal">224</span>
+<span class="normal">225</span>
+<span class="normal">226</span>
+<span class="normal">227</span>
+<span class="normal">228</span>
+<span class="normal">229</span>
+<span class="normal">230</span>
+<span class="normal">231</span>
+<span class="normal">232</span>
+<span class="normal">233</span>
+<span class="normal">234</span>
+<span class="normal">235</span>
+<span class="normal">236</span>
+<span class="normal">237</span>
+<span class="normal">238</span>
+<span class="normal">239</span>
+<span class="normal">240</span>
+<span class="normal">241</span>
+<span class="normal">242</span>
+<span class="normal">243</span>
+<span class="normal">244</span>
+<span class="normal">245</span>
+<span class="normal">246</span>
+<span class="normal">247</span>
+<span class="normal">248</span>
+<span class="normal">249</span>
+<span class="normal">250</span>
+<span class="normal">251</span>
+<span class="normal">252</span>
+<span class="normal">253</span>
+<span class="normal">254</span>
+<span class="normal">255</span>
+<span class="normal">256</span>
+<span class="normal">257</span>
+<span class="normal">258</span>
+<span class="normal">259</span>
+<span class="normal">260</span>
+<span class="normal">261</span>
+<span class="normal">262</span>
+<span class="normal">263</span>
+<span class="normal">264</span>
+<span class="normal">265</span>
+<span class="normal">266</span>
+<span class="normal">267</span>
+<span class="normal">268</span>
+<span class="normal">269</span>
+<span class="normal">270</span>
+<span class="normal">271</span>
+<span class="normal">272</span>
+<span class="normal">273</span>
+<span class="normal">274</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@embedding_architecture</span><span class="p">(</span><span class="s2">"equine.spectral_residual_mlp"</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">SpectralResidualMLP</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    A residual multilayer perceptron under spectral normalization, the embedding</span>
+<span class="sd">    that Spectral-normalized Neural Gaussian Processes (SNGP; Liu et al., 2020)</span>
+<span class="sd">    pair with a Gaussian-process head.</span>
+
+<span class="sd">    A linear projection to ``hidden_size`` and a ReLU are followed by</span>
+<span class="sd">    ``num_blocks`` residual blocks, ``h + coefficient * relu(W h + b)``, and a</span>
+<span class="sd">    linear map to ``out_features``. The blocks' ``W`` and the final map's weight</span>
+<span class="sd">    are spectrally normalized: torch divides each by its power-iteration</span>
+<span class="sd">    estimate of the largest singular value. The estimate is at most the true</span>
+<span class="sd">    value and approaches it as training runs the iteration, and it is saved</span>
+<span class="sd">    with the model. Once it has converged, each block changes the distance</span>
+<span class="sd">    between two hidden states by a factor between ``1 - coefficient`` and</span>
+<span class="sd">    ``1 + coefficient``. The input projection, its ReLU and the final map have</span>
+<span class="sd">    no such lower bound: with ``out_features`` below ``in_features``, some</span>
+<span class="sd">    distinct inputs map to nearly the same embedding. For the embedding as a</span>
+<span class="sd">    whole, and for ``EquineGP``'s variance, the class gives no distance</span>
+<span class="sd">    guarantee. Its spectrally normalized layers cannot be pickled: torch</span>
+<span class="sd">    serializes parametrized modules only through ``state_dict()``, which</span>
+<span class="sd">    ``save()`` uses; ``copy.deepcopy`` works.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    in_features : int</span>
+<span class="sd">        Number of input features. Must be &gt;= 1.</span>
+<span class="sd">    hidden_size : int</span>
+<span class="sd">        Width of the projection and of every residual block. Must be &gt;= 1.</span>
+<span class="sd">    out_features : int</span>
+<span class="sd">        Embedding dimension (``emb_out_dim`` for the EQUINE model). Must be</span>
+<span class="sd">        &gt;= 1.</span>
+<span class="sd">    num_blocks : int, optional</span>
+<span class="sd">        Number of residual blocks, by default 1. Must be &gt;= 1 and at most</span>
+<span class="sd">        ``MAX_HIDDEN_LAYERS``.</span>
+<span class="sd">    coefficient : float, optional</span>
+<span class="sd">        Bound on each residual branch's Lipschitz constant, by default 0.95</span>
+<span class="sd">        (SNGP's value). Must be a float strictly between 0 and 1.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    TypeError</span>
+<span class="sd">        If an argument is not a plain value, which a recipe could not store;</span>
+<span class="sd">        raised when the instance records its recipe, before the checks below.</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If ``in_features``, ``hidden_size``, ``out_features`` or</span>
+<span class="sd">        ``num_blocks`` is not exactly an ``int`` (``bool`` is rejected) or is</span>
+<span class="sd">        &lt; 1; if ``num_blocks`` exceeds ``MAX_HIDDEN_LAYERS``; if</span>
+<span class="sd">        ``coefficient`` is not exactly a ``float`` strictly between 0 and 1; or</span>
+<span class="sd">        if the resulting parameter count exceeds ``MAX_PARAMETERS``.</span>
+<span class="sd">    """</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">in_features</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+        <span class="n">hidden_size</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+        <span class="n">out_features</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
+        <span class="n">num_blocks</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
+        <span class="n">coefficient</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.95</span><span class="p">,</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
+
+        <span class="n">_positive_int</span><span class="p">(</span><span class="n">in_features</span><span class="p">,</span> <span class="s2">"in_features"</span><span class="p">)</span>
+        <span class="n">_positive_int</span><span class="p">(</span><span class="n">hidden_size</span><span class="p">,</span> <span class="s2">"hidden_size"</span><span class="p">)</span>
+        <span class="n">_positive_int</span><span class="p">(</span><span class="n">out_features</span><span class="p">,</span> <span class="s2">"out_features"</span><span class="p">)</span>
+        <span class="n">_positive_int</span><span class="p">(</span><span class="n">num_blocks</span><span class="p">,</span> <span class="s2">"num_blocks"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">num_blocks</span> <span class="o">&gt;</span> <span class="n">MAX_HIDDEN_LAYERS</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"num_blocks is </span><span class="si">{</span><span class="n">num_blocks</span><span class="si">}</span><span class="s2">, exceeding the MAX_HIDDEN_LAYERS cap "</span>
+                <span class="sa">f</span><span class="s2">"of </span><span class="si">{</span><span class="n">MAX_HIDDEN_LAYERS</span><span class="si">}</span><span class="s2">."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="nb">type</span><span class="p">(</span><span class="n">coefficient</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="nb">float</span> <span class="ow">or</span> <span class="ow">not</span> <span class="mf">0.0</span> <span class="o">&lt;</span> <span class="n">coefficient</span> <span class="o">&lt;</span> <span class="mf">1.0</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"coefficient must be a float strictly between 0 and 1; got "</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">type</span><span class="p">(</span><span class="n">coefficient</span><span class="p">)</span><span class="o">.</span><span class="vm">__name__</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">reprlib</span><span class="o">.</span><span class="n">repr</span><span class="p">(</span><span class="n">coefficient</span><span class="p">)</span><span class="si">}</span><span class="s2">."</span>
+            <span class="p">)</span>
+
+        <span class="n">parameter_count</span> <span class="o">=</span> <span class="n">_spectral_residual_mlp_parameter_count</span><span class="p">(</span>
+            <span class="n">in_features</span><span class="p">,</span> <span class="n">hidden_size</span><span class="p">,</span> <span class="n">out_features</span><span class="p">,</span> <span class="n">num_blocks</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">parameter_count</span> <span class="o">&gt;</span> <span class="n">MAX_PARAMETERS</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"This SpectralResidualMLP would have "</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">reprlib</span><span class="o">.</span><span class="n">repr</span><span class="p">(</span><span class="n">parameter_count</span><span class="p">)</span><span class="si">}</span><span class="s2"> parameters, exceeding the "</span>
+                <span class="sa">f</span><span class="s2">"MAX_PARAMETERS cap of </span><span class="si">{</span><span class="n">MAX_PARAMETERS</span><span class="si">}</span><span class="s2">."</span>
+            <span class="p">)</span>
+
+        <span class="n">spectral_norm</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">utils</span><span class="o">.</span><span class="n">parametrizations</span><span class="o">.</span><span class="n">spectral_norm</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">inp</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Linear</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="n">in_features</span><span class="p">,</span> <span class="n">hidden_size</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">blocks</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">ModuleList</span><span class="p">(</span>
+            <span class="p">[</span>
+                <span class="n">spectral_norm</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="n">hidden_size</span><span class="p">,</span> <span class="n">hidden_size</span><span class="p">))</span>
+                <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_blocks</span><span class="p">)</span>
+            <span class="p">]</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">out</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span> <span class="o">=</span> <span class="n">spectral_norm</span><span class="p">(</span>
+            <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">(</span><span class="n">hidden_size</span><span class="p">,</span> <span class="n">out_features</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">coefficient</span> <span class="o">=</span> <span class="n">coefficient</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Project ``x``, apply the residual blocks, and project to the embedding."""</span>
+        <span class="n">h</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">relu</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">inp</span><span class="p">(</span><span class="n">x</span><span class="p">))</span>
+        <span class="k">for</span> <span class="n">block</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">blocks</span><span class="p">:</span>
+            <span class="n">h</span> <span class="o">=</span> <span class="n">h</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">coefficient</span> <span class="o">*</span> <span class="n">torch</span><span class="o">.</span><span class="n">relu</span><span class="p">(</span><span class="n">block</span><span class="p">(</span><span class="n">h</span><span class="p">))</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">out</span><span class="p">(</span><span class="n">h</span><span class="p">)</span>
+</code></pre></div></td></tr></table></div>
+              </details>
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="equine.architectures.SpectralResidualMLP.forward" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">forward</span><span class="p">(</span><span class="n">x</span><span class="p">)</span></code>
+
+<a href="#equine.architectures.SpectralResidualMLP.forward" class="headerlink" title="Permanent link">¤</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Project <code>x</code>, apply the residual blocks, and project to the embedding.</p>
+
+
+            <details class="mkdocstrings-source">
+              <summary>Source code in <code>src/equine/architectures.py</code></summary>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">269</span>
+<span class="normal">270</span>
+<span class="normal">271</span>
+<span class="normal">272</span>
+<span class="normal">273</span>
+<span class="normal">274</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Project ``x``, apply the residual blocks, and project to the embedding."""</span>
+    <span class="n">h</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">relu</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">inp</span><span class="p">(</span><span class="n">x</span><span class="p">))</span>
+    <span class="k">for</span> <span class="n">block</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">blocks</span><span class="p">:</span>
+        <span class="n">h</span> <span class="o">=</span> <span class="n">h</span> <span class="o">+</span> <span class="bp">self</span><span class="o">.</span><span class="n">coefficient</span> <span class="o">*</span> <span class="n">torch</span><span class="o">.</span><span class="n">relu</span><span class="p">(</span><span class="n">block</span><span class="p">(</span><span class="n">h</span><span class="p">))</span>
+    <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">out</span><span class="p">(</span><span class="n">h</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>

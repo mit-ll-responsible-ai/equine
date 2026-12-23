@@ -46,17 +46,15 @@
 
 
 We prefer that any contributed code be outfitted with contracts from `icontract` and tested with `hypothesis`. 
-This combination frequently means that the tests require few (if any) actual post-checks -- if the contracts are
-well-written, then `hypothesis` can generate reasonable tests that will explore the bounds of the contracts
-for each method.  Assuming that tests pass, then make a pull request. 
+Assuming that tests pass, then make a pull request.
 
 ## Continuous Integration
-There are a number of Github Actions enabled to ensure high code quality upon commiting. 
+There are a number of Github Actions enabled to ensure high code quality upon committing. 
 * The tests also run on `main` every day and can be started from the Actions tab ("Run workflow"). When the newest scheduled run fails or does not finish (for example, a job hits its time limit), a workflow opens a "Scheduled CI failed" issue (or comments on the open one) and closes it when the newest scheduled run passes.
 * A second daily run on `main` ("Torch pre-release", also started from the Actions tab) installs torch from PyTorch's test index (`https://download.pytorch.org/whl/test/cpu`), which holds the release candidates during a release cycle, and everything else from PyPI. It runs the tests on Linux (Python 3.11 and 3.15) and macOS (Python 3.11), and skips them when that torch is not newer than the newest torch release on PyPI. Its failures go to a separate "Scheduled torch pre-release run failed" issue, handled the same way.
 * A new push to a pull request cancels that pull request's run in progress. Runs on `main`, the daily run and manual runs are not cancelled.
 * Tests must be added and all tests must pass (100%) before closing a pull request
-* Total coverage, rounded to `precision` decimal places in `[tool.coverage.report]` (default 0), must be at least 97% (`tox -e coverage`, CI's `coverage` job). That job measures a parallel run on Python 3.11 with an editable install; the coverage badge measures a serial run on Python 3.12 with a non-editable install on pushes to `main` (`.github/workflows/gh-pages.yml`).
+* Total coverage, rounded to `precision` decimal places in `[tool.coverage.report]` (2), must be at least 98% (`tox -e coverage`, CI's `coverage` job). That job measures a parallel run on Python 3.11 with an editable install; the coverage badge measures a serial run on Python 3.12 with a non-editable install on pushes to `main` (`.github/workflows/gh-pages.yml`).
 * We enforce a code style via `ruff` (formatting + linting, including import sorting) and `codespell`. If formatting issues are found, `tox -e format` usually fixes them automatically.
 * A job runs the suite with every dependency at the lowest version `pyproject.toml` allows (`tox -e floors`, which needs tox-uv). When code needs a newer release of a dependency, raise its floor.
 * A job type-checks `src/` with pyright (`tox -e pyright`): it must report no errors, and the public API must keep a 100% type-completeness score. The test suite is not type-checked.

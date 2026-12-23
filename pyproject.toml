@@ -103,6 +103,7 @@ branch = true
 
 [tool.coverage.report]
 omit = ["src/equine/_version.py"]
+precision = 2
 exclude_lines = [
        'pragma: no cover',
        '@(abc\.)?abstractmethod',
@@ -122,7 +123,8 @@ reportUnnecessaryTypeIgnoreComment = true
 reportUnnecessaryIsInstance = false
 
 [tool.codespell]
-skip = 'docs/*'
+# notebook PNG outputs (base64)
+ignore-regex = '"image/png": "[^"]*"'
 
 [tool.tox]
 legacy_tox_ini = """
@@ -152,8 +154,8 @@ commands = pytest tests/ {posargs: -n auto --maxprocesses=4}
 
 [testenv:coverage]
 description = Runs test suite and measures test-coverage. Fails if the total coverage,
-              rounded to [tool.coverage.report] precision (default 0) decimal places,
-              is below 97 percent. Run `tox -e coverage -- -n 0` to disable parallelization.
+              rounded to [tool.coverage.report] precision (2) decimal places,
+              is below 98 percent. Run `tox -e coverage -- -n 0` to disable parallelization.
               It measures the upgrade, which needs TorchScript (torch 2.15 or earlier).
 usedevelop = true
 basepython = python3.11
@@ -161,7 +163,7 @@ extras = tests
 deps =
     coverage[toml]
     torch < 2.16
-commands = pytest --cov-report term-missing --cov-config=pyproject.toml --cov-fail-under=97 --cov=equine tests {posargs: -n auto --maxprocesses=4}
+commands = pytest --cov-report term-missing --cov-config=pyproject.toml --cov-fail-under=98 --cov=equine tests {posargs: -n auto --maxprocesses=4}
 
 
 [testenv:optimized]
@@ -194,6 +196,7 @@ usedevelop = true
 basepython = python3.11
 extras =
 deps = pyright[nodejs]==1.1.414
+       nodejs-wheel-binaries==24.19.0
 
 commands = pyright src/ --level=error
            pyright --ignoreexternal --level=warning --verifytypes equine
@@ -220,7 +223,7 @@ deps={[testenv:format]deps}
 commands=
     ruff format src/ tests/ docs/gen_ref_nav.py --diff --check
     ruff check src/ tests/ docs/gen_ref_nav.py
-    codespell src/
+    codespell src/ docs/
 
 [testenv:docs]
 description = Uses mkdocs to generate html for the docs. Stores the

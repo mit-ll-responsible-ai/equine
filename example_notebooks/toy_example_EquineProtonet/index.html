@@ -1705,11 +1705,7 @@ to install them into your local environment.</p>
 </div>
 </clipboard-copy>
 </div>
-<div class="highlight-ipynb hl-python"><pre><span></span><span class="c1"># Remove a TQDM warning</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
-<span class="n">warnings</span><span class="o">.</span><span class="n">filterwarnings</span><span class="p">(</span><span class="s1">'ignore'</span><span class="p">)</span>
-
-<span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
+<div class="highlight-ipynb hl-python"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">torch</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">torch.utils.data</span><span class="w"> </span><span class="kn">import</span> <span class="n">TensorDataset</span><span class="p">,</span> <span class="n">DataLoader</span><span class="p">,</span> <span class="n">random_split</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">sklearn.datasets</span><span class="w"> </span><span class="kn">import</span> <span class="n">make_blobs</span>
@@ -1721,11 +1717,7 @@ to install them into your local environment.</p>
 <span class="kn">import</span><span class="w"> </span><span class="nn">equine</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">eq</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">equine</span><span class="w"> </span><span class="kn">import</span> <span class="n">brier_score</span><span class="p">,</span> <span class="n">brier_skill_score</span><span class="p">,</span> <span class="n">expected_calibration_error</span>
 </pre></div>
-<div class="clipboard-copy-txt" id="cell-2"># Remove a TQDM warning
-import warnings
-warnings.filterwarnings('ignore')
-
-import torch
+<div class="clipboard-copy-txt" id="cell-2">import torch
 from torch.utils.data import TensorDataset, DataLoader, random_split
 import numpy as np
 from sklearn.datasets import make_blobs
@@ -2223,7 +2215,7 @@ def print_metrics(y_hat, y_test, num_classes=4):
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<p>Below we see that the vanilla neural network does fairly well on the test data for this problem, acheiving good accuracy, reasonably low ECE, and much better skill than random guessing. However, the predictive confidences remain high even far from the training data.</p>
+<p>Below we see that the vanilla neural network does fairly well on the test data for this problem, achieving good accuracy, reasonably low ECE, and much better skill than random guessing. However, the predictive confidences remain high even far from the training data.</p>
 </div>
 </div>
 </div>

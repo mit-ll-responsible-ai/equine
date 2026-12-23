@@ -250,8 +250,7 @@ def _current_layout(checkpoint: dict[str, Any]) -> dict[str, Any]:
             isinstance(names, np.ndarray) and names.ndim == 1
         ):  # anything else is left for the loader to report
             out[key] = [str(name) for name in names]
-    if "train_summary" in out:
-        out["train_summary"] = _plain(out["train_summary"])
+    out["train_summary"] = _plain(out["train_summary"])
     return out
 
 

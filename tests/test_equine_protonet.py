@@ -1387,8 +1387,7 @@ def test_save_refuses_shared_set_on_a_model_whose_covariance_types_are_unit(
     [
         ("", "relative_mahal", False, {}, "update_support"),
         ("", "ood_distance", "rmd_sqrt", {}, "update_support"),
-        ("", "ood_distance", "rmd_sqrt", {"use_temperature": True}, "update_support"),
-        ("", "use_temperature", True, {"ood_distance": "rmd_sqrt"}, "train_model"),
+        ("", "ood_distance", "rmd_sqrt", {"use_temperature": True}, "train_model"),
         ("", "cov_reg_type", "shared", {}, "update_support"),
         ("", "epsilon", 0.5, {}, "update_support"),
         ("model.model.", "epsilon", 0.5, {}, "update_support"),
@@ -1445,20 +1444,40 @@ def test_a_setting_assigned_after_the_fit_is_refused_until_refit(
     "name, value, options",
     [
         ("ood_distance", "rmd_sqrt", {"relative_mahal": False}),
+        (
+            "ood_distance",
+            "rmd_sq",
+            {
+                "ood_distance": "rmd_sqrt",
+                "use_temperature": True,
+                "relative_mahal": False,
+            },
+        ),
         ("use_temperature", True, {}),
+        (
+            "use_temperature",
+            True,
+            {"ood_distance": "rmd_sqrt", "init_temperature": 2.0},
+        ),
+        (
+            "use_temperature",
+            False,
+            {"ood_distance": "rmd_sqrt", "use_temperature": True},
+        ),
         ("cov_type", eq.CovType.FULL, {}),
     ],
 )
 def test_a_setting_the_fit_does_not_depend_on_is_accepted_after_it(
     tmp_path, name, value, options
 ) -> None:
-    """``ood_distance`` without ``relative_mahal`` or a temperature,
-    ``use_temperature`` with ``"rmd_sq"``, and ``cov_type`` (the training
-    covariance) leave the fitted covariances and KDEs valid: assigned after the
-    fit, the model predicts and saves a file that holds the value and predicts as
-    the model."""
+    """``ood_distance`` without ``relative_mahal``, ``use_temperature`` and
+    ``cov_type`` (the training covariance) leave the fitted covariances and KDEs
+    valid: assigned after the fit, the model predicts the OOD scores it predicted
+    before and saves a file that holds the value and predicts as the model."""
     model, x, _ = quick_protonet(**options)
+    before = model.predict(x)
     setattr(model, name, value)
+    assert torch.equal(model.predict(x).ood_scores, before.ood_scores)
     path = str(tmp_path / "m.eq")
     model.save(path)
     loaded = eq.load_equine_model(path)
@@ -2819,41 +2838,39 @@ def test_ood_distance_of_hand_computed_queries(kwargs, expected) -> None:
     assert _hand_ood_distances(**kwargs) == pytest.approx(expected, abs=1e-9, rel=0)
 
 
+@pytest.mark.parametrize("temperature", [0.5, 1e8, None], ids=str)
 @pytest.mark.parametrize(
-    "kwargs, scaled_ood",
+    "kwargs",
     [
-        pytest.param({}, False, id="rmd_sq"),
-        pytest.param({"ood_distance": "rmd_sqrt"}, True, id="rmd_sqrt"),
-        pytest.param({"relative_mahal": False}, False, id="absolute"),
+        pytest.param({}, id="rmd_sq"),
+        pytest.param({"ood_distance": "rmd_sqrt"}, id="rmd_sqrt"),
+        pytest.param({"relative_mahal": False}, id="absolute"),
         pytest.param(
             {"relative_mahal": False, "ood_distance": "rmd_sqrt"},
-            True,
             id="absolute-rmd_sqrt",
         ),
     ],
 )
-def test_temperature_reaches_the_ood_scores_except_with_rmd_sq(
-    kwargs, scaled_ood
+def test_the_temperature_scales_the_class_probabilities_and_not_the_ood_scores(
+    kwargs, temperature
 ) -> None:
-    """The temperature scales the class probabilities of every model, and the
-    OOD scores only of the ``"rmd_sqrt"`` statistic (relative or not), which a
-    model file without ``ood_distance`` loads with. The OOD scores are those of
-    the distances the statistic reads."""
+    """At 0.5, 1e8 (where the float32 class probabilities of some examples tie and
+    their argmax is another class) and the calibrated temperature (None), the
+    temperature changes the class probabilities, and the OOD scores of either
+    statistic, relative or not, are the same bits as at a temperature of 1 and
+    without ``use_temperature``."""
     model, x, _ = quick_protonet(use_temperature=True, **kwargs)
-    model.temperature.fill_(0.5)
-    halved = model.predict(x)
-    with torch.no_grad():
-        _, dists, embeddings = model.model._forward_with_embeddings(x)
-        probs = torch.softmax(torch.negative(dists / 0.5), dim=1)
-        read = dists / 0.5 if scaled_ood else dists
-        expected = model._compute_outlier_scores(
-            model._ood_dist_and_magnitude(embeddings, probs, read)[0], probs
-        )
-    torch.testing.assert_close(halved.ood_scores, expected)
+    if temperature is not None:
+        model.temperature.fill_(temperature)
+    scaled = model.predict(x)
     model.temperature.fill_(1.0)
     plain = model.predict(x)
-    assert not torch.equal(halved.classes, plain.classes)
-    assert torch.equal(halved.ood_scores, plain.ood_scores) is not scaled_ood
+    assert not torch.equal(scaled.classes, plain.classes)
+    moved = not torch.equal(scaled.classes.argmax(1), plain.classes.argmax(1))
+    assert moved == (temperature == 1e8)
+    assert torch.equal(scaled.ood_scores, plain.ood_scores)
+    model.use_temperature = False
+    assert torch.equal(model.predict(x).ood_scores, plain.ood_scores)
 
 
 def test_ood_distance_is_checked_at_construction_and_assignment() -> None:

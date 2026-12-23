@@ -2,7 +2,7 @@
 # Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
 # SPDX-License-Identifier: MIT
 """Cross-version compatibility: files saved by an earlier code version load, or are
-upgraded with ``equine.upgrade``, and keep producing the same predictions.
+upgraded with ``equine.upgrade``, and predict what expected.json records.
 
 tests/fixtures/*_v4*.eq are fixed format-4, float32 files saved from the recipes
 of the ``fixture_*`` functions in golden_data; they are checked as stored. tests/fixtures/*_0_1_8.eq are files

@@ -1398,6 +1398,167 @@ def test_episode_sampler_matches_generate_episode(
 
 
 @pytest.mark.parametrize(
+    ("train_y", "labels", "compared"),
+    [
+        pytest.param(
+            torch.arange(60) % 20,
+            [torch.tensor(label) for label in range(20)],
+            0,
+            id="0-d-tensor-labels",
+        ),
+        pytest.param(
+            torch.tensor([*range(20), 2048, 2050]).repeat(3).half(),
+            [*range(20), 2048.0, 2049.0],
+            1,
+            id="float16-y-label-2049",
+        ),
+        pytest.param(
+            torch.tensor([*range(20), 2**24, 2**24 + 1]).repeat(2),
+            [*map(float, range(20)), 2.0**24 + 1],
+            21,
+            id="float-labels-int64-y",
+        ),
+    ],
+)
+def test_shuffled_indexes_of_many_labels_select_what_each_comparison_selects(
+    train_y, labels, compared, monkeypatch
+) -> None:
+    """With more than 16 labels, the indexes and the RNG state after the call equal a
+    replay of ``_permuted_rows`` (``train_y == label``) for each label in order:
+    2049.0 selects float16 2048's rows, and 2**24 + 1.0 selects both int64 rows
+    that round to it in the default dtype. ``compared`` labels go through
+    ``torch.argwhere``: 2049.0, which ``train_y`` does not hold, and the float labels,
+    which ``train_y == label`` compares in float32."""
+    argwhere = torch.argwhere
+    calls = []
+    monkeypatch.setattr(
+        torch, "argwhere", lambda *args: calls.append(args) or argwhere(*args)
+    )
+    for seed in range(3):
+        torch.manual_seed(seed)
+        before = len(calls)
+        shuffled = eq.utils._get_shuffle_idxs_by_class(train_y, labels)
+        state = torch.get_rng_state()
+        assert len(calls) - before == compared
+
+        torch.manual_seed(seed)
+        expected = [_permuted_rows(train_y, label) for label in labels]
+        assert list(shuffled) == labels
+        for label, rows in zip(labels, expected):
+            assert torch.equal(shuffled[label], rows)
+        assert torch.equal(torch.get_rng_state(), state)
+
+
+def test_generate_support_takes_0_d_tensor_labels_of_many_classes() -> None:
+    train_x, train_y = torch.arange(60)[:, None], torch.arange(60) % 20
+    labels = [torch.tensor(label) for label in range(20)]
+    torch.manual_seed(0)
+    support = eq.generate_support(train_x, train_y, 2, labels)
+
+    torch.manual_seed(0)
+    assert list(support) == list(range(20))
+    for label in labels:
+        rows = _permuted_rows(train_y, label)
+        assert torch.equal(support[int(label)], train_x[rows[:2]])
+
+
+def _distinct_in_range(positions, n, k):
+    return (
+        len(positions) == k
+        and len(set(positions.tolist())) == k
+        and 0 <= int(positions.min())
+        and int(positions.max()) < n
+    )
+
+
+def test_draw_returns_k_distinct_positions_of_range_n(monkeypatch) -> None:
+    """``k`` distinct positions in ``range(n)``. For ``n <= 64 * k + 4096`` (every
+    ``1 <= k <= n <= 40``, and ``n`` at that bound for ``k`` 1 and 58) the positions
+    and the RNG state equal ``torch.randperm(n)[:k]``'s. Above it ``torch.randint``
+    draws them, and draws again when its first draw repeats one position."""
+    small = [(n, k) for n in range(1, 41) for k in range(1, n + 1)]
+    for n, k in small + [(64 * k + 4096, k) for k in (1, 58)]:
+        torch.manual_seed(n + k)
+        positions = eq.utils._draw(n, k)
+        state = torch.get_rng_state()
+        torch.manual_seed(n + k)
+        assert _distinct_in_range(positions, n, k)
+        assert torch.equal(positions, torch.randperm(n)[:k])
+        assert torch.equal(torch.get_rng_state(), state)
+
+    randint = torch.randint
+    calls = []
+
+    def first_repeated(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            return torch.zeros(args[1], dtype=torch.long)
+        return randint(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "randint", first_repeated)
+    positions = eq.utils._draw(64 * 58 + 4097, 58)
+    assert len(calls) >= 2 and _distinct_in_range(positions, 64 * 58 + 4097, 58)
+    for n, k in ((64 + 4097, 1), (200_000, 58)):
+        before = len(calls)
+        positions = eq.utils._draw(n, k)
+        assert len(calls) > before and _distinct_in_range(positions, n, k)
+
+
+def _drawn_rows(rows, k):
+    """``k`` of ``rows`` as an episode draws them: one ``randperm`` when ``len(rows)``
+    is at most ``64 * k + 4096``; otherwise ``2 * k`` ``randint`` positions without
+    the repeats, drawn again while fewer than ``k``, then ``k`` of them in the order
+    of one ``randperm``."""
+    n = len(rows)
+    if n <= 64 * k + 4096:
+        return rows[torch.randperm(n)[:k]]
+    positions = torch.unique(torch.randint(n, (2 * k,)))
+    while len(positions) < k:
+        positions = torch.unique(torch.cat([positions, torch.randint(n, (2 * k,))]))
+    return rows[positions[torch.randperm(len(positions))[:k]]]
+
+
+def test_episodes_of_large_classes_draw_their_rows_with_randint() -> None:
+    """Classes of 6,000, 4,544 and 4,545 rows, 7 rows of each per episode (4,544 is
+    64 * 7 + 4096): the support and the queries are distinct rows of their class and,
+    with the RNG state after the call, equal a replay of one ``randperm`` over the
+    labels, then ``_drawn_rows`` for each class in ascending label order;
+    ``_EpisodeSampler.sample`` returns the same."""
+    train_y = torch.tensor([4] * 6000 + [5] * 4544 + [9] * 4545)
+    order = torch.randperm(len(train_y), generator=torch.Generator().manual_seed(2))
+    train_x, train_y = torch.arange(len(train_y))[:, None], train_y[order]
+    support_size, way, episode_size = 3, 3, 12
+    sampler = _EpisodeSampler(train_x, train_y)
+    for seed in range(10):
+        torch.manual_seed(seed)
+        support, query_x, query_y = eq.generate_episode(
+            train_x, train_y, support_size, way, episode_size
+        )
+        state = torch.get_rng_state()
+        torch.manual_seed(seed)
+        sampled = sampler.sample(support_size, way, episode_size)
+        assert torch.equal(torch.get_rng_state(), state)
+        assert list(sampled[0]) == list(support)
+        assert all(torch.equal(sampled[0][key], support[key]) for key in support)
+        assert torch.equal(sampled[1], query_x) and torch.equal(sampled[2], query_y)
+        drawn = torch.cat([*support.values(), query_x]).reshape(-1)
+        assert len(set(drawn.tolist())) == len(drawn)
+
+        torch.manual_seed(seed)
+        labels = torch.unique(train_y)
+        selected = sorted(labels[torch.randperm(len(labels))][:way].tolist())
+        queries = []
+        for position, label in enumerate(selected):
+            rows = _drawn_rows(torch.argwhere(train_y == label).reshape(-1), 7)
+            assert torch.equal(support[position], train_x[rows[:support_size]])
+            queries.append(rows[support_size:])
+        expected_y = [torch.full((len(q),), p) for p, q in enumerate(queries)]
+        assert torch.equal(query_x, train_x[torch.cat(queries)])
+        assert torch.equal(query_y, torch.cat(expected_y))
+        assert torch.equal(torch.get_rng_state(), state)
+
+
+@pytest.mark.parametrize(
     ("support_size", "way", "message"),
     [
         (5, 3, "Class 3 has 5 examples; an episode needs more than support_size"),

@@ -7,7 +7,7 @@ import itertools
 import math
 import os
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import icontract
@@ -1694,6 +1694,29 @@ def expected_calibration_error(y_hat: torch.Tensor, y_test: torch.Tensor) -> flo
     return ece
 
 
+def _indices_by_label(y: torch.Tensor, labels: list[Any]) -> Iterator[torch.Tensor]:
+    """
+    Yield ``torch.argwhere(y == label).reshape(-1)`` for each of ``labels``, in order.
+    Above 16 labels and for a 1-D ``y``, a label that equals a value of ``y`` (a 0-d
+    CPU tensor by its ``item()``) and that ``y == label`` compares in ``y``'s dtype
+    takes that value's rows from one stable argsort of ``y``.
+    """
+    groups: dict[Any, torch.Tensor] = {}
+    if len(labels) > 16 and y.dim() == 1:
+        order = torch.argsort(y, stable=True)
+        values, counts = torch.unique_consecutive(y[order], return_counts=True)
+        groups = dict(zip(values.tolist(), torch.split(order, counts.tolist())))
+    for label in labels:
+        key = label
+        if isinstance(label, torch.Tensor) and label.dim() == 0 and label.is_cpu:
+            key = label.item()
+        rows = groups.get(key) if isinstance(key, (int, float)) else None
+        if rows is not None and torch.result_type(y, label) == y.dtype:
+            yield rows
+        else:
+            yield torch.argwhere(y == label).reshape(-1)
+
+
 @icontract.require(
     lambda train_y, selected_labels: len(selected_labels) <= len(train_y)
 )
@@ -1723,8 +1746,9 @@ def _get_shuffle_idxs_by_class(
         If a label in ``selected_labels`` has no examples in ``train_y``.
     """
     shuffled_idxs_by_class = OrderedDict()
-    for label in selected_labels:
-        label_idxs = torch.argwhere(train_y == label).reshape(-1)
+    for label, label_idxs in zip(
+        selected_labels, _indices_by_label(train_y, selected_labels)
+    ):
         if label_idxs.shape[0] == 0:
             raise ValueError(f"Class {label} has no examples.")
         shuffled_idxs_by_class[label] = label_idxs[torch.randperm(label_idxs.shape[0])]
@@ -1906,30 +1930,42 @@ def generate_episode(
     selected_labels = sorted(
         labels[torch.randperm(labels.shape[0])][:way].tolist()
     )  # need to be in same order every time
-    shuffled_idxs = _get_shuffle_idxs_by_class(train_y, selected_labels)
-
-    support = generate_support(
-        train_x, train_y, support_size, selected_labels, shuffled_idxs
-    )
-
     examples_per_task = episode_size // way
 
     episode_data_list = []
     episode_label_list = []
     episode_support = OrderedDict()
     for episode_label, label in enumerate(selected_labels):
-        num_remaining_examples = len(shuffled_idxs[label]) - support_size
-        episode_end_idx = support_size + min(num_remaining_examples, examples_per_task)
-        query_idxs = shuffled_idxs[label][support_size:episode_end_idx]
+        label_idxs = torch.argwhere(train_y == label).reshape(-1)
+        n = len(label_idxs)
+        shuffled = label_idxs[
+            _draw(n, support_size + min(n - support_size, examples_per_task))
+        ]
+        query_idxs = shuffled[support_size:]
 
         episode_data_list.append(train_x[query_idxs])
         episode_label_list.append(torch.Tensor([episode_label] * len(query_idxs)))
-        episode_support[episode_label] = support[label]
+        episode_support[episode_label] = train_x[shuffled[:support_size]]
 
     episode_x = torch.concat(episode_data_list)
     episode_y = torch.concat(episode_label_list)
 
     return episode_support, episode_x, episode_y.to(torch.long)
+
+
+def _draw(n: int, k: int) -> torch.Tensor:
+    """
+    ``k`` distinct positions of ``range(n)`` in random order: ``torch.randperm(n)[:k]``
+    when ``n <= 64 * k + 4096``, otherwise ``k`` of the distinct positions
+    ``torch.randint`` draws ``2 * k`` at a time until ``k`` are distinct, in a
+    ``torch.randperm`` order.
+    """
+    if n <= 64 * k + 4096:
+        return torch.randperm(n)[:k]
+    positions = torch.unique(torch.randint(n, (2 * k,)))
+    while len(positions) < k:
+        positions = torch.unique(torch.cat([positions, torch.randint(n, (2 * k,))]))
+    return positions[torch.randperm(len(positions))[:k]]
 
 
 class _EpisodeSampler:
@@ -1944,10 +1980,8 @@ class _EpisodeSampler:
     def __init__(self, train_x: torch.Tensor, train_y: torch.Tensor) -> None:
         self.train_x = train_x
         self.labels = torch.unique(train_y)
-        self.indices = {
-            label: torch.argwhere(train_y == label).reshape(-1)
-            for label in self.labels.tolist()
-        }
+        labels = self.labels.tolist()
+        self.indices = dict(zip(labels, _indices_by_label(train_y, labels)))
 
     def sample(
         self, support_size: int, way: int, episode_size: int
@@ -1965,9 +1999,11 @@ class _EpisodeSampler:
         episode_label_list = []
         for episode_label, label in enumerate(selected_labels):
             label_idxs = self.indices[label]
-            shuffled = label_idxs[torch.randperm(label_idxs.shape[0])]
-            end = support_size + min(len(shuffled) - support_size, examples_per_task)
-            query_idxs = shuffled[support_size:end]
+            n = len(label_idxs)
+            shuffled = label_idxs[
+                _draw(n, support_size + min(n - support_size, examples_per_task))
+            ]
+            query_idxs = shuffled[support_size:]
             episode_support[episode_label] = self.train_x[shuffled[:support_size]]
             episode_data_list.append(self.train_x[query_idxs])
             episode_label_list.append(

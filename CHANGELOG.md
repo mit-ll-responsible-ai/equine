@@ -410,12 +410,15 @@
   same episodes until one draws from a large class, as described below
   (#284).
 - With more than 16 classes, `EquineProtonet.train_model`, `update_support`
-  on both classes and `generate_support` draw each class's examples from one
-  stable sort of the labels instead of one comparison of the labels per
-  class; on a Mac (arm64) with 64 to 1,623 classes this makes
-  `EquineGP.update_support` 1.6 to 4.9 times, `EquineProtonet.update_support`
-  1.1 to 1.3 times and `EquineProtonet.train_model` (10 episodes) 1.2 to 1.5
-  times as fast, and the selected examples and random draws are the same.
+  on both classes, `generate_support` and `stratified_train_test_split` take
+  each class's examples from one stable sort of the labels instead of one
+  comparison of the labels per class: the examples they draw, the counts
+  they check, the calibration split (`calib_frac`) and each class's
+  calibration distances for its outlier score. On a Mac (arm64) with 64 to
+  1,623 classes this makes `EquineGP.update_support` 1.6 to 4.9 times,
+  `EquineProtonet.update_support` 1.6 to 3.5 times and
+  `EquineProtonet.train_model` (10 episodes) 1.5 to 4.5 times as fast, and
+  the results and random draws are the same.
 - `EquineProtonet.train_model` and `generate_episode` take the k =
   `support_size` + min(n - `support_size`, `episode_size // way`) examples of
   an episode's class of n training examples from k distinct random positions

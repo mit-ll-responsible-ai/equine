@@ -13,7 +13,9 @@ one-key objects (tags): ``{"__float__": "NaN" | "Infinity" | "-Infinity"}``,
 ``{"__tuple__": [...]}``, ``{"__items__": [[key, value], ...]}`` for a dict with a key
 that is not a string (or whose only key is a tag name), ``{"__odict__": {"items":
 [...], "metadata": ...}}`` for an ``OrderedDict`` and its ``_metadata``, and
-``{"__size__": [...]}`` for a ``torch.Size``.
+``{"__size__": [...]}`` for a ``torch.Size``. Two files written from one checkpoint
+decode to the same metadata and tensors. Their bytes can differ: safetensors writes the
+two metadata keys in either order.
 """
 
 import contextlib
@@ -32,7 +34,7 @@ import torch
 from safetensors import SafetensorError, safe_open
 from safetensors.torch import save
 
-from .registry import _MAX_PLAIN_DEPTH, _truncate
+from .registry import _MAX_PLAIN_DEPTH, _Label, _location, _truncate
 
 EQUINE_FORMAT_VERSION = 4
 
@@ -94,13 +96,22 @@ _FILE_CHANGED = (
 
 _MALFORMED = "Model file's header is malformed ({}); " + _FILE_CHANGED
 
+# The parts of a location that name a dict's key and an OrderedDict's metadata.
+_KEY, _METADATA = _Label(" key"), _Label(" metadata")
+
 
 class NotSafetensorsError(ValueError):
     """The file is not a safetensors file."""
 
 
-def _cannot_save(where: str, what: str) -> ValueError:
-    return ValueError(f"Cannot save: {where} {what}.")
+def _cannot_save(where: Any, what: str) -> ValueError:
+    """The refusal to save the value at ``where``: a description of it, or the pair
+    ``(parent, key)`` for entry ``key`` of the value at ``parent`` (see ``_location``)."""
+    keys: list[Any] = []
+    while type(where) is tuple:
+        where, key = where
+        keys.append(key)
+    return ValueError(f"Cannot save: {_location(where, reversed(keys))} {what}.")
 
 
 def _too_much_json() -> ValueError:
@@ -111,7 +122,7 @@ def _too_much_json() -> ValueError:
     )
 
 
-def _stored(tensor: torch.Tensor, where: str) -> torch.Tensor:
+def _stored(tensor: torch.Tensor, where: Any) -> torch.Tensor:
     """A contiguous CPU copy of ``tensor`` with its own storage, a complex tensor as
     its ``torch.view_as_real``."""
     if tensor.is_quantized:
@@ -166,7 +177,7 @@ def encode(
         if budget[0] < 0:
             raise _too_much_json()
 
-    def walk(value: Any, where: str, depth: int) -> Any:
+    def walk(value: Any, where: Any, depth: int) -> Any:
         kind = type(value)
         if value is None or kind in (bool, int, str):
             charge(1)
@@ -210,13 +221,13 @@ def encode(
             "torch.Tensor",
         )
 
-    def container(value: Any, kind: type, where: str, depth: int) -> Any:
+    def container(value: Any, kind: type, where: Any, depth: int) -> Any:
         if kind is list:
-            return [walk(item, f"{where}[{i}]", depth) for i, item in enumerate(value)]
+            return [walk(item, (where, i), depth) for i, item in enumerate(value)]
         if kind is tuple:
             return {
                 "__tuple__": [
-                    walk(item, f"{where}[{i}]", depth) for i, item in enumerate(value)
+                    walk(item, (where, i), depth) for i, item in enumerate(value)
                 ]
             }
         if (
@@ -224,10 +235,7 @@ def encode(
             and all(type(key) is str for key in value)
             and not (len(value) == 1 and next(iter(value)) in _TAGS)
         ):
-            return {
-                key: walk(item, f"{where}[{key!r}]", depth)
-                for key, item in value.items()
-            }
+            return {key: walk(item, (where, key), depth) for key, item in value.items()}
         bad = next((key for key in value if type(key) not in _KEY_TYPES), None)
         if bad is not None:
             raise _cannot_save(
@@ -242,7 +250,7 @@ def encode(
                 "use other keys, for example distinct small integers or strings",
             )
         items = [
-            [walk(key, f"{where} key", depth), walk(item, f"{where}[{key!r}]", depth)]
+            [walk(key, (where, _KEY), depth), walk(item, (where, key), depth)]
             for key, item in value.items()
         ]
         if kind is dict:
@@ -253,7 +261,7 @@ def encode(
                 "items": items,
                 "metadata": None
                 if meta is None
-                else walk(meta, f"{where} metadata", depth),
+                else walk(meta, (where, _METADATA), depth),
             }
         }
 

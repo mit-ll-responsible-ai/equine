@@ -33,7 +33,7 @@ from conftest import (
     available_devices,
     skip_without_torchscript,
 )
-from golden_data import CLASSES, FEATURES, fixture_query_batch, separable_dataset
+from golden_data import CLASSES, FEATURES, ROWS, fixture_query_batch, separable_dataset
 from torch.overrides import TorchFunctionMode
 from torch.utils._device import _device_constructors
 from torch.utils.data import TensorDataset
@@ -334,6 +334,74 @@ def test_gp_train_loss_accepts_a_float64_loss_on_the_cpu(device):
         batch_size=32,
     )
     assert result["train_loss"] == pytest.approx([sum(values) / len(values)], rel=1e-12)
+
+
+_LOSS_PLACES = {
+    "cpu-float32": ("cpu", torch.float32),
+    "cpu-float64": ("cpu", torch.float64),
+    "mps-float32": ("mps", torch.float32),
+}
+
+
+def _two_loss_orders() -> list:
+    """``(device, first, later)`` for a model on the CPU or MPS and each ordered
+    pair of ``_LOSS_PLACES``; a case that uses MPS carries the ``accelerator``
+    marker and is skipped without MPS."""
+    needs_mps = [
+        pytest.mark.accelerator,
+        pytest.mark.skipif(not HAS_MPS, reason=MPS_STATUS),
+    ]
+    return [
+        pytest.param(
+            device,
+            first,
+            later,
+            marks=needs_mps if "mps" in (device, first[:3], later[:3]) else [],
+            id=f"model-{device}-{first}-then-{later}",
+        )
+        for device in ("cpu", "mps")
+        for first in _LOSS_PLACES
+        for later in _LOSS_PLACES
+    ]
+
+
+@pytest.mark.parametrize("device,first,later", _two_loss_orders())
+def test_gp_train_loss_takes_each_order_of_two_loss_places(device, first, later):
+    """A loss_fn whose first loss of each epoch has the device and dtype ``first``
+    names, and whose other losses have those ``later`` names, trains a GP on
+    ``device``: train_loss holds each epoch's mean of the losses (to float32
+    rounding when every loss is float32), and the model predicts."""
+    torch.manual_seed(0)
+    dataset, x, _ = separable_dataset()
+    model = eq.EquineGP(
+        BasicEmbeddingModel(FEATURES, CLASSES),
+        CLASSES,
+        CLASSES,
+        num_random_features=16,
+        device=device,
+    )
+    batches = -(-ROWS // 32)
+    values: list[float] = []
+
+    def loss_fn(yhats, labels):
+        place, dtype = _LOSS_PLACES[later if len(values) % batches else first]
+        loss = torch.nn.functional.cross_entropy(yhats, labels).to(place).to(dtype)
+        values.append(float(loss.detach()))
+        return loss
+
+    result = model.train_model(
+        dataset,
+        loss_fn,
+        torch.optim.SGD(model.parameters(), lr=0.05),
+        num_epochs=2,
+        batch_size=32,
+    )
+    assert len(values) == 2 * batches
+    expected = [sum(values[e * batches : (e + 1) * batches]) / batches for e in (0, 1)]
+    float64 = torch.float64 in (_LOSS_PLACES[first][1], _LOSS_PLACES[later][1])
+    rel = 1e-12 if float64 else 1e-6
+    assert result["train_loss"] == pytest.approx(expected, rel=rel)
+    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
 
 
 @pytest.mark.parametrize("device", devices())

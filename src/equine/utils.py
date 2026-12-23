@@ -42,6 +42,11 @@ _OOD_DISTANCES = ("rmd_sq", "rmd_sqrt")
 
 _UPGRADE_HINT = "python -m equine.upgrade"
 
+# The floating dtypes a model file stores, by name.
+_FLOATING_DTYPES = {
+    str(d).removeprefix("torch."): d for d in _model_file._DTYPES if d.is_floating_point
+}
+
 _FILE_REPAIR = (
     "the file was not written by save() or was changed after. Save the model again "
     "from the code that built it."
@@ -77,8 +82,8 @@ _LEGACY_FILE_ERROR = (
 
 class LegacyFormatError(ValueError):
     """
-    A model file is a PyTorch archive or a pickle, as files saved by EQUINE 0.1.x
-    are, not a safetensors file.
+    A model file is a PyTorch archive or a pickle of protocol 2 or later, as every
+    file saved by EQUINE 0.1.x is, not a safetensors file.
 
     ``load_checkpoint`` raises it (its docstring gives the exact rule), and so do
     ``load_equine_model``, ``EquineGP.load`` and ``EquineProtonet.load``. Exported as
@@ -305,10 +310,11 @@ def _unique_tensors(obj: Any) -> list[torch.Tensor]:
 
 
 def _require_supported_dtypes(
-    tensors: list[torch.Tensor], device: torch.device
+    tensors: list[torch.Tensor], device: torch.device, what: str = "a {} tensor"
 ) -> None:
     """
-    Refuse ``tensors`` if ``device`` lacks one of their dtypes (MPS has no float64).
+    Refuse ``tensors`` if ``device`` lacks one of their dtypes (MPS has no float64),
+    naming each as ``what`` with the dtype's name in place of ``{}``.
 
     A file saved from a float64 model, or holding float64 support, loads onto
     MPS only with ``device="cpu"``.
@@ -318,7 +324,7 @@ def _require_supported_dtypes(
             torch.empty(0, dtype=dtype, device=device)
         except (TypeError, RuntimeError) as err:
             raise ValueError(
-                f"Model file holds a {str(dtype).removeprefix('torch.')} tensor, "
+                f"Model file holds {what.format(str(dtype).removeprefix('torch.'))}, "
                 f"which {device.type} does not support; load it with device='cpu'"
             ) from err
 
@@ -1619,7 +1625,9 @@ def _embedding_checkpoint(embedding: torch.nn.Module) -> dict[str, Any]:
     """
     The checkpoint entries describing an embedding model: its recipe and its
     ``state_dict``, after checking that the recipe rebuilds the same module
-    (see ``_require_rebuildable``).
+    (see ``_require_rebuildable``), and, when it has floating buffers outside its
+    ``state_dict`` of dtypes a model file stores, ``embedding_buffer_dtypes``: the
+    name of each such buffer and of its dtype.
     """
     recipe = embedding_recipe(embedding)
     if recipe is None:
@@ -1631,7 +1639,41 @@ def _embedding_checkpoint(embedding: torch.nn.Module) -> dict[str, Any]:
         )
     state_dict = embedding.state_dict()
     _require_rebuildable(embedding, recipe, state_dict)
-    return {"embedding_recipe": recipe, "embedding_state_dict": state_dict}
+    entries = {"embedding_recipe": recipe, "embedding_state_dict": state_dict}
+    if dtypes := {
+        name: str(buffer.dtype).removeprefix("torch.")
+        for name, buffer in embedding.named_buffers(remove_duplicate=False)
+        if name not in state_dict and buffer.dtype in _FLOATING_DTYPES.values()
+    }:
+        entries["embedding_buffer_dtypes"] = dtypes
+    return entries
+
+
+def _adopt_buffer_dtypes(
+    module: torch.nn.Module, model_save: Mapping[str, Any], device: str
+) -> None:
+    """
+    Give each floating buffer of ``module`` outside ``embedding_state_dict`` that
+    ``embedding_buffer_dtypes`` names the dtype recorded there, on the CPU. Refuses
+    an ``embedding_buffer_dtypes`` that is not a dict from strings to names in
+    ``_FLOATING_DTYPES``, and such a buffer in a dtype ``device`` lacks (see
+    ``_require_supported_dtypes``), with a ValueError.
+    """
+    recorded = model_save.get("embedding_buffer_dtypes", {})
+    if not isinstance(recorded, dict) or any(
+        type(k) is not str or type(v) is not str or v not in _FLOATING_DTYPES
+        for k, v in recorded.items()
+    ):
+        raise ValueError(
+            "Model file's embedding_buffer_dtypes is malformed (expected a dict from "
+            f"buffer names to {', '.join(sorted(_FLOATING_DTYPES))}); {_FILE_REPAIR}"
+        )
+    persistent = model_save.get("embedding_state_dict") or {}
+    for name, buffer in module.named_buffers(remove_duplicate=False):
+        if name in recorded and name not in persistent and buffer.is_floating_point():
+            buffer.data = buffer.data.to("cpu").to(_FLOATING_DTYPES[recorded[name]])
+            what = f"the non-persistent embedding buffer {name!r} as {{}}"
+            _require_supported_dtypes([buffer], torch.device(device), what)
 
 
 def _load_embedding_weights(

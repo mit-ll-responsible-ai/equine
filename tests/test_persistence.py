@@ -10,6 +10,7 @@ layer underneath (``load_checkpoint``) is tested in test_safe_loading.py.
 
 import copy
 import enum
+import json
 import os
 import pickle
 import re
@@ -38,6 +39,8 @@ from conftest import (
     gc_paused,
 )
 from golden_data import golden_dtype, separable_dataset, trained_protonet
+from safetensors import safe_open
+from safetensors.torch import save_file
 
 import equine as eq
 import equine.equine_gp
@@ -371,6 +374,37 @@ def test_float64_file_is_refused_clearly_on_mps(tmp_path) -> None:
             ValueError, match="float64 tensor, which mps does not support"
         ):
             loader(path, device="mps")
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not HAS_MPS, reason=MPS_STATUS)
+@pytest.mark.parametrize("train, cls", TRAINERS)
+@pytest.mark.parametrize("in_file", [False, True], ids=["argument", "file-settings"])
+def test_a_float64_non_persistent_buffer_is_refused_clearly_on_mps(
+    tmp_path, train, cls, in_file
+) -> None:
+    """On MPS, given as ``device=`` or by the file's settings, a file recording a
+    float64 non-persistent embedding buffer raises a ValueError naming the buffer,
+    its dtype, the device and ``device='cpu'``; with ``device='cpu'`` it loads with
+    the float64 buffer and predicts as the saved model."""
+    model, X = train(_CastBuffer())
+    model.embedding_model.buffer = model.embedding_model.buffer.double()
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    if in_file:
+        checkpoint = _model_file.read(path)
+        checkpoint["settings"]["device"] = "mps"
+        _model_file.write(path, checkpoint)
+    message = (
+        r"^Model file holds the non-persistent embedding buffer 'buffer' as float64, "
+        r"which mps does not support; load it with device='cpu'$"
+    )
+    for loader in (cls.load, eq.load_equine_model):
+        with pytest.raises(ValueError, match=message):
+            loader(path, **({} if in_file else {"device": "mps"}))
+        reloaded = loader(path, device="cpu")
+        assert reloaded.embedding_model.buffer.dtype == torch.float64
+        assert_same(model, reloaded, X)
 
 
 _ACCELERATOR = next((d for d in available_devices() if d != "cpu"), None)
@@ -2923,14 +2957,35 @@ _EXAMPLE = r"input_example is not a tensor of shape \(0, \.\.\.\) .*" + _RESAVE
                 lambda c, v=v: c.update(input_example=v),
                 _EXAMPLE,
                 id=k,
-                marks=[NEEDS_UINT16_SAVE] if v.dtype == torch.uint16 else [],
             )
             for k, v in {
                 "input_example-rows": torch.zeros(1, 6),
                 "input_example-0-d": torch.tensor(0.0),
                 "input_example-complex": torch.zeros(0, 6, dtype=torch.complex64),
-                "input_example-uint16": torch.zeros(0, 6, dtype=torch.uint16),
             }.items()
+        ),
+        pytest.param(
+            *_G,
+            lambda c: c.update(input_example=torch.zeros(0, 6, dtype=torch.uint16)),
+            r"header is malformed \(a torch.uint16 tensor, which save\(\) never "
+            r"writes\)" + _RESAVE,
+            id="input_example-uint16",
+            marks=NEEDS_UINT16_SAVE,
+        ),
+        *(
+            pytest.param(
+                *train_and_cls,
+                lambda c, v=v: c.update(embedding_buffer_dtypes=v),
+                r"embedding_buffer_dtypes is malformed \(expected a dict from buffer "
+                r"names to bfloat16, float16, float32, float64\)" + _RESAVE,
+                id=f"embedding-buffer-dtypes-{k}",
+            )
+            for k, v, train_and_cls in (
+                ("a-list", [], _P),
+                ("int-name", {1: "float32"}, _G),
+                ("list-dtype", {"lin.weight": []}, _P),
+                ("int64", {"lin.weight": "int64"}, _G),
+            )
         ),
     ],
 )
@@ -2955,6 +3010,237 @@ def test_a_changed_file_is_refused_naming_a_repair_that_loads(
     model.save(path)
     for loader in (cls.load, eq.load_equine_model):
         assert_same(model, loader(path), X)
+
+
+def test_a_gp_file_holding_a_float8_weight_is_refused_as_malformed(tmp_path) -> None:
+    """A GP file whose Laplace ``beta.weight`` is rewritten as float8 with the
+    safetensors library is refused by both loaders, naming the dtype."""
+    model, _ = train_gp(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    with safe_open(path, "pt") as file:
+        metadata = file.metadata()
+        tensors = {name: file.get_tensor(name) for name in file.keys()}
+    laplace = json.loads(metadata["equine"])["laplace_model_save"]
+    name = laplace["beta.weight"]["__tensor__"]
+    tensors[name] = tensors[name].to(torch.float8_e5m2)
+    save_file(tensors, path, metadata=metadata)
+    for loader in (eq.EquineGP.load, eq.load_equine_model):
+        with pytest.raises(
+            ValueError,
+            match=r"header is malformed \(a torch.float8_e5m2 tensor, which save\(\) "
+            r"never writes\)" + _RESAVE,
+        ):
+            loader(path)
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_save_reports_a_file_it_would_not_read_back_as_a_bug(
+    tmp_path, monkeypatch, train, cls
+) -> None:
+    """When the encoder writes JSON that the reader refuses, save raises a ValueError
+    naming the reader's reason and an EQUINE bug, and writes nothing."""
+    model, _ = train(BasicEmbeddingModel(6, 3))
+    encode = _model_file.encode
+
+    def unreadable(checkpoint):
+        tensors, metadata = encode(checkpoint)
+        return tensors, {**metadata, "equine": '{"x": {"__size__": [-1]}}'}
+
+    monkeypatch.setattr(_model_file, "encode", unreadable)
+    with pytest.raises(
+        ValueError,
+        match=r"^Cannot save: the model file would not read back as written \(a "
+        r"__size__ tag that is not a list of sizes\); nothing was written\. This is a "
+        r"bug in EQUINE: please report it",
+    ):
+        model.save(str(tmp_path / "m.eq"))
+    assert os.listdir(tmp_path) == []
+
+
+@eq.embedding_architecture("equine.tests.matmul_buffer")
+class _MatmulBuffer(torch.nn.Module):
+    """A linear layer whose output is multiplied by a non-persistent buffer."""
+
+    def __init__(self, d: int = 6) -> None:
+        super().__init__()
+        self.lin = torch.nn.Linear(d, 3)
+        self.register_buffer("buffer", torch.eye(3), persistent=False)
+
+    def forward(self, x):
+        return self.lin(x) @ self.buffer
+
+
+@eq.embedding_architecture("equine.tests.scaling_buffer")
+class _ScalingBuffer(_MatmulBuffer):
+    """A linear layer whose output is scaled elementwise by a non-persistent buffer."""
+
+    def __init__(self, d: int = 6) -> None:
+        super().__init__(d)
+        self.buffer = torch.full((1,), 2.0)
+
+    def forward(self, x):
+        return self.lin(x) * self.buffer
+
+
+@eq.embedding_architecture("equine.tests.float64_buffer")
+class _Float64Buffer(_MatmulBuffer):
+    """``_MatmulBuffer`` whose constructor makes the buffer float64."""
+
+    def __init__(self, d: int = 6) -> None:
+        super().__init__(d)
+        self.buffer = self.buffer.double()
+
+    def forward(self, x):
+        return (self.lin(x).double() @ self.buffer).float()
+
+
+@eq.embedding_architecture("equine.tests.cast_buffer")
+class _CastBuffer(_MatmulBuffer):
+    """``_MatmulBuffer`` whose forward casts the buffer to the weights' dtype."""
+
+    def forward(self, x):
+        return self.lin(x) @ self.buffer.to(self.lin.weight.dtype)
+
+
+@eq.embedding_architecture("equine.tests.float8_buffer")
+class _Float8Buffer(_CastBuffer):
+    """``_CastBuffer`` whose constructor makes the buffer float8, a dtype a model
+    file does not store."""
+
+    def __init__(self, d: int = 6) -> None:
+        super().__init__(d)
+        self.buffer = self.buffer.to(torch.float8_e4m3fn)
+
+
+@eq.embedding_architecture("equine.tests.linear_only")
+class _LinearOnly(torch.nn.Module):
+    """The ``lin`` layer of ``_MatmulBuffer``, without the buffer."""
+
+    def __init__(self, d: int = 6) -> None:
+        super().__init__()
+        self.lin = torch.nn.Linear(d, 3)
+
+    def forward(self, x):
+        return self.lin(x)
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+@pytest.mark.parametrize(
+    "build, saved, loaded",
+    [
+        (_MatmulBuffer, torch.float64, torch.float32),
+        (_ScalingBuffer, torch.float64, torch.float32),
+        (_Float64Buffer, torch.float32, torch.float32),
+        (_MatmulBuffer, torch.float32, torch.float64),
+        (_Float8Buffer, torch.float32, torch.float32),
+    ],
+    ids=[
+        "matmul-f64",
+        "elementwise-f64",
+        "f64-by-constructor",
+        "matmul-f32-load-f64",
+        "float8-by-constructor",
+    ],
+)
+def test_a_non_persistent_buffer_loads_in_the_dtype_it_was_saved_in(
+    tmp_path, train, cls, build, saved, loaded
+) -> None:
+    """A floating non-persistent buffer of the embedding of a model built and trained
+    under the default dtype ``saved`` loads, through both loaders under the default
+    dtype ``loaded``, in the dtype it had at save, also when the constructor gives it
+    float64 or float8; the loaded model predicts as the saved one."""
+    with golden_dtype(saved):
+        model, X = train(build())
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    with golden_dtype(loaded):
+        for loader in (cls.load, eq.load_equine_model):
+            reloaded = loader(path)
+            buffer = reloaded.embedding_model.buffer
+            assert buffer.dtype == model.embedding_model.buffer.dtype
+            assert_same(model, reloaded, X)
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_supplied_embedding_model_takes_the_recorded_buffer_dtypes(
+    tmp_path, train, cls
+) -> None:
+    """A float64 model's file loads, through both loaders, into an
+    ``embedding_model=`` built under the float32 default: its non-persistent buffer
+    takes the recorded float64, and the model predicts as the saved one."""
+    with golden_dtype(torch.float64):
+        model, X = train(_MatmulBuffer())
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    for loader in (cls.load, eq.load_equine_model):
+        reloaded = loader(path, embedding_model=_MatmulBuffer())
+        assert reloaded.embedding_model.buffer.dtype == torch.float64
+        assert_same(model, reloaded, X)
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param(device, marks=[] if device == "cpu" else [pytest.mark.accelerator])
+        for device in available_devices()
+    ],
+)
+def test_a_supplied_embedding_model_without_a_recorded_buffer_loads(
+    tmp_path, train, cls, device
+) -> None:
+    """A file recording a float64 non-persistent embedding buffer loads, through
+    both loaders and on each device, into an ``embedding_model=`` without that
+    buffer, and predicts as the saved model."""
+    model, X = train(_CastBuffer())
+    model.embedding_model.buffer = model.embedding_model.buffer.double()
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    expected = model.predict(X[:8])
+    for loader in (cls.load, eq.load_equine_model):
+        reloaded = loader(path, device, embedding_model=_LinearOnly())
+        assert dict(reloaded.embedding_model.named_buffers()) == {}
+        assert_predictions_close(expected, reloaded.predict(X[:8]))
+
+
+@eq.embedding_architecture("equine.tests.mixed_buffers")
+class _MixedBuffers(_MatmulBuffer):
+    """``_MatmulBuffer`` with a persistent buffer and an integer non-persistent one."""
+
+    def __init__(self, d: int = 6) -> None:
+        super().__init__(d)
+        self.register_buffer("kept", torch.ones(3))
+        self.register_buffer(
+            "count", torch.zeros((), dtype=torch.long), persistent=False
+        )
+
+
+def _dtypes(module: torch.nn.Module) -> dict[str, torch.dtype]:
+    tensors = [*module.named_parameters(), *module.named_buffers()]
+    return {name: tensor.dtype for name, tensor in tensors}
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_embedding_buffer_dtypes_holds_floating_non_persistent_buffers_only(
+    tmp_path, train, cls
+) -> None:
+    """``save`` writes ``embedding_buffer_dtypes`` for the floating non-persistent
+    buffers of the embedding only, and none for an embedding without them. Names in
+    it of a parameter, of a persistent or integer buffer, or of no tensor of the
+    embedding leave the loaded model as the file without them does."""
+    path = str(tmp_path / "m.eq")
+    train(BasicEmbeddingModel(6, 3))[0].save(path)
+    assert "embedding_buffer_dtypes" not in _model_file.read(path)
+    model, X = train(_MixedBuffers())
+    model.save(path)
+    assert _model_file.read(path)["embedding_buffer_dtypes"] == {"buffer": "float32"}
+    names = ("lin.weight", "kept", "count", "absent")
+    _rewrite(path, embedding_buffer_dtypes=dict.fromkeys(names, "float16"))
+    for loader in (cls.load, eq.load_equine_model):
+        reloaded = loader(path)
+        assert _dtypes(reloaded.embedding_model) == _dtypes(model.embedding_model)
+        assert_same(model, reloaded, X)
 
 
 def test_a_file_whose_counters_have_4300_digits_is_refused_in_a_short_message(

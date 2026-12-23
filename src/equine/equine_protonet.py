@@ -36,6 +36,7 @@ from .utils import (
     _LOSS_EXAMPLE,
     _OOD_DISTANCES,
     EQUINE_FORMAT_VERSION,
+    _adopt_buffer_dtypes,
     _adopt_stored_dtypes,
     _checked_settings,
     _checked_temperature,
@@ -3041,6 +3042,7 @@ class EquineProtonet(Equine):
             settings["device"] = device
         else:
             _require_device(settings, hint=" (pass device= to choose another)")
+        _adopt_buffer_dtypes(embedding, model_save, settings.get("device", "cpu"))
 
         _require_weights_dict(head_save, "model_head_save")
         supplied = embedding_model is not None

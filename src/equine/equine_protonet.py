@@ -154,6 +154,11 @@ def _equal_up_to_rounding(dists: torch.Tensor, magnitudes: torch.Tensor) -> bool
     return float(dists.max() - dists.min()) <= tolerance
 
 
+def _same_rows(rows: torch.Tensor) -> bool:
+    """Whether every row of ``rows`` equals its first row."""
+    return bool((rows == rows[:1]).all())
+
+
 class _OutlierGrid:
     """
     The CDF ``F(d) = sum_i w_i Phi((d - x_i) / h)`` of a one-dimensional KDE with
@@ -1171,7 +1176,8 @@ class EquineProtonet(Equine):
             instead: a class with fewer than ``min_kde_samples`` calibration
             examples, or whose distances are equal up to rounding (a single
             example's always are), shares one KDE fitted on every calibration
-            example.
+            example, and fewer than 2 calibration examples, every calibration row
+            the same, or all their OOD distances equal up to rounding are refused.
         cov_reg_type : str, optional
             How the class covariances are regularized, by default ``"epsilon"``.
             ``"epsilon"`` adds ``DEFAULT_EPSILON`` to the variances of each
@@ -1492,9 +1498,11 @@ class EquineProtonet(Equine):
             another way (see ``Equine``), training made a parameter NaN or infinite,
             a distance from an embedding to a prototype is NaN or infinite, a
             calibration example's embedding or OOD distance holds a NaN or infinite
-            value, or a class's calibration examples all have the same OOD distance up
-            to rounding (see ``min_kde_samples``); the model is then untrained (see
-            Notes).
+            value; with ``min_kde_samples`` None, a class's calibration examples all
+            have the same OOD distance up to rounding; with it set, the calibration
+            examples are fewer than 2 in all, are all one row, or have OOD distances
+            all equal up to rounding (see ``min_kde_samples``). The model is then
+            untrained (see Notes).
             If ``dataset``'s inputs are float64 on MPS and the embedding model has
             no parameters; the model is then unchanged.
         beartype.roar.BeartypeCallHintParamViolation
@@ -1638,7 +1646,9 @@ class EquineProtonet(Equine):
                 ood_dists, magnitudes = self._ood_dist_and_magnitude(
                     X_embed, pred_probs, dists
                 )
-                self._fit_outlier_scores(ood_dists, model_calib_y, magnitudes)
+                self._fit_outlier_scores(
+                    ood_dists, model_calib_y, magnitudes, model_calib_x
+                )
 
             if self.use_temperature:
                 self.calibrate_temperature(
@@ -1800,6 +1810,7 @@ class EquineProtonet(Equine):
         ood_dists: torch.Tensor,
         calib_y: torch.Tensor,
         ood_magnitudes: torch.Tensor,
+        calib_x: torch.Tensor,
     ) -> None:
         """
         Private function to fit outlier scores with a kernel density estimate (KDE).
@@ -1818,6 +1829,8 @@ class EquineProtonet(Equine):
         ood_magnitudes : torch.Tensor
             Per example of `ood_dists`, the largest magnitude among the distances
             its OOD distance is computed from (``_ood_dist_and_magnitude``).
+        calib_x : torch.Tensor
+            The `ood_dists` examples as passed to the embedding model.
 
         Returns
         -------
@@ -1828,11 +1841,12 @@ class EquineProtonet(Equine):
         ValueError
             If a class's OOD distances include a NaN or infinite value or are equal
             up to rounding (``_equal_up_to_rounding`` with the class's
-            ``ood_magnitudes``; with ``min_kde_samples`` None), or fitting a KDE
-            fails; no KDE is changed then.
+            ``ood_magnitudes``; with ``min_kde_samples`` None), the pooled KDE is
+            refused (see ``_fit_pooled_outlier_scores``), or fitting a KDE fails; no
+            KDE is changed then.
         """
         if self.min_kde_samples is not None:
-            self._fit_pooled_outlier_scores(ood_dists, calib_y, ood_magnitudes)
+            self._fit_pooled_outlier_scores(ood_dists, calib_y, ood_magnitudes, calib_x)
             return
         class_ood_dists = OrderedDict(
             (label, ood_dists[calib_y == int(label)])
@@ -1867,6 +1881,7 @@ class EquineProtonet(Equine):
         ood_dists: torch.Tensor,
         calib_y: torch.Tensor,
         ood_magnitudes: torch.Tensor,
+        calib_x: torch.Tensor,
     ) -> None:
         """
         Fit one KDE per class with at least ``min_kde_samples`` calibration
@@ -1878,8 +1893,9 @@ class EquineProtonet(Equine):
         ------
         ValueError
             If an OOD distance is NaN or infinite, or there are fewer than 2
-            calibration examples or all their OOD distances are equal up to
-            rounding (with all of ``ood_magnitudes``); no KDE is changed then.
+            calibration examples, all their OOD distances are equal up to
+            rounding (with all of ``ood_magnitudes``) or every row of ``calib_x``
+            is the same; no KDE is changed then.
         """
         if not bool(torch.isfinite(ood_dists).all()):
             raise ValueError(
@@ -1887,12 +1903,16 @@ class EquineProtonet(Equine):
                 "the outlier scores needs finite values. Check the embedding model's "
                 "output for the calibration examples."
             )
-        if len(ood_dists) < 2 or _equal_up_to_rounding(ood_dists, ood_magnitudes):
+        if (
+            len(ood_dists) < 2
+            or _equal_up_to_rounding(ood_dists, ood_magnitudes)
+            or _same_rows(calib_x)
+        ):
             raise ValueError(
-                "The pooled outlier-score KDE needs at least 2 calibration OOD "
-                "distances that differ by more than rounding; give more calibration "
-                "examples with different OOD distances (calib_x and calib_y, or a "
-                "larger calib_frac)."
+                "The pooled outlier-score KDE needs at least 2 calibration examples, "
+                "not all copies of one row, whose OOD distances differ by more than "
+                "rounding; give more calibration examples with different inputs and "
+                "OOD distances (calib_x and calib_y, or a larger calib_frac)."
             )
         assert self.min_kde_samples is not None
         pooled = gaussian_kde(ood_dists.cpu().detach().numpy())
@@ -2169,12 +2189,14 @@ class EquineProtonet(Equine):
             ``calib_y`` is not 1-D, not whole numbers, not
             one label per ``calib_x`` row or holds a label ``support_y`` does not,
             or ``calib_x``'s rows are shaped unlike ``support_x``'s; if a class has
-            fewer than 2 support examples (1 with a UNIT ``pred_cov_type``) or, with
-            ``min_kde_samples`` None, fewer than 2 calibration examples; or if
+            fewer than 2 support examples (1 with a UNIT ``pred_cov_type``); or if
             ``support_x`` or ``calib_x`` is input the model cannot use (see
-            ``Equine``), a calibration example's embedding, distance to a prototype or
-            OOD distance holds a NaN or infinite value, or a class's calibration
-            examples all have the same OOD distance up to rounding (see
+            ``Equine``), or a calibration example's embedding, distance to a
+            prototype or OOD distance holds a NaN or infinite value. With
+            ``min_kde_samples`` None, also if a class has fewer than 2 calibration
+            examples or all of them have the same OOD distance up to rounding; with
+            it set, if the calibration examples are fewer than 2 in all, are all one
+            row, or have OOD distances all equal up to rounding (see
             ``min_kde_samples``). A failed update leaves the model as it was.
             If ``support_x`` or ``calib_x`` is float64 on MPS and the embedding
             model has no parameters.
@@ -2249,7 +2271,7 @@ class EquineProtonet(Equine):
                     ood_dists, magnitudes = self._ood_dist_and_magnitude(
                         X_embed, preds, dists
                     )
-                    self._fit_outlier_scores(ood_dists, calib_y, magnitudes)
+                    self._fit_outlier_scores(ood_dists, calib_y, magnitudes, calib_x)
             except BaseException:
                 vars(self).clear()
                 vars(self).update(state)

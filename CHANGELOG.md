@@ -136,7 +136,29 @@
   device they are on: it is unchanged when it already names that device, and
   otherwise becomes that device's name (`"mps:0"` after `model.to("mps")` from
   the CPU, `"cpu"` after `cpu()` or `float()` on a model unpickled onto the CPU
-  from a CUDA host).
+  from a CUDA host). A dtype cast of a fitted `EquineProtonet` casts its
+  covariances too, so a model cast to float16 or bfloat16 computes its
+  distances and returns its probabilities in that dtype. Its `predict` raises
+  `ValueError` when its `pred_cov_type`, or with `relative_mahal` its
+  `ood_cov_type`, is FULL (`forward` and `calibrate_temperature` when its
+  `pred_cov_type` is), when a float16 squared distance overflows, or when the
+  cast overflowed a covariance (a variance above a narrower dtype's largest
+  value, 65504 in float16, also after casting back to float32), naming the
+  repair: `update_support` after the cast, which rebuilds the covariances
+  from the cast model's embeddings. A model with a FULL `pred_cov_type` cast
+  to float16 or bfloat16 and back to float32 keeps its covariances rounded to
+  that dtype: over 1,000 random models per dtype (CPU and MPS), 1% (float16)
+  and 8 to 12% (bfloat16) raise `torch.linalg.LinAlgError` naming
+  `update_support` after the cast, and the rest predict probabilities a
+  median of 0.0015 (float16) or 0.012 (bfloat16) from the float32 model's,
+  0.49 (float16) or 0.57 to 0.77 (bfloat16) at the 99th percentile and up to
+  0.98 (float16) or 0.998 (bfloat16). EQUINE 0.1.8 kept the covariances in
+  their dtype through a cast: models fitted by `train_model` in float32 and
+  cast to float16 or bfloat16 predicted float32 probabilities (UNIT, DIAGONAL
+  or FULL `cov_type`, inputs of standard deviation 1 and 300, CPU and MPS),
+  and so did models cast to float16 and back to float32 at standard deviation
+  1000 or fitted in float64 at 1e25 and cast to float32 (CPU, within 1e-6 of
+  the fitted model).
   `EquineGP.load` and `load_equine_model`
   accept `device=` (positional second argument) like `EquineProtonet.load`;
   an explicit device is checked before the file is read, and `meta`, an
@@ -648,14 +670,22 @@
   fit with scipy's `LinAlgError` (with `cov_type=CovType.FULL`,
   `RuntimeError: expected scalar type Float but found Half`).
 - `EquineProtonet` raises `ValueError` when a distance from an embedding to a
-  prototype is NaN or infinite, naming the repair: inputs without NaN or
-  infinite values, scaled to a smaller range, or the model and X cast to
-  float64. In EQUINE 0.1.8 finite inputs whose embeddings lie so far apart that
-  their squared distance overflows (about 1e19 apart in float32) made `predict`
-  and `forward` return NaN probabilities and OOD scores, `update_support` raise
-  NumPy's `ValueError: array must not contain infs or NaNs`, and `train_model`
-  raise scipy's `LinAlgError` (with `cov_type=CovType.FULL`, torch's, from
-  `linalg.svd`).
+  prototype is NaN or infinite, naming the input (`X`, `support_x`, `calib_x`
+  or the training `dataset`) and the repair: inputs without NaN or infinite
+  values, or the model and that input cast to float64 (a model on MPS moved to
+  the CPU first); a variance of 0 or below names `model.epsilon` set to a
+  positive value, or `update_support` after a cast that rounded it to 0. A
+  covariance that holds NaN or infinite values (support embeddings with NaN
+  or infinite values or too far apart for its dtype, or a cast of the fitted
+  model that overflowed it) is refused first, with
+  `ValueError` naming the repair: `update_support` or `train_model` with a
+  support without NaN or infinite values, scaled to a smaller range or with
+  the model cast to float64. In EQUINE 0.1.8 finite inputs whose embeddings
+  lie so far apart that their squared distance overflows (about 1e19 apart in
+  float32) made `predict` and `forward` return NaN probabilities and OOD
+  scores, `update_support` raise NumPy's `ValueError: array must not contain
+  infs or NaNs`, and `train_model` raise scipy's `LinAlgError` (with
+  `cov_type=CovType.FULL`, torch's, from `linalg.svd`).
 - With contracts on, `EquineGP.predict` checks that its OOD scores lie in
   [0, 1] with one `torch.all`; EQUINE 0.1.8 used Python's `all()`, which reads
   the scores back one at a time. With the rest of this release, a 4096-row
@@ -774,8 +804,14 @@
   refused. In full-covariance training, a class covariance that does not
   factor in its dtype (float32 rounding of a rank-deficient or large
   embedding) gets the smallest diagonal jitter, a power of ten times machine
-  epsilon times its largest variance, that lets it factor. Predictions are
-  unchanged: they use diagonal covariance.
+  epsilon times its largest variance, that lets it factor; a finite one that no
+  jitter up to 1e-3 of that variance lets factor (an epsilon of 0 or below with
+  a class of equal support embeddings, or a cast of the fitted model to a
+  narrower dtype that rounded it) raises `torch.linalg.LinAlgError` naming
+  those causes and the repairs: `model.epsilon` set to a positive value, and
+  `update_support` after a cast. Predictions use the jitter with a FULL
+  `pred_cov_type` or `ood_cov_type`; with the default DIAGONAL ones they are
+  unchanged.
 - `generate_model_metrics` and `generate_model_summary` passed the true labels
   and the predictions to torchmetrics in the wrong order, so `accuracy` was
   wrong and `confusionMatrix` was transposed. `confusionMatrix` has one row per

@@ -87,6 +87,10 @@ _ONE_CLASS = (
     "The model's support holds one class; an EquineProtonet needs at least 2. Call "
     "update_support or train_model with examples of at least 2 classes."
 )
+_REFIT_AFTER_CAST = (
+    "call update_support after casting, which rebuilds the covariances from the cast "
+    "model's embeddings"
+)
 
 
 #####################################
@@ -786,7 +790,12 @@ class Protonet(torch.nn.Module):
 
     @icontract.require(lambda X_embed, mu: X_embed.shape[-1] == mu.shape[-1])
     def compute_distance(
-        self, X_embed: torch.Tensor, mu: torch.Tensor, cov: torch.Tensor
+        self,
+        X_embed: torch.Tensor,
+        mu: torch.Tensor,
+        cov: torch.Tensor,
+        *,
+        _name: str = "X",
     ) -> torch.Tensor:
         """
         Method to compute the distances to class prototypes for the given embeddings.
@@ -799,6 +808,9 @@ class Protonet(torch.nn.Module):
             The class prototypes (means of the support embeddings).
         cov : torch.Tensor
             The support covariance matrix.
+        _name : str, optional
+            Private, keyword-only. What the query examples are, named when a
+            distance is NaN or infinite.
 
         Returns
         -------
@@ -808,9 +820,22 @@ class Protonet(torch.nn.Module):
         Raises
         ------
         ValueError
-            If a distance is NaN or infinite: the embeddings or the prototypes hold
-            a NaN or infinite value, or lie too far apart for the distances' dtype.
+            If ``cov`` is a float16 or bfloat16 full covariance (as after casting a
+            fitted model) or holds a NaN or infinite value, or a distance is NaN or
+            infinite: the embeddings or the prototypes hold a NaN or infinite value,
+            or lie too far apart for the distances' dtype, or a diagonal variance is 0
+            or below.
+        torch.linalg.LinAlgError
+            If a full covariance does not factor with the largest jitter (see
+            ``utils._cholesky_with_jitter``).
         """
+        half = cov.dtype in (torch.float16, torch.bfloat16)
+        if half and len(cov.shape) == 3:
+            raise ValueError(
+                f"The covariances are {cov.dtype}, as after casting a fitted model, "
+                f"and a full covariance cannot be factored in {cov.dtype}; "
+                f"{_REFIT_AFTER_CAST}."
+            )
         _queries = torch.unsqueeze(X_embed, 1)  # examples x 1 x dimension
         dtype = torch.promote_types(
             torch.promote_types(mu.dtype, X_embed.dtype), cov.dtype
@@ -826,18 +851,79 @@ class Protonet(torch.nn.Module):
             dist = torch.sqrt(dist + self.epsilon)  # examples x classes
         else:  # len(cov.shape) == 3: (full covariance)
             diff = diff.permute(1, 2, 0)  # classes x dimension x examples
-            dist = _mahalanobis_from_factor(diff, _cholesky_with_jitter(cov))
+            try:
+                factor = _cholesky_with_jitter(cov)
+            except torch.linalg.LinAlgError:  # type: ignore
+                self._require_finite_covariance(cov)
+                raise
+            dist = _mahalanobis_from_factor(diff, factor)
             dist = torch.sqrt(dist.permute(1, 0) + self.epsilon)  # examples x classes
             dist = dist.squeeze(dim=1)
-        if not bool(torch.isfinite(dist).all()):
+        finite = torch.isfinite(dist).all()
+        if len(cov.shape) == 2:
+            finite = finite & torch.isfinite(cov).all()
+        if not bool(finite):
+            self._require_finite_covariance(cov)
+            cause = (
+                f"the embeddings of {_name} or of the support hold NaN or infinite "
+                f"values, or those of {_name} lie too far from the prototypes for "
+                f"{dist.dtype}"
+            )
+            repair = (
+                f"Pass {_name} and the support without NaN or infinite values, or "
+                f"cast the model and {_name} to float64 (moving a model on MPS to the "
+                "CPU first)."
+            )
+            if dist.dtype == torch.float64:
+                repair = (
+                    f"Pass {_name} and the support without NaN or infinite values, "
+                    f"and {_name} without rows this far from the prototypes."
+                )
+            if half:
+                repair = (
+                    f"The covariances are {cov.dtype}, as after casting a fitted "
+                    f"model: {_REFIT_AFTER_CAST}, and pass {_name} and the support "
+                    "without NaN or infinite values and with embeddings within the "
+                    f"range of {cov.dtype}."
+                )
+            if len(cov.shape) == 2 and not bool((cov > 0).all()):
+                cause = (
+                    "a variance of the covariances is 0 or below, as with an epsilon of "
+                    "0 or below and a class whose support embeddings are all equal "
+                    "along a feature"
+                )
+                repair = (
+                    "Set model.epsilon to a positive value (such as 1e-5), then call "
+                    "update_support or train_model."
+                )
+                if half:
+                    cause = (
+                        f"a variance of the {cov.dtype} covariances is 0 or below, as "
+                        "after casting a fitted model rounded a small variance to 0"
+                    )
+                    repair = f"The covariances are {cov.dtype}: {_REFIT_AFTER_CAST}."
             raise ValueError(
                 f"The {dist.dtype} distances from the embeddings to the prototypes "
-                "hold NaN or infinite values: the embeddings of X or of the support "
-                "hold NaN or infinite values or lie too far apart. Pass X and the "
-                "support without NaN or infinite values and scaled to a smaller "
-                "range, or cast the model and X to float64."
+                f"hold NaN or infinite values: {cause}. {repair}"
             )
         return dist
+
+    def _require_finite_covariance(self, cov: torch.Tensor) -> None:
+        """Raise a ValueError naming the causes and the repair if ``cov`` holds a NaN
+        or infinite value."""
+        if bool(torch.isfinite(cov).all()):
+            return
+        working = self._working_dtype()
+        wider = " or cast the model to float64 (moving a model on MPS to the CPU first)"
+        raise ValueError(
+            f"The {cov.dtype} covariances hold NaN or infinite values: the support "
+            "embeddings hold NaN or infinite values or lie too far apart for "
+            f"{cov.dtype}, or a cast of the fitted model overflowed them. Call "
+            "update_support or train_model, which rebuild the covariances from the "
+            f"model's embeddings in {working}, with support examples without NaN or "
+            f"infinite values; if they lie too far apart for {working}, first scale "
+            f"them to a smaller range{'' if working == torch.float64 else wider}."
+        )
 
     def compute_classes(self, distances: torch.Tensor) -> torch.Tensor:
         """
@@ -882,9 +968,12 @@ class Protonet(torch.nn.Module):
             is complex while the embedding model's parameters are real, or makes the
             embedding model raise (not ``torch.OutOfMemoryError``) while its
             examples are shaped unlike the support examples or of another dtype; the
-            embedding model does not embed ``X`` to one row per example; or the
+            embedding model does not embed ``X`` to one row per example; the
             embeddings of ``X`` or their distances to the prototypes hold a NaN or
-            infinite value.
+            infinite value; or the covariance holds a NaN or infinite value or is a
+            float16 or bfloat16 FULL one, as after casting a fitted model.
+        torch.linalg.LinAlgError
+            If a FULL covariance does not factor (see ``compute_distance``).
         """
         classes, distances, _ = self._forward_with_embeddings(X, _name)
         return classes, distances
@@ -910,9 +999,12 @@ class Protonet(torch.nn.Module):
             is complex while the embedding model's parameters are real, or makes the
             embedding model raise (not ``torch.OutOfMemoryError``) while its
             examples are shaped unlike the support examples or of another dtype; the
-            embedding model does not embed ``X`` to one row per example; or the
+            embedding model does not embed ``X`` to one row per example; the
             embeddings of ``X`` or their distances to the prototypes hold a NaN or
-            infinite value.
+            infinite value; or the covariance holds a NaN or infinite value or is a
+            float16 or bfloat16 FULL one, as after casting a fitted model.
+        torch.linalg.LinAlgError
+            If a FULL covariance does not factor (see ``compute_distance``).
         """
         if len(self.support) == 0 or len(self.support_embeddings) == 0:
             raise ValueError(
@@ -936,7 +1028,9 @@ class Protonet(torch.nn.Module):
                 f"whose examples have shape {tuple(shape)}, not one row per example; "
                 f"{fix} of shape {tuple(support.shape[1:])}."
             )
-        distances = self.compute_distance(X_embed, self.prototypes, self.covariance)
+        distances = self.compute_distance(
+            X_embed, self.prototypes, self.covariance, _name=name
+        )
         classes = self.compute_classes(distances)
 
         return classes, distances, X_embed
@@ -1409,10 +1503,15 @@ class EquineProtonet(Equine):
         ------
         ValueError
             If ``X`` is empty, the model's support holds fewer than 2 classes, a
-            setting was assigned after the fit (see ``__init__``), or the embeddings
-            of ``X`` or their distances to the prototypes hold a NaN or infinite value.
+            setting was assigned after the fit (see ``__init__``), the embeddings
+            of ``X`` or their distances to the prototypes hold a NaN or infinite value,
+            or the ``pred_cov_type`` covariances hold one or, FULL, are float16 or
+            bfloat16, as after casting a fitted model (see
+            ``Protonet.compute_distance``).
             If ``X`` is float64 on MPS and the embedding model has no parameters,
             or is input the model cannot use (see ``Equine``).
+        torch.linalg.LinAlgError
+            If a FULL covariance does not factor (see ``Protonet.compute_distance``).
         """
         _require_examples(X, "forward")
         self._require_fitted_settings("forward")
@@ -1499,15 +1598,19 @@ class EquineProtonet(Equine):
             ``int`` or bool ``calibration_lr``, raises it under ``python -O`` only.
             Also, if the inputs of ``dataset`` are input the model cannot use in
             another way (see ``Equine``), training made a parameter NaN or infinite,
-            a distance from an embedding to a prototype is NaN or infinite, a
-            calibration example's embedding or OOD distance holds a NaN or infinite
-            value; with ``min_kde_samples`` None, a class's calibration examples all
-            have the same OOD distance up to rounding; with it set, the calibration
+            a covariance or a distance from an embedding to a prototype is NaN or
+            infinite, a calibration example's embedding or OOD distance holds a NaN
+            or infinite value; with ``min_kde_samples`` None, a class's calibration
+            examples all have the same OOD distance up to rounding; with it set, the
+            calibration
             examples are fewer than 2 in all, are all one row, or have OOD distances
             all equal up to rounding (see ``min_kde_samples``). The model is then
             untrained (see Notes).
             If ``dataset``'s inputs are float64 on MPS and the embedding model has
             no parameters; the model is then unchanged.
+        torch.linalg.LinAlgError
+            If a FULL covariance does not factor (see ``Protonet.compute_distance``);
+            the model is then untrained.
         beartype.roar.BeartypeCallHintParamViolation
             If ``calib_frac`` or ``calibration_lr`` is not a float (an ``int``
             included, and a bool ``calibration_lr``), or ``num_calibration_epochs``
@@ -1647,7 +1750,7 @@ class EquineProtonet(Equine):
                     model_calib_x, "dataset"
                 )
                 ood_dists, magnitudes = self._ood_dist_and_magnitude(
-                    X_embed, pred_probs, dists
+                    X_embed, pred_probs, dists, "dataset"
                 )
                 self._fit_outlier_scores(
                     ood_dists, model_calib_y, magnitudes, model_calib_x
@@ -1763,11 +1866,15 @@ class EquineProtonet(Equine):
             rows, the model has no support, or a setting was assigned after the fit
             (see ``__init__``), before anything changes; or if ``calib_x`` is
             otherwise input the model cannot use (see ``Equine``),
-            `calib_y` holds a label that is not in the support, or the embeddings
+            `calib_y` holds a label that is not in the support, the embeddings
             of ``calib_x`` or their distances to the prototypes hold a NaN or
-            infinite value.
+            infinite value, or the ``pred_cov_type`` covariances hold one or, FULL,
+            are float16 or bfloat16, as after casting a fitted model (see
+            ``Protonet.compute_distance``).
             If ``calib_x`` is float64 on MPS and the embedding model has no
             parameters.
+        torch.linalg.LinAlgError
+            If a FULL covariance does not factor (see ``Protonet.compute_distance``).
         beartype.roar.BeartypeCallHintParamViolation
             If ``num_calibration_epochs`` is not an int, or ``calibration_lr`` is
             not a float (an ``int`` or bool included), while contracts are on.
@@ -2037,6 +2144,7 @@ class EquineProtonet(Equine):
         X_embeddings: torch.Tensor,
         predictions: torch.Tensor,
         distances: torch.Tensor,
+        name: str = "X",
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Per example, the OOD distance and the largest magnitude among the distances
@@ -2044,14 +2152,18 @@ class EquineProtonet(Equine):
         distance to the predicted class minus the distance to the global mean
         (``ood_distance="rmd_sqrt"``), or the difference of their squares
         (``"rmd_sq"``, whose magnitudes are those of the squares); otherwise it is
-        the distance to the predicted class.
+        the distance to the predicted class. A distance to the global mean that is
+        NaN or infinite raises ``ValueError`` naming the examples as ``name``.
         """
         preds = torch.argmax(predictions, dim=1)
         preds = preds.unsqueeze(dim=-1)
         # Calculate (Relative) Mahalanobis Distance:
         if self.relative_mahal:
             null_distance = self.model.compute_distance(
-                X_embeddings, self.model.global_mean, self.model.global_covariance
+                X_embeddings,
+                self.model.global_mean,
+                self.model.global_covariance,
+                _name=name,
             )
             null_distance = null_distance.unsqueeze(dim=-1)
             class_distance = distances.gather(1, preds)
@@ -2111,10 +2223,15 @@ class EquineProtonet(Equine):
         ValueError
             If ``X`` is empty, the model's support holds fewer than 2 classes, a
             setting was assigned after the fit (see ``__init__``), its embeddings or
-            their distances to the prototypes hold a NaN or infinite value, or a
-            support label has no outlier-score KDE.
+            their distances to the prototypes hold a NaN or infinite value, a
+            support label has no outlier-score KDE, or a covariance it reads (of
+            ``pred_cov_type``, and of ``ood_cov_type`` with ``relative_mahal``) holds a
+            NaN or infinite value or is a float16 or bfloat16 FULL one, as after
+            casting a fitted model (see ``Protonet.compute_distance``).
             If ``X`` is float64 on MPS and the embedding model has no parameters,
             or is input the model cannot use (see ``Equine``).
+        torch.linalg.LinAlgError
+            If a FULL covariance does not factor (see ``Protonet.compute_distance``).
         """
         _require_examples(X, "predict")
         self._require_fitted_settings("predict")
@@ -2194,15 +2311,19 @@ class EquineProtonet(Equine):
             or ``calib_x``'s rows are shaped unlike ``support_x``'s; if a class has
             fewer than 2 support examples (1 with a UNIT ``pred_cov_type``); or if
             ``support_x`` or ``calib_x`` is input the model cannot use (see
-            ``Equine``), or a calibration example's embedding, distance to a
-            prototype or OOD distance holds a NaN or infinite value. With
-            ``min_kde_samples`` None, also if a class has fewer than 2 calibration
+            ``Equine``), a covariance of the support holds a NaN or infinite value,
+            or a calibration example's embedding, distance to a prototype or OOD
+            distance holds one. With ``min_kde_samples`` None, also if a class has
+            fewer than 2 calibration
             examples or all of them have the same OOD distance up to rounding; with
             it set, if the calibration examples are fewer than 2 in all, are all one
             row, or have OOD distances all equal up to rounding (see
             ``min_kde_samples``). A failed update leaves the model as it was.
             If ``support_x`` or ``calib_x`` is float64 on MPS and the embedding
             model has no parameters.
+        torch.linalg.LinAlgError
+            If a FULL covariance does not factor (see ``Protonet.compute_distance``);
+            the model is then as it was.
         beartype.roar.BeartypeCallHintParamViolation
             If ``calib_frac`` is not a float or None (an ``int`` included), while
             contracts are on.
@@ -2272,7 +2393,7 @@ class EquineProtonet(Equine):
                         calib_x, name
                     )
                     ood_dists, magnitudes = self._ood_dist_and_magnitude(
-                        X_embed, preds, dists
+                        X_embed, preds, dists, name
                     )
                     self._fit_outlier_scores(ood_dists, calib_y, magnitudes, calib_x)
             except BaseException:

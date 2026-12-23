@@ -84,7 +84,8 @@
   `train()` gets `train()` with its previous mode, which undoes what its
   `train(False)` did (loralib layers with `merge_weights=True` unmerge their
   LoRA weights again and keep receiving gradients), and then every
-  submodule's `training` flag is set back directly. A prediction is the same
+  submodule's `training` flag is set back directly, also when a `train()` call
+  raises. A prediction is the same
   in either mode and a hand-written fine-tune loop can call `predict` between
   epochs; `EquineGP.predict` after `model.train()` no longer accumulates into
   the Laplace precision matrix (which used to raise `Did not reset precision
@@ -264,7 +265,9 @@
   0.1.8 loaded such a file: with NaN embedding weights, an `EquineProtonet`
   predicted uniform class probabilities, and an `EquineGP` raised an error at
   `predict` (under `python -O` it returned NaN probabilities and OOD scores).
-  A refused file is left unchanged, and the refusal names a repair.
+  A refused file is left unchanged, and the refusal names a repair. The upgrade
+  writes to a temporary file whose name has a fixed length, whatever the output's
+  name, so it upgrades a file in place whatever the length of its name.
   A file written by a development build before format 4 is not converted; save
   the model again, or retrain it.
 - Upgrading a file saved by EQUINE 0.1.x needs torch 2.15 or earlier, because
@@ -564,7 +567,8 @@
   `predict` with `Not seen sufficient data for precision matrix` (under
   `python -O` it predicted from its old precision matrix).
 - `EquineGP.train_model` refuses `val_metrics` without a `validation_dataset`,
-  which EQUINE 0.1.8 dropped.
+  which EQUINE 0.1.8 dropped, and with a `validation_dataset` of no example, on
+  which EQUINE 0.1.8 computed the metrics (an accuracy of 0).
 - `EquineGP.train_model` refuses validation labels that are not 1-D class
   indices, on which EQUINE 0.1.8 computed the metrics (labels such as 0.5). The
   labels are read once before training, without drawing from the global random
@@ -656,7 +660,8 @@
   - a `device` of `"bogus"`;
   - an `EquineGP` `emb_out_dim` other than the embedding's width;
   - `calib_x` and `calib_y` of different lengths;
-  - a 1-D `y_hat`;
+  - a 1-D `y_hat`, or `eq_preds.classes` of `generate_model_metrics` and
+    `generate_model_summary` (`IndexError`);
   - an `x` of `mahalanobis_distance_nosq` that does not match `cov`;
   - a file descriptor as a path;
   - an input the embedding model cannot read whose examples differ in shape or
@@ -679,6 +684,8 @@
     the hook; on a hook that keeps the first row, `predict` and `forward`
     returned one row for five examples in both models and
     `EquineGP.update_support` stored one embedding row per class;
+  - examples without a shape, such as lists or Python numbers, in
+    `EquineGP.train_model` (`AttributeError`);
   - inputs of one number per example in `EquineGP.train_model` (`IndexError`)
     and `calibrate_model` (`RuntimeError`), and a 0-d `support_y` in
     `EquineGP.update_support` (`TypeError`; under `python -O` it was taken);
@@ -1041,6 +1048,18 @@
   and the predictions to torchmetrics in the wrong order, so `accuracy` was
   wrong and `confusionMatrix` was transposed. `confusionMatrix` has one row per
   true class and one column per predicted class (#174).
+- `generate_model_summary` let a `model.train_summary` key named like a computed
+  entry (`accuracy`, `numTestExamples`) replace it. The computed entries are now
+  kept; `train_summary` adds only the keys they lack.
+- `brier_score` and `brier_skill_score` summed a float16 or bfloat16 `y_hat` in
+  its dtype, so 70,000 columns of ones gave `inf` and `-inf`. They now sum it in
+  float32; float32 and float64 inputs give the same results as before.
+- `EquineProtonet.train_model` and `calibrate_temperature`, and
+  `EquineGP.train_model` and `calibrate_model`, raised torch's `RuntimeError`
+  (`element 0 of tensors does not require grad`) under `torch.no_grad()` or
+  `torch.inference_mode()`. They now run with autograd on under the caller's grad
+  or inference mode, also on inputs created under it, but not on a model created
+  or loaded under `torch.inference_mode()`.
 - `EquineGP.train_model` reported each validation metric accumulated over all
   epochs so far instead of for that epoch, failed when a metric was not on the
   model's device, and computed nothing when `val_metrics` was a generator. Each
@@ -1142,7 +1161,7 @@
 - `EquineProtonet.train_model` raised `RuntimeError: Trying to backward through
   the graph a second time` from its second episode when the inputs of `dataset`
   required grad. It now trains on them without their autograd history, and the
-  `calib_x` it returns has none.
+  `calib_x` and `calib_y` it returns have none, also when the labels require grad.
 - `save()` wrote the file at `path` in place, so an error while writing (a
   full disk, an interrupt) left a truncated file where the previous model was.
   It now writes a new file next to the file `path` resolves to (following

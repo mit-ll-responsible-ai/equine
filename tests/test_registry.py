@@ -1346,6 +1346,13 @@ _HINTS = [
     ("enum", lambda: _Color.RED, _BY_VALUE, _value),
     ("enum-with-a-non-plain-value", lambda: _Marker.START, _BY_NAME, lambda x: x.name),
     ("cov-type", lambda: eq.CovType.FULL, _BY_VALUE, _value),
+    ("set", lambda: {3, 1}, "use a sorted list, e.g. sorted(x)", sorted),
+    (
+        "mixed-set",
+        lambda: {1, "a"},
+        "use a list in a fixed order, e.g. sorted(x, key=repr)",
+        lambda x: sorted(x, key=repr),
+    ),
     ("numpy-float64", lambda: numpy.float64(0.5), "convert with float(x)", float),
     ("numpy-str", lambda: numpy.str_("a"), "convert with str(x)", str),
     ("torch-size", lambda: torch.Size([2, 3]), "convert with tuple(x)", tuple),
@@ -1420,6 +1427,12 @@ def test_refused_constructor_argument_hint_names_a_working_repair(
     assert f"({hint})." in message
     assert "float(x) or int(x)" not in message
     Net(repair(value))
+
+
+def test_a_set_of_tensors_is_refused_naming_a_list_in_a_fixed_order() -> None:
+    Net = _architecture_taking("hint.tensor-set")
+    with pytest.raises(TypeError, match=r"got set \(use a list in a fixed order, "):
+        Net({torch.ones(2), torch.zeros(2)})
 
 
 def test_module_argument_hint_and_its_repair() -> None:

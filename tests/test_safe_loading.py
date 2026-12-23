@@ -704,6 +704,20 @@ def test_upgrade_replaces_the_file_in_place_by_default(tmp_path) -> None:
     _assert_same_predictions(model, eq.load_equine_model(path), X)
 
 
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+@pytest.mark.skipif(os.name == "nt", reason="os.pathconf is POSIX only")
+def test_upgrade_writes_the_longest_file_name_its_directory_takes(tmp_path) -> None:
+    model, X = _trained_protonet()
+    name = "m" * (os.pathconf(tmp_path, "PC_NAME_MAX") - 3) + ".eq"
+    path = str(tmp_path / name)
+    _write_legacy_protonet_file(model, path)
+
+    assert _upgrade(path) == path
+
+    assert [p.name for p in tmp_path.iterdir()] == [name]
+    _assert_same_predictions(model, eq.load_equine_model(path), X)
+
+
 def test_upgrade_leaves_a_current_file_alone(tmp_path) -> None:
     """Nothing is written and no deprecation is issued."""
     model, _ = _trained_protonet()
@@ -1184,7 +1198,7 @@ def test_upgrade_refuses_a_rewritten_file_swapped_before_the_move(
     os.chmod(victim, 0o600)
 
     def swap():
-        (partial,) = tmp_path.glob(".out.eq.*.upgrading")
+        (partial,) = tmp_path.glob(".*.upgrading")
         if existing:
             os.chmod(output, 0o666)
         if replacement == "symlink-to-written":
@@ -1228,7 +1242,7 @@ def test_upgrade_reports_the_refusal_when_a_directory_is_swapped_in(
     output.write_bytes(b"theirs")
 
     def swap():
-        (partial,) = tmp_path.glob(".out.eq.*.upgrading")
+        (partial,) = tmp_path.glob(".*.upgrading")
         partial.unlink()
         partial.mkdir()
         (partial / "theirs.txt").write_text("")
@@ -1238,7 +1252,7 @@ def test_upgrade_reports_the_refusal_when_a_directory_is_swapped_in(
         _upgrade(str(path), str(output))
 
     assert output.read_bytes() == b"theirs"
-    (left,) = tmp_path.glob(".out.eq.*.upgrading")
+    (left,) = tmp_path.glob(".*.upgrading")
     assert left.is_dir()
 
 
@@ -1987,7 +2001,7 @@ def test_upgrade_does_not_follow_a_link_planted_at_the_temp_name(
     monkeypatch.setattr(equine.upgrade, "token_hex", lambda nbytes: next(names))
     links = [
         tmp_path / ".legacy.eq.upgrading",
-        tmp_path / ".legacy.eq.planted.upgrading",
+        tmp_path / ".planted.upgrading",
     ]
     for link in links:
         link.symlink_to(victim)
@@ -1998,7 +2012,7 @@ def test_upgrade_does_not_follow_a_link_planted_at_the_temp_name(
     assert not path.is_symlink()
     for link in links:
         assert link.is_symlink() and link.resolve() == victim.resolve()
-    assert not (tmp_path / ".legacy.eq.fresh.upgrading").exists()
+    assert not (tmp_path / ".fresh.upgrading").exists()
     _assert_same_predictions(model, eq.load_equine_model(str(path)), X)
 
 
@@ -2117,7 +2131,7 @@ def test_upgrade_gives_up_when_every_temp_name_is_taken(tmp_path, monkeypatch) -
     path = tmp_path / "legacy.eq"
     _write_legacy_protonet_file(model, str(path))
     before = path.read_bytes()
-    taken = tmp_path / ".legacy.eq.taken.upgrading"
+    taken = tmp_path / ".taken.upgrading"
     taken.write_text("someone else's")
     monkeypatch.setattr(equine.upgrade, "token_hex", lambda nbytes: "taken")
 

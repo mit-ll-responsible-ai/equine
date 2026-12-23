@@ -43,15 +43,17 @@ def _eval_mode(module: torch.nn.Module):
     other mix the caller set.
     """
     modes = {m: m.training for m in module.modules()}
-    module.eval()
     try:
+        module.eval()
         yield
     finally:
-        for m, training in modes.items():
-            if type(m).train is not torch.nn.Module.train:
-                m.train(training)
-        for m, training in modes.items():
-            m.training = training
+        try:
+            for m, training in modes.items():
+                if type(m).train is not torch.nn.Module.train:
+                    m.train(training)
+        finally:
+            for m, training in modes.items():
+                m.training = training
 
 
 def _named_device(name: str) -> torch.device | None:
@@ -215,6 +217,12 @@ class Equine(torch.nn.Module, ABC):
     without ``input_example`` and without a support, pass on the embedding model's
     error as it is, and neither counts the rows that the ``X`` of ``predict``,
     ``forward`` or ``compute_embeddings`` embeds to.
+
+    ``train_model``, ``EquineProtonet.calibrate_temperature`` and
+    ``EquineGP.calibrate_model`` run with autograd on under the caller's
+    ``torch.no_grad()`` or ``torch.inference_mode()``, also on inputs created under
+    it. A model created or loaded under ``torch.inference_mode()`` holds inference
+    tensors, and on it these methods raise torch's ``RuntimeError``.
     """
 
     temperature: torch.Tensor

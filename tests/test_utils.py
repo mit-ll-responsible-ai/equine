@@ -990,6 +990,20 @@ def test_brier_score_known_values() -> None:
     assert eq.utils.brier_score(
         _probs([[0, 1, 0], [0, 0, 1], [1, 0, 0]]), y
     ) == pytest.approx(2.0)
+    # float16: 69999 squared errors of 1 sum past float16's largest value
+    wide = torch.ones(1, 70000, dtype=torch.float16)
+    assert eq.utils.brier_score(wide, torch.tensor([0])) == 69999.0
+    # float32: summed in float32, bit for bit
+    gen = torch.Generator().manual_seed(0)
+    p = torch.rand(5, 7, generator=gen)
+    labels = torch.tensor([0, 1, 2, 3, 4])
+    in_float32 = torch.mean(torch.sum((p - torch.eye(7)[labels]) ** 2, dim=1)).item()
+    assert eq.utils.brier_score(p, labels) == in_float32
+    # float64: summed in float64, bit for bit
+    p = torch.rand(5, 7, dtype=torch.float64, generator=gen)
+    one_hot = torch.eye(7, dtype=torch.float64)[labels]
+    in_float64 = torch.mean(torch.sum((p - one_hot) ** 2, dim=1)).item()
+    assert eq.utils.brier_score(p, labels) == in_float64
 
 
 def test_brier_skill_score_known_values() -> None:
@@ -1427,6 +1441,23 @@ def test_generate_model_metrics_rejects_labels_outside_label_order() -> None:
     )
     with pytest.raises(ValueError, match=r"Labels \[0\.0\] are not among .* \[\]\.$"):
         eq.generate_model_metrics(empty, torch.tensor([0.0, 0.0]), label_order=[])
+
+
+@pytest.mark.parametrize("shape", [(2,), (2, 2, 1)])
+@pytest.mark.parametrize("label_order", [None, [0, 1]])
+def test_generate_model_metrics_refuses_classes_that_are_not_2d(
+    shape, label_order
+) -> None:
+    classes = torch.full(shape, 0.5)
+    out = eq.EquineOutput(
+        classes=classes, ood_scores=torch.zeros(2), embeddings=classes
+    )
+    message = (
+        "eq_preds.classes must be of shape (examples, classes), one row of class "
+        f"probabilities per example; got shape {shape}."
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        eq.generate_model_metrics(out, torch.tensor([0, 1]), label_order=label_order)
 
 
 def _indexed_rows(label_dtype):

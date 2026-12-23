@@ -16,7 +16,6 @@ from conftest import (
     assert_on_device,
     assert_valid_prediction,
     epochs_message,
-    generate_random_string_list,
     labels_of_kind,
     lr_message,
     model_state,
@@ -107,7 +106,7 @@ def test_equine_gp_train_from_scratch_with_validation(random_dataset) -> None:
 
 
 @given(random_dataset=random_dataset())
-@settings(deadline=None, max_examples=2)
+@settings(deadline=None, max_examples=10)
 def test_equine_gp_save_load(random_dataset) -> None:
     dataset, num_classes, X, embedding_model, _ = use_basic_embedding_model(
         random_dataset
@@ -118,96 +117,6 @@ def test_equine_gp_save_load(random_dataset) -> None:
     model.train_model(dataset, loss_fn, optimizer, num_epochs=2)
 
     use_save_load_model_tests(model, X)
-
-
-@given(random_dataset=random_dataset())
-@settings(deadline=None, max_examples=1)
-def test_equine_gp_save_load_with_temperature(random_dataset) -> None:
-    dataset, num_classes, X, embedding_model, _ = use_basic_embedding_model(
-        random_dataset
-    )
-
-    model = eq.EquineGP(embedding_model, num_classes, num_classes)
-    loss_fn, optimizer = _sgd(model)
-    before = model.temperature.item()
-    train_dict = model.train_model(dataset, loss_fn, optimizer, num_epochs=2)
-    assert "train_summary" in train_dict
-
-    model.calibrate_model(dataset, 1, 0.01)
-    calibrated = model.temperature.item()
-    assert calibrated != before, "calibrate_model must move the temperature"
-    assert calibrated > 0
-
-    new_model = use_save_load_model_tests(model, X)
-    assert new_model.temperature.item() == calibrated, "temperature changed on reload"
-
-
-@given(random_dataset=random_dataset())
-@settings(deadline=None, max_examples=1)
-def test_equine_gp_save_load_with_vis(random_dataset) -> None:
-    dataset, num_classes, X, embedding_model, train_kwargs = use_basic_embedding_model(
-        random_dataset
-    )
-
-    model = eq.EquineGP(embedding_model, num_classes, num_classes)
-    loss_fn, optimizer = _sgd(model)
-    model.train_model(
-        dataset,
-        loss_fn,
-        optimizer,
-        num_epochs=2,
-        vis_support=True,
-        support_size=train_kwargs["support_size"],
-    )
-
-    new_model = use_save_load_model_tests(model, X)
-
-    assert new_model.support is not None, "support was not saved"
-    assert new_model.prototypes is not None, "prototypes were not saved"
-    assert model.support.keys() == new_model.get_support().keys(), (
-        "Support keys changed on reload"
-    )
-    assert torch.equal(model.prototypes, new_model.get_prototypes()), (
-        "Prototypes changed on reload"
-    )
-
-
-@given(random_dataset=random_dataset())
-@settings(deadline=None, max_examples=1)
-def test_equine_gp_save_load_with_feature_and_label_names(random_dataset) -> None:
-    dataset, num_classes, X, embedding_model, _ = use_basic_embedding_model(
-        random_dataset
-    )
-
-    # without feature and labels names
-    model = eq.EquineGP(embedding_model, num_classes, num_classes)
-    loss_fn, optimizer = _sgd(model)
-    model.train_model(dataset, loss_fn, optimizer, num_epochs=2)
-
-    new_model = use_save_load_model_tests(model, X)
-
-    assert new_model.get_feature_names() is None, "feature_names changed on reload"
-    assert new_model.get_label_names() is None, "label_names changed on reload"
-
-    feature_names = generate_random_string_list(X.shape[1])
-    label_names = generate_random_string_list(num_classes)
-
-    model = eq.EquineGP(
-        embedding_model,
-        num_classes,
-        num_classes,
-        feature_names=feature_names,
-        label_names=label_names,
-    )
-    loss_fn, optimizer = _sgd(model)
-    model.train_model(dataset, loss_fn, optimizer, num_epochs=2)
-
-    new_model = use_save_load_model_tests(model, X)
-
-    assert new_model.get_feature_names() == feature_names, (
-        "feature_names changed on reload"
-    )
-    assert new_model.get_label_names() == label_names, "label_names changed on reload"
 
 
 def test_validation_metrics_are_reset_between_epochs() -> None:

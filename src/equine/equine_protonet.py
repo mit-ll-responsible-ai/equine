@@ -37,6 +37,7 @@ from .utils import (
     _dtype_kind_mismatch,
     _embedding_checkpoint,
     _EpisodeSampler,
+    _finite_float,
     _get_shuffle_idxs_by_class,
     _input_to_model,
     _label_text,
@@ -247,6 +248,15 @@ class _OutlierGrid:
 
 COV_REG_TYPE = "epsilon"
 _COV_REG_TYPES = ("epsilon", "shared")
+
+
+def _require_ood_distance(ood_distance: object) -> None:
+    """Raise ``ValueError`` unless ``ood_distance`` is one of ``_OOD_DISTANCES``."""
+    if ood_distance not in _OOD_DISTANCES:
+        raise ValueError(
+            f"ood_distance must be one of {list(_OOD_DISTANCES)}; got "
+            f"{_shown(ood_distance)}."
+        )
 
 
 def _require_cov_reg_type(
@@ -1001,6 +1011,16 @@ class EquineProtonet(Equine):
         """
         EquineProtonet class constructor
 
+        After a fit (``train_model``, ``update_support`` or ``load``), assigning a new
+        value to ``relative_mahal``, to ``ood_distance`` with ``relative_mahal``, to
+        ``use_temperature`` with ``ood_distance="rmd_sqrt"``, or to the
+        ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` or (unless ``pred_cov_type``
+        is UNIT) ``cov_reg_type`` of ``model.model`` (which ``model.epsilon`` and
+        ``model.cov_reg_type`` set) makes ``forward``, ``predict``,
+        ``calibrate_temperature`` and ``save`` raise ``ValueError`` naming the
+        setting, until ``update_support`` or ``train_model`` refits the covariances
+        and outlier-score KDEs or the fitted value is assigned back.
+
         Parameters
         ----------
         embedding_model : torch.nn.Module
@@ -1036,8 +1056,8 @@ class EquineProtonet(Equine):
             without this setting loads as ``"rmd_sqrt"``. With
             ``relative_mahal``, the outlier-score KDEs are fitted for the
             statistic in use: after changing ``ood_distance``, refit them with
-            ``update_support`` or ``train_model``. Without it, the KDEs are the
-            same for both values.
+            ``update_support`` or ``train_model`` (see above). Without it, the
+            KDEs are the same for both values.
         pred_cov_type : CovType, optional
             Covariance of the class distances at prediction time; None selects the
             module default ``PRED_COV_TYPE`` (DIAGONAL). UNIT uses Euclidean
@@ -1080,11 +1100,7 @@ class EquineProtonet(Equine):
         """
         if min_kde_samples is not None:
             _positive_int(min_kde_samples, "min_kde_samples")
-        if ood_distance not in _OOD_DISTANCES:
-            raise ValueError(
-                f"ood_distance must be one of {list(_OOD_DISTANCES)}; got "
-                f"{_shown(ood_distance)}."
-            )
+        _require_ood_distance(ood_distance)
         _require_cov_reg_type(
             cov_reg_type,
             cov_type,
@@ -1096,13 +1112,10 @@ class EquineProtonet(Equine):
             feature_names=feature_names,
             label_names=label_names,
         )
-        self.cov_type = cov_type
-        self.cov_reg_type = cov_reg_type
         self.relative_mahal = relative_mahal
         self.ood_distance = ood_distance
         self.min_kde_samples = min_kde_samples
         self.emb_out_dim = emb_out_dim
-        self.epsilon = DEFAULT_EPSILON
         self.outlier_score_kde: OrderedDict[int, gaussian_kde] = OrderedDict()
         # Per label: the KDE's points, weights and bandwidth, and their grid.
         self._outlier_grids: dict[
@@ -1118,9 +1131,9 @@ class EquineProtonet(Equine):
         self.model: Protonet = Protonet(
             embedding_model,
             self.emb_out_dim,
-            self.cov_type,
-            self.cov_reg_type,
-            self.epsilon,
+            cov_type,
+            cov_reg_type,
+            DEFAULT_EPSILON,
             device=device,
             pred_cov_type=pred_cov_type,
             ood_cov_type=ood_cov_type,
@@ -1137,6 +1150,59 @@ class EquineProtonet(Equine):
     def ood_cov_type(self) -> CovType:
         """The covariance of the distance to the global mean in the OOD score. Read-only."""
         return self.model.ood_cov_type
+
+    @property
+    def cov_type(self) -> CovType:
+        """
+        The covariance of the class distances in training, the model's
+        ``Protonet``'s; assigning one sets it there, for the next ``train_model``.
+        """
+        return self.model.cov_type
+
+    @cov_type.setter
+    def cov_type(self, value: CovType) -> None:
+        self.model.cov_type = value
+
+    @property
+    def cov_reg_type(self) -> str:
+        """
+        How the class covariances are regularized, the model's ``Protonet``'s;
+        assigning one sets it there, and a fitted model then refuses to predict or
+        save until ``update_support`` or ``train_model`` refits it (see
+        ``__init__``).
+        """
+        return self.model.cov_reg_type
+
+    @cov_reg_type.setter
+    def cov_reg_type(self, value: str) -> None:
+        self.model.cov_reg_type = value
+
+    @property
+    def epsilon(self) -> float:
+        """
+        What is added to the variances and squared distances, the model's
+        ``Protonet``'s; assigning one sets it there, and a fitted model then
+        refuses to predict or save until ``update_support`` or ``train_model``
+        refits it (see ``__init__``).
+        """
+        return self.model.epsilon
+
+    @epsilon.setter
+    def epsilon(self, value: float) -> None:
+        self.model.epsilon = value
+
+    @property
+    def ood_distance(self) -> str:
+        """
+        The OOD statistic, ``"rmd_sq"`` or ``"rmd_sqrt"`` (see ``__init__``);
+        assigning another value raises ``ValueError``.
+        """
+        return vars(self)["ood_distance"]
+
+    @ood_distance.setter
+    def ood_distance(self, value: str) -> None:
+        _require_ood_distance(value)
+        vars(self)["ood_distance"] = value
 
     @property
     def support(self) -> OrderedDict[int, torch.Tensor]:
@@ -1176,13 +1242,21 @@ class EquineProtonet(Equine):
         """
         Restore a pickled model; a pickle without ``ood_distance`` uses
         ``"rmd_sqrt"``, and one without ``min_kde_samples`` uses None.
-        ``support``, ``support_embeddings`` and ``prototypes`` entries in its
-        instance dict are dropped: these names are read-only properties. The model
+        ``support``, ``support_embeddings``, ``prototypes``, ``cov_type``,
+        ``cov_reg_type`` and ``epsilon`` entries in its instance dict are dropped:
+        these names are properties that read the model's ``Protonet``. The model
         starts with no tabulated outlier scores.
         """
         state.setdefault("ood_distance", "rmd_sqrt")
         state.setdefault("min_kde_samples", None)
-        for name in ("support", "support_embeddings", "prototypes"):
+        for name in (
+            "support",
+            "support_embeddings",
+            "prototypes",
+            "cov_type",
+            "cov_reg_type",
+            "epsilon",
+        ):
             state.pop(name, None)
         state["_outlier_grids"] = {}
         super().__setstate__(state)
@@ -1210,10 +1284,12 @@ class EquineProtonet(Equine):
         Raises
         ------
         ValueError
-            If ``X`` is empty, the model has no support, or, in eval mode, the
-            embeddings of ``X`` hold a NaN or infinite value.
+            If ``X`` is empty, the model has no support, a setting was assigned
+            after the fit (see ``__init__``), or, in eval mode, the embeddings of
+            ``X`` hold a NaN or infinite value.
         """
         _require_examples(X, "forward")
+        self._require_fitted_settings("forward")
         preds, dists = self.model(X)
         if self.use_temperature:
             preds = torch.softmax(torch.negative(dists / self.temperature), dim=1)
@@ -1432,6 +1508,49 @@ class EquineProtonet(Equine):
             self.outlier_score_kde, self._outlier_grids = OrderedDict(), {}
             raise
 
+    def _fit_settings(self) -> dict[str, tuple[Any, Any]]:
+        """
+        Each setting the covariances and outlier-score KDEs depend on, by name, as its
+        value and the part of it the fit uses: ``relative_mahal``, ``ood_distance``
+        with it, ``use_temperature`` when it scales the ``"rmd_sqrt"`` statistic, and
+        the ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` and (unless
+        ``pred_cov_type`` is UNIT) ``cov_reg_type`` of the model's ``Protonet``.
+        """
+        model, mahal = self.model, self.relative_mahal
+        unit = model.pred_cov_type == CovType.UNIT
+        sqrt = self.ood_distance == "rmd_sqrt"
+        return {
+            "relative_mahal": (mahal, mahal),
+            "ood_distance": (self.ood_distance, mahal and self.ood_distance),
+            "use_temperature": (self.use_temperature, self.use_temperature and sqrt),
+            "model.model.pred_cov_type": (model.pred_cov_type, model.pred_cov_type),
+            "model.model.ood_cov_type": (model.ood_cov_type, model.ood_cov_type),
+            "model.model.cov_reg_type": (
+                model.cov_reg_type,
+                "epsilon" if unit else model.cov_reg_type,
+            ),
+            "model.model.epsilon": (model.epsilon, model.epsilon),
+        }
+
+    def _require_fitted_settings(self, method: str) -> None:
+        """
+        Raise ``ValueError`` when the part the fit uses of a setting of
+        ``_fit_settings()`` differs from that part when the outlier-score KDEs were
+        last fitted, naming each setting whose value differs; a model whose KDEs were
+        never fitted passes.
+        """
+        now = self._fit_settings()
+        fitted = vars(self).get("_fitted_settings", now)
+        if any(fitted[name][1] != used for name, (_, used) in now.items()):
+            changed = [
+                name for name, (value, _) in now.items() if fitted[name][0] != value
+            ]
+            raise ValueError(
+                f"EquineProtonet.{method}: {', '.join(changed)} changed after the "
+                "covariances and outlier scores were fitted; refit them with "
+                "update_support or train_model, or assign the value each had then."
+            )
+
     def calibrate_temperature(
         self,
         calib_x: torch.Tensor,
@@ -1469,7 +1588,8 @@ class EquineProtonet(Equine):
             If ``num_calibration_epochs`` is not an int of at least 0 (a bool is
             refused) or ``calibration_lr`` is not a finite float above 0 (an
             ``int`` or bool ``calibration_lr`` raises it under ``python -O``
-            only), or the model has no support, before anything changes; or if
+            only), the model has no support, or a setting was assigned after the
+            fit (see ``__init__``), before anything changes; or if
             `calib_y` holds a label that is not in the support, or, in eval mode,
             the embeddings of ``calib_x`` hold a NaN or infinite value.
         beartype.roar.BeartypeCallHintParamViolation
@@ -1482,6 +1602,7 @@ class EquineProtonet(Equine):
                 "No support examples found; call train_model or update_support "
                 "before calibrate_temperature."
             )
+        self._require_fitted_settings("calibrate_temperature")
         targets = _labels_to_columns(calib_y, self._label_order()).to(self.device)
         # Restored if calibration raises.
         initial_temperature = self.temperature.detach().clone()
@@ -1571,6 +1692,7 @@ class EquineProtonet(Equine):
             for label, dists in class_ood_dists.items()
         )
         self.outlier_score_kde = fitted
+        self._fitted_settings = self._fit_settings()
         self._outlier_grids = {}
 
     def _fit_pooled_outlier_scores(
@@ -1618,6 +1740,7 @@ class EquineProtonet(Equine):
             else:
                 fitted[label] = pooled
         self.outlier_score_kde = fitted
+        self._fitted_settings = self._fit_settings()
 
     def _compute_outlier_scores(self, ood_dists, predictions) -> torch.Tensor:
         """
@@ -1796,10 +1919,12 @@ class EquineProtonet(Equine):
         Raises
         ------
         ValueError
-            If ``X`` is empty, its embeddings hold a NaN or infinite value, or a
+            If ``X`` is empty, a setting was assigned after the fit (see
+            ``__init__``), its embeddings hold a NaN or infinite value, or a
             support label has no outlier-score KDE.
         """
         _require_examples(X, "predict")
+        self._require_fitted_settings("predict")
         # One embedding pass, under no_grad.
         with _eval_mode(self), torch.no_grad():
             preds, dists, X_embed = self.model._forward_with_embeddings(X)
@@ -2024,7 +2149,8 @@ class EquineProtonet(Equine):
         ValueError
             If ``model.model.cov_reg_type``, set after construction, is not
             ``"epsilon"`` or ``"shared"``, or is ``"shared"`` while ``cov_type``
-            and ``pred_cov_type`` are both UNIT; nothing is written.
+            and ``pred_cov_type`` are both UNIT, or if a setting was assigned after
+            the fit (see ``__init__``). Nothing is written.
         RuntimeError
             If the model has no support examples (neither ``train_model`` nor
             ``update_support`` has run).
@@ -2043,6 +2169,7 @@ class EquineProtonet(Equine):
             unknown_unit_repair="set model.model.cov_reg_type to 'epsilon', then save.",
             unit_repair="set model.model.cov_reg_type to 'epsilon', then save.",
         )
+        self._require_fitted_settings("save")
         checkpoint = self._to_checkpoint()
         _checked_temperature(checkpoint, saving=True)
         _model_file.write(path, checkpoint)
@@ -2058,14 +2185,16 @@ class EquineProtonet(Equine):
             "ood_distance": self.ood_distance,
             "device": self.device,
         }
-        # pred_cov_type, ood_cov_type and cov_reg_type are written only when not
-        # the default.
+        # pred_cov_type, ood_cov_type, cov_reg_type and epsilon are written only
+        # when not the default.
         if self.model.pred_cov_type != PRED_COV_TYPE:
             model_settings["pred_cov_type"] = self.model.pred_cov_type.value
         if self.model.ood_cov_type != OOD_COV_TYPE:
             model_settings["ood_cov_type"] = self.model.ood_cov_type.value
         if self.model.cov_reg_type != COV_REG_TYPE:
             model_settings["cov_reg_type"] = self.model.cov_reg_type
+        if self.model.epsilon != DEFAULT_EPSILON:
+            model_settings["epsilon"] = float(self.model.epsilon)
         if self.min_kde_samples is not None:
             model_settings["min_kde_samples"] = self.min_kde_samples
         save_data: dict[str, Any] = {
@@ -2137,7 +2266,9 @@ class EquineProtonet(Equine):
             loads as ``"epsilon"``). If the file's ``settings['emb_out_dim']`` is
             not the number of features its embedding model outputs, or its
             ``model_head_save`` differs from the model head's weights in names,
-            shapes or dtype kinds.
+            shapes or dtype kinds, or holds an integer or bool value the head's dtype
+            for it cannot hold. If the file's ``settings['epsilon']`` is not a
+            finite number.
         """
         model_save = _load_checkpoint_for_device(path, device)
         return cls._from_checkpoint(model_save, device, embedding_model=embedding_model)
@@ -2187,6 +2318,15 @@ class EquineProtonet(Equine):
                 "least 2."
             )
         file_settings = model_save["settings"]
+        epsilon: float | None = DEFAULT_EPSILON
+        if isinstance(file_settings, dict):
+            file_settings = dict(file_settings)
+            epsilon = _finite_float(file_settings.pop("epsilon", DEFAULT_EPSILON))
+        if epsilon is None:
+            raise ValueError(
+                "Model file's settings['epsilon'] is not a finite number; "
+                + _model_file._FILE_CHANGED
+            )
         pred_cov_type = (
             file_settings.get("pred_cov_type", PRED_COV_TYPE.value)
             if isinstance(file_settings, dict)
@@ -2208,7 +2348,7 @@ class EquineProtonet(Equine):
         head_save = model_save["model_head_save"]
         temperature = _checked_temperature(model_save)
 
-        settings = _checked_settings(cls, model_save["settings"])
+        settings = _checked_settings(cls, file_settings)
         # The model is built from the file's settings and then gets the file's
         # ood_distance, or "rmd_sqrt" for a file without it.
         ood_distance = settings.get("ood_distance", "rmd_sqrt")
@@ -2289,6 +2429,7 @@ class EquineProtonet(Equine):
                 f"({_truncate(_describe_error(err), 200)})."
             ) from err
         eq_model.ood_distance = ood_distance
+        eq_model.model.epsilon = epsilon
         eq_model.temperature = temperature.to(eq_model.device)
 
         if head_save:
@@ -2305,6 +2446,7 @@ class EquineProtonet(Equine):
         eq_model.feature_names = model_save.get("feature_names")
         eq_model.label_names = model_save.get("label_names")
         eq_model.outlier_score_kde = outlier_kde
+        eq_model._fitted_settings = eq_model._fit_settings()
         eq_model.train_summary = cast(dict[str, Any], model_save.get("train_summary"))
 
         return eq_model

@@ -5,6 +5,7 @@
 on generated inputs; a ``_defects`` test runs it on fixed inputs named by defect id.
 Trained models are built once per set of options and copied for each use."""
 
+import contextlib
 import copy
 import errno
 import functools
@@ -38,8 +39,9 @@ BUILD = {
     "gp": functools.partial(quick_gp, vis_support=True),
 }
 both_kinds = pytest.mark.parametrize("kind", list(BUILD))
-F64 = torch.float64
+F32, F64 = torch.float32, torch.float64
 UNIT, FULL = eq.CovType.UNIT, eq.CovType.FULL
+COUNTER = itertools.count()
 
 
 def defects(run, rows):
@@ -164,6 +166,99 @@ COVARIANCES = {
     "ood_distance": st.sampled_from(["rmd_sq", "rmd_sqrt"]),
     "relative_mahal": st.booleans(),
 }
+PROTONET_OPTIONS = {
+    **COVARIANCES,
+    "cov_type": st.sampled_from(eq.CovType),
+    "use_temperature": st.booleans(),
+    "min_kde_samples": st.integers(1, 40),
+    "labels": LABELS.map(tuple),
+}
+OPTIONS = {
+    "init_temperature": st.floats(0.5, 2.0),
+    "dtype": st.sampled_from([F32, F64]),
+    "feature_names": lists(st.text(max_size=4), FEATURES),
+    "label_names": lists(st.text(max_size=4), CLASSES),
+    # Values for the embedding's int8 buffer that int8 does not hold.
+    "steps": lists(st.integers(2**7, 2**40), 2),
+    "vis_support": st.booleans(),
+    **PROTONET_OPTIONS,
+}
+# Settings of the inner Protonet that a caller assigns after construction.
+ASSIGNED = [("pred_cov_type", UNIT), ("ood_cov_type", FULL), ("cov_reg_type", "shared")]
+ASSIGNED = st.none() | st.sampled_from([*ASSIGNED, ("epsilon", 0.5)])
+
+
+@both_kinds
+@given(
+    options=st.fixed_dictionaries({}, optional=OPTIONS),
+    assigned=ASSIGNED,
+    refit=st.booleans(),
+    untrained=st.integers(0, 3).map(lambda draw: draw == 0),
+)
+def test_round_trip(kind, options, assigned, refit, untrained):
+    """A calibrated model built with generated options, or an untrained one (a
+    Protonet given its support), loads from its file, through either loader and
+    again after a second save, with the same settings, stored tensors and
+    predictions. With a setting (refitted or not) or an embedding buffer assigned
+    after training it does the same. A model that refuses to save writes no file."""
+    only = PROTONET_OPTIONS if kind == "gp" else ["vis_support"]
+    options = {key: value for key, value in options.items() if key not in only}
+    make = None
+    if steps := options.pop("steps", None):
+
+        @eq.embedding_architecture(f"equine.tests.steps.{next(COUNTER)}")
+        class Steps(torch.nn.Linear):
+            def __init__(self, tensor_dim: int, num_classes: int) -> None:
+                super().__init__(tensor_dim, num_classes)
+                self.register_buffer("steps", torch.zeros(2, dtype=torch.int8))
+
+        make = functools.partial(Steps, FEATURES, CLASSES)
+    try:
+        model, x, y = BUILD[kind](make, **options)
+    except ValueError:
+        reject()
+    if steps:
+        model.embedding_model.steps = torch.tensor(steps)
+    if untrained:
+        sizes = [CLASSES] * (1 + (kind == "gp"))
+        model = type(model)(BasicEmbeddingModel(FEATURES, CLASSES), *sizes).eval()
+        if kind == "protonet":
+            model.update_support(x.float(), y, calib_frac=0.2)
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "model.eq")
+        with contextlib.suppress(ValueError, RuntimeError):
+            call(kind, model, x, y, "calibrate")
+            if assigned is not None and kind == "protonet":
+                setattr(model.model, *assigned)
+                if refit:
+                    model.update_support(x, y, calib_frac=0.2)
+        try:
+            model.save(path)
+        except (ValueError, RuntimeError):
+            assert os.listdir(folder) == []
+            return
+        for load in (type(model).load, eq.load_equine_model):
+            loaded = load(path)
+            assert_same_model(model, loaded, x)
+            assert loaded.train_summary == model.train_summary
+        loaded.save(path)
+        assert_same_model(model, type(model).load(path), x)
+
+
+ROUND_TRIP = {
+    "int8-buffer-at-128": ("protonet", {"steps": [128, 128]}, None, False, False),
+    "unit-pred-cov-type": ("protonet", {}, ("pred_cov_type", UNIT), False, False),
+    "full-ood-cov-type": ("protonet", {}, ("ood_cov_type", FULL), False, False),
+    "unit-pred-cov-type-pooled-kde": (
+        "protonet",
+        {"min_kde_samples": 5},
+        ("pred_cov_type", UNIT),
+        False,
+        False,
+    ),
+    "shared-cov-refit": ("protonet", {}, ("cov_reg_type", "shared"), True, False),
+}
+test_round_trip_defects = defects(test_round_trip, ROUND_TRIP)
 
 
 @both_kinds

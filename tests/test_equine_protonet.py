@@ -21,8 +21,11 @@ from conftest import (
     BasicEmbeddingModel,
     assert_model_unchanged,
     assert_valid_prediction,
+    calib_frac_message,
+    epochs_message,
     generate_random_string_list,
     labels_of_kind,
+    lr_message,
     model_state,
     random_dataset,
     stored_tensors,
@@ -291,7 +294,7 @@ def test_train_episodes(random_dataset, num_episodes, num_deep_features, kwargs)
         assert after_calibration > 0
 
     assert model.model.training is False, "Model leaves training mode"
-    assert len(model.model.support) == num_classes  # type: ignore
+    assert len(model.model.support) == num_classes
     # Test on multiple predictions
     assert_valid_prediction(model.predict(X), len(X), num_classes)
     # Test on single prediction
@@ -382,7 +385,7 @@ def test_forward_equals_predict_classes(use_temperature, single) -> None:
 
 
 @given(random_dataset=random_dataset())
-@settings(deadline=None, max_examples=1)
+@settings(deadline=None)
 def test_predict_fail_before_training(random_dataset):
     dataset, num_classes, X, embedding_model, _ = use_basic_embedding_model(
         random_dataset
@@ -423,9 +426,7 @@ def test_equine_protonet_save_load_with_temperature(random_dataset) -> None:
     assert calibrated > 0
 
     new_model = use_save_load_model_tests(model, X)
-    assert new_model.temperature.item() == pytest.approx(calibrated), (
-        "temperature changed on reload"
-    )
+    assert new_model.temperature.item() == calibrated, "temperature changed on reload"
 
 
 @given(random_dataset=random_dataset())
@@ -464,50 +465,34 @@ def test_equine_protonet_save_load_with_feature_and_label_names(random_dataset) 
     assert new_model.get_label_names() == label_names, "label_names changed on reload"
 
 
-def test_full_covariance_trains_with_an_embedding_wider_than_the_support():
-    """64 embedding dimensions from 25 support examples per class: the class
-    covariances are rank-deficient, and training must keep the weights finite."""
+@pytest.mark.parametrize(
+    "scale, hidden, width, num_episodes, support_size",
+    [
+        # 64 embedding dimensions from 25 support examples per class: the class
+        # covariances are rank-deficient.
+        pytest.param(1, 64, 64, 5, 25, id="wider_than_the_support"),
+        # Inputs in the hundreds: the float32 class covariance with the epsilon
+        # ridge alone is not positive definite.
+        pytest.param(1000, 32, 24, 10, 25, id="large_embeddings"),
+        # A 2-unit bottleneck makes every 8-dimensional class covariance
+        # rank-deficient, and float32 rounding leaves it indefinite.
+        pytest.param(1000, 2, 8, 10, 50, id="rank_deficient_embedding"),
+    ],
+)
+def test_full_covariance_training_keeps_the_weights_finite(
+    scale, hidden, width, num_episodes, support_size
+):
     torch.manual_seed(0)
-    x = torch.rand(300, 8)
+    x = torch.rand(300, 8) * scale
     y = torch.arange(3).repeat_interleave(100)
     embedding = torch.nn.Sequential(
-        torch.nn.Linear(8, 64), torch.nn.ReLU(), torch.nn.Linear(64, 64)
+        torch.nn.Linear(8, hidden), torch.nn.ReLU(), torch.nn.Linear(hidden, width)
     )
-    model = eq.EquineProtonet(embedding, emb_out_dim=64, cov_type=eq.CovType.FULL)
-    model.train_model(torch.utils.data.TensorDataset(x, y), num_episodes=5)
-    assert all(torch.isfinite(p).all() for p in model.parameters())
-    assert_valid_prediction(model.predict(x[:10]), 10, 3)
-
-
-def test_full_covariance_trains_with_large_embeddings():
-    """Full-covariance training keeps the weights finite on inputs in the hundreds,
-    whose float32 class covariance needs more than the epsilon ridge to stay positive
-    definite."""
-    torch.manual_seed(0)
-    x = torch.rand(300, 8) * 1000
-    y = torch.arange(3).repeat_interleave(100)
-    embedding = torch.nn.Sequential(
-        torch.nn.Linear(8, 32), torch.nn.ReLU(), torch.nn.Linear(32, 24)
-    )
-    model = eq.EquineProtonet(embedding, emb_out_dim=24, cov_type=eq.CovType.FULL)
-    model.train_model(torch.utils.data.TensorDataset(x, y), num_episodes=10)
-    assert all(torch.isfinite(p).all() for p in model.parameters())
-    assert_valid_prediction(model.predict(x[:10]), 10, 3)
-
-
-def test_full_covariance_trains_with_a_rank_deficient_embedding():
-    """A 2-unit bottleneck makes every 8-dimensional class covariance rank-deficient,
-    and with inputs in the thousands float32 rounding leaves it indefinite.
-    Full-covariance training keeps the weights finite."""
-    torch.manual_seed(0)
-    x = torch.rand(300, 8) * 1000
-    y = torch.arange(3).repeat_interleave(100)
-    embedding = torch.nn.Sequential(
-        torch.nn.Linear(8, 2), torch.nn.ReLU(), torch.nn.Linear(2, 8)
-    )
-    model = eq.EquineProtonet(embedding, emb_out_dim=8, cov_type=eq.CovType.FULL)
+    model = eq.EquineProtonet(embedding, emb_out_dim=width, cov_type=eq.CovType.FULL)
     model.train_model(
-        torch.utils.data.TensorDataset(x, y), num_episodes=10, support_size=50
+        torch.utils.data.TensorDataset(x, y),
+        num_episodes=num_episodes,
+        support_size=support_size,
     )
     assert all(torch.isfinite(p).all() for p in model.parameters())
     assert_valid_prediction(model.predict(x[:10]), 10, 3)
@@ -606,8 +591,8 @@ def test_shared_with_one_unit_covariance_type_trains_without_a_warning(
 def _assert_same_predictions(loaded, out, x) -> None:
     """Fail unless ``loaded`` predicts ``out``'s classes and OOD scores for ``x``."""
     again = loaded.predict(x)
-    assert torch.allclose(again.classes, out.classes, atol=1e-6)
-    assert torch.allclose(again.ood_scores, out.ood_scores, atol=1e-6)
+    assert torch.equal(again.classes, out.classes)
+    assert torch.equal(again.ood_scores, out.ood_scores)
 
 
 def test_save_refuses_shared_set_on_a_model_whose_covariance_types_are_unit(
@@ -1038,24 +1023,6 @@ def _one_feature_model() -> tuple[eq.EquineProtonet, torch.utils.data.TensorData
     return model, _one_feature_dataset(rows=False)
 
 
-def _calib_frac_message(value: object) -> str:
-    return f"calib_frac must be a number strictly between 0 and 1; got {value!r}."
-
-
-def _epochs_message(shown: str) -> str:
-    return (
-        "num_calibration_epochs must be a non-negative integer (an int >= 0, not a "
-        f"bool; 0 leaves the temperature unchanged); got {shown}."
-    )
-
-
-def _lr_message(value: object) -> str:
-    return (
-        "calibration_lr must be a finite float above 0 (not an int or a bool), such as "
-        f"0.01 or 1.0; got {value!r}."
-    )
-
-
 _ONE_FEATURE_MESSAGE = (
     "dataset inputs must have a row dimension and at least one feature dimension; "
     "got shape (120,)."
@@ -1069,7 +1036,7 @@ _ONE_FEATURE_MESSAGE = (
             pytest.param(
                 _with_temperature,
                 {"calib_frac": value},
-                _calib_frac_message(value),
+                calib_frac_message(value),
                 {"calib_frac": 0.2},
                 id=f"calib_frac={value}",
             )
@@ -1079,7 +1046,7 @@ _ONE_FEATURE_MESSAGE = (
             pytest.param(
                 _with_temperature,
                 {"num_calibration_epochs": value},
-                _epochs_message(shown),
+                epochs_message(shown),
                 {"num_calibration_epochs": 1},
                 id=f"num_calibration_epochs={value}",
             )
@@ -1089,7 +1056,7 @@ _ONE_FEATURE_MESSAGE = (
             pytest.param(
                 _with_temperature,
                 {"calibration_lr": value},
-                _lr_message(value),
+                lr_message(value),
                 {"calibration_lr": 0.01},
                 id=f"calibration_lr={value}",
             )
@@ -1098,7 +1065,7 @@ _ONE_FEATURE_MESSAGE = (
         pytest.param(
             _without_temperature,
             {"calibration_lr": -0.01},
-            _lr_message(-0.01),
+            lr_message(-0.01),
             {"calibration_lr": 0.01},
             id="calibration_lr=-0.01-without-use_temperature",
         ),
@@ -1178,15 +1145,15 @@ def test_train_model_refuses_bad_input(build, changes, message, repair) -> None:
 
 
 _WRONG_NUMBER_TYPES = [
-    ({"calib_frac": 0}, "int-calib_frac-0", _calib_frac_message(0)),
-    ({"calib_frac": 1}, "int-calib_frac-1", _calib_frac_message(1)),
-    ({"calibration_lr": 0}, "int-calibration_lr-0", _lr_message(0)),
-    ({"calibration_lr": 1}, "int-calibration_lr-1", _lr_message(1)),
-    ({"calibration_lr": True}, "bool-calibration_lr", _lr_message(True)),
+    ({"calib_frac": 0}, "int-calib_frac-0", calib_frac_message(0)),
+    ({"calib_frac": 1}, "int-calib_frac-1", calib_frac_message(1)),
+    ({"calibration_lr": 0}, "int-calibration_lr-0", lr_message(0)),
+    ({"calibration_lr": 1}, "int-calibration_lr-1", lr_message(1)),
+    ({"calibration_lr": True}, "bool-calibration_lr", lr_message(True)),
     (
         {"num_calibration_epochs": 1.0},
         "float-num_calibration_epochs",
-        _epochs_message("float"),
+        epochs_message("float"),
     ),
 ]
 
@@ -1252,7 +1219,7 @@ def test_train_model_refuses_a_wrong_number_type(changes, error, message) -> Non
         *[
             pytest.param(
                 {"num_calibration_epochs": value},
-                _epochs_message(shown),
+                epochs_message(shown),
                 {"num_calibration_epochs": 1},
                 id=f"num_calibration_epochs={value}",
             )
@@ -1261,7 +1228,7 @@ def test_train_model_refuses_a_wrong_number_type(changes, error, message) -> Non
         *[
             pytest.param(
                 {"calibration_lr": value},
-                _lr_message(value),
+                lr_message(value),
                 {"calibration_lr": 0.01},
                 id=f"calibration_lr={value}",
             )

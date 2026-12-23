@@ -51,7 +51,8 @@ def _run_inner_session(cwd: Path, report: Path) -> tuple[dict, str]:
     env = {**os.environ}
     env.pop("PYTEST_ADDOPTS", None)
     tests = str(Path(__file__).resolve().parent)
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [tests, env.get("PYTHONPATH")]))
+    inherited = filter(None, env.get("PYTHONPATH", "").split(os.pathsep))
+    env["PYTHONPATH"] = os.pathsep.join([tests, *map(os.path.abspath, inherited)])
     result = subprocess.run(
         [
             sys.executable,

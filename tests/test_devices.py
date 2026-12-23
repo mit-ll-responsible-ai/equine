@@ -8,8 +8,15 @@ model with ``to()``, input dtypes and the metric helpers, and checks that every
 tensor a model stores is on its device. Every test runs on CPU and on whichever
 accelerator this machine has (see ``conftest.available_devices()``). On CI,
 Ubuntu has no accelerator and macOS has only a virtual GPU, which is not
-counted, so only the CPU case is collected.
+counted, so only the CPU case is collected. The tests under
+``torch.set_default_device("mps")`` run only where ``HAS_MPS`` is True.
 """
+
+import contextlib
+import copy
+import os
+import shutil
+import sys
 
 import pytest
 import torch
@@ -17,19 +24,25 @@ import torchmetrics
 from builders import quick_gp, quick_protonet
 from conftest import (
     HAS_MPS,
+    HAS_TORCHSCRIPT,
     MPS_STATUS,
     BasicEmbeddingModel,
     assert_on_device,
     assert_predictions_close,
     assert_valid_prediction,
     available_devices,
+    skip_without_torchscript,
 )
-from golden_data import CLASSES, FEATURES, separable_dataset
+from golden_data import CLASSES, FEATURES, fixture_query_batch, separable_dataset
+from torch.overrides import TorchFunctionMode
+from torch.utils._device import _device_constructors
+from torch.utils.data import TensorDataset
 
 import equine as eq
 import equine.utils
 from equine import _model_file
 from equine.equine_gp import _inverse_via_cholesky
+from equine.upgrade import upgrade_model_file
 
 pytestmark = pytest.mark.device
 
@@ -702,3 +715,331 @@ def test_protonet_calibrate_temperature_accepts_float64_labels(device):
     model, x, y = _protonet(device, use_temperature=True)
     model.calibrate_temperature(x[:30], y[:30].double(), num_calibration_epochs=1)
     assert torch.isfinite(model.temperature).all()
+
+
+# --- under a non-CPU default device -------------------------------------------
+
+_NEEDS_MPS = pytest.mark.skipif(not HAS_MPS, reason=MPS_STATUS)
+_FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
+
+
+@contextlib.contextmanager
+def _default_device(device):
+    """``torch.set_default_device(device)`` for the block; no default device after it."""
+    torch.set_default_device(device)
+    try:
+        yield
+    finally:
+        torch.set_default_device(None)
+
+
+def _train(kind, device, dtype, x, y):
+    """A model of ``kind`` on ``device`` in ``dtype``, seeded with 0 and trained on
+    ``x`` and ``y``: a Protonet with ``use_temperature=True``, a GP with a validation
+    set, a metric and a support."""
+    torch.manual_seed(0)
+    embedding = BasicEmbeddingModel(FEATURES, CLASSES)
+    dataset = TensorDataset(x, y)
+    if kind == "protonet":
+        model = eq.EquineProtonet(
+            embedding, CLASSES, device=device, use_temperature=True
+        ).to(dtype)
+        model.train_model(
+            dataset, num_episodes=5, support_size=10, way=3, episode_size=30
+        )
+        return model
+    model = eq.EquineGP(
+        embedding, CLASSES, CLASSES, num_random_features=16, device=device
+    ).to(dtype)
+    model.train_model(
+        dataset,
+        torch.nn.CrossEntropyLoss(),
+        torch.optim.SGD(model.parameters(), lr=0.05),
+        num_epochs=2,
+        batch_size=32,
+        validation_dataset=dataset,
+        val_metrics=[torchmetrics.classification.MulticlassAccuracy(CLASSES)],
+        vis_support=True,
+        support_size=10,
+    )
+    return model
+
+
+def _calibrate(model, x, y):
+    if isinstance(model, eq.EquineProtonet):
+        model.calibrate_temperature(x, y)
+    else:
+        model.calibrate_model(TensorDataset(x, y))
+
+
+def _update_support(model, x, y):
+    if isinstance(model, eq.EquineProtonet):
+        model.update_support(x, y, calib_frac=0.2)
+    else:
+        model.update_support(x, y, support_size=10)
+
+
+def _data(device, dtype):
+    """``separable_dataset``'s examples in ``dtype`` and float labels, on ``device``."""
+    _, x, y = separable_dataset()
+    return x.to(device, dtype), y.float().to(device)
+
+
+_SETTINGS = [("cpu", torch.float32), ("mps", torch.float32), ("cpu", torch.float64)]
+_SETTING_IDS = ["cpu", "mps", "cpu-float64"]
+_METHODS = [
+    "train_model",
+    "calibrate",
+    "update_support",
+    "predict",
+    "save",
+    "load_equine_model",
+    "load",
+    "upgrade",
+]
+
+
+@pytest.mark.parametrize(
+    "kind,device,dtype,method",
+    [
+        pytest.param(kind, device, dtype, method, id=f"{kind}-{setting}-{method}")
+        for kind in ("protonet", "gp")
+        for (device, dtype), setting in zip(_SETTINGS, _SETTING_IDS)
+        for method in _METHODS
+        if not (method == "upgrade" and dtype == torch.float64)
+    ],
+)
+@pytest.mark.accelerator
+@_NEEDS_MPS
+def test_each_method_runs_under_the_mps_default_device(
+    kind, device, dtype, method, tmp_path
+):
+    """Under ``torch.set_default_device("mps")``, each method of a model on ``device``
+    trained under the CPU default runs (``train_model`` builds and trains one there;
+    ``upgrade`` upgrades the 0.1.8 fixture); every stored tensor is on ``device``, and
+    a model saved, loaded or upgraded there predicts what one under the CPU default
+    does."""
+    x, y = _data(device, dtype)
+    path = str(tmp_path / "m.eq")
+    if method == "upgrade":
+        skip_without_torchscript()
+        fixture = os.path.join(_FIXTURES, f"{kind}_0_1_8.eq")
+        expected = str(tmp_path / "expected.eq")
+        for target in (path, expected):
+            shutil.copy(fixture, target)
+        with pytest.warns(FutureWarning, match="deprecated"):
+            upgrade_model_file(expected, eq.MLP(6, [16], 3))
+        with pytest.warns(FutureWarning, match="deprecated"), _default_device("mps"):
+            upgrade_model_file(path, eq.MLP(6, [16], 3))
+        queries = fixture_query_batch().to(device)
+        upgraded = eq.load_equine_model(path, device)
+        assert_on_device(upgraded, device)
+        assert_predictions_close(
+            eq.load_equine_model(expected, device).predict(queries),
+            upgraded.predict(queries),
+        )
+        return
+    if method == "train_model":
+        with _default_device("mps"):
+            model = _train(kind, device, dtype, x, y)
+        assert_on_device(model, device)
+        assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
+        return
+    model = _train(kind, device, dtype, x, y)
+    before = model.predict(x[:5])
+    if method.startswith("load"):
+        model.save(path)
+    with _default_device("mps"):
+        if method == "calibrate":
+            _calibrate(model, x, y)
+        elif method == "update_support":
+            _update_support(model, x, y)
+        elif method == "predict":
+            out = model.predict(x[:5])
+        elif method == "save":
+            model.save(path)
+        elif method == "load_equine_model":
+            loaded = [eq.load_equine_model(path), eq.load_equine_model(path, device)]
+        else:
+            loaded = [type(model).load(path), type(model).load(path, device)]
+    assert_on_device(model, device)
+    if method == "predict":
+        assert_predictions_close(before, out)
+    elif method == "save":
+        loaded = [eq.load_equine_model(path)]
+    if method.startswith(("save", "load")):
+        for other in loaded:
+            assert_on_device(other, device)
+            assert_predictions_close(before, other.predict(x[:5]))
+
+
+@pytest.mark.accelerator
+@_NEEDS_MPS
+@pytest.mark.parametrize("device,dtype", _SETTINGS, ids=_SETTING_IDS)
+@pytest.mark.parametrize("kind", ["protonet", "gp"])
+def test_every_method_runs_in_turn_under_the_mps_default_device(
+    kind, device, dtype, tmp_path
+):
+    """Under ``torch.set_default_device("mps")``, a model on ``device`` is built,
+    trained, calibrated, given a new support, used to predict, saved and loaded by
+    both loaders; every stored tensor is on ``device`` and the loaded models predict
+    what the saved one does."""
+    x, y = _data(device, dtype)
+    path = str(tmp_path / "m.eq")
+    with _default_device("mps"):
+        model = _train(kind, device, dtype, x, y)
+        _calibrate(model, x, y)
+        _update_support(model, x, y)
+        before = model.predict(x[:5])
+        model.save(path)
+        loaded = [
+            eq.load_equine_model(path),
+            eq.load_equine_model(path, device),
+            type(model).load(path, device),
+        ]
+        after = [other.predict(x[:5]) for other in loaded]
+    assert_on_device(model, device)
+    assert_valid_prediction(before, 5, CLASSES)
+    for other, out in zip(loaded, after):
+        assert_on_device(other, device)
+        assert_predictions_close(before, out)
+
+
+@pytest.mark.accelerator
+@_NEEDS_MPS
+def test_a_gp_trains_in_a_cpu_device_context_under_the_mps_default_device():
+    """Inside ``with torch.device("cpu")`` under ``torch.set_default_device("mps")``,
+    a GP on the CPU trains with a validation set and a metric."""
+    x, y = _data("cpu", torch.float32)
+    with _default_device("mps"), torch.device("cpu"):
+        model = _train("gp", "cpu", torch.float32, x, y)
+    assert_on_device(model, "cpu")
+    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
+
+
+@pytest.mark.accelerator
+@_NEEDS_MPS
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+def test_a_gp_trains_and_calibrates_on_a_subset_under_the_mps_default_device(device):
+    """Under ``torch.set_default_device("mps")``, a GP on ``device`` trains on a
+    ``Subset`` of a ``TensorDataset``, which it reads through ``DataLoader``, with it
+    as the validation set, and calibrates on it."""
+    x, y = _data(device, torch.float32)
+    dataset = torch.utils.data.Subset(TensorDataset(x, y), range(len(x)))
+    with _default_device("mps"):
+        torch.manual_seed(0)
+        model = eq.EquineGP(
+            BasicEmbeddingModel(FEATURES, CLASSES),
+            CLASSES,
+            CLASSES,
+            num_random_features=16,
+            device=device,
+        )
+        model.train_model(
+            dataset,
+            torch.nn.CrossEntropyLoss(),
+            torch.optim.SGD(model.parameters(), lr=0.05),
+            num_epochs=2,
+            batch_size=32,
+            validation_dataset=dataset,
+            val_metrics=[torchmetrics.classification.MulticlassAccuracy(CLASSES)],
+        )
+        model.calibrate_model(dataset)
+    assert_on_device(model, device)
+    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
+
+
+def _model_bits(model):
+    """The model's state_dict on the CPU."""
+    return {key: value.cpu() for key, value in model.state_dict().items()}
+
+
+@pytest.mark.accelerator
+@_NEEDS_MPS
+def test_a_cpu_model_draws_under_the_mps_default_what_it_draws_under_the_cpu_default():
+    """From one seed and one embedding, an EquineGP on the CPU built under
+    ``torch.set_default_device("mps")`` holds the same weights and buffers as one
+    built under the CPU default; an EquineProtonet on the CPU trained, calibrated and
+    given a new support there holds the same weights and buffers and predicts the
+    same bits."""
+    x, y = _data("cpu", torch.float32)
+    embedding = BasicEmbeddingModel(FEATURES, CLASSES)
+    gps, protonets, outputs = [], [], []
+    for default in (None, "mps"):
+        with _default_device(default):
+            torch.manual_seed(0)
+            gps.append(
+                eq.EquineGP(
+                    copy.deepcopy(embedding), CLASSES, CLASSES, num_random_features=16
+                )
+            )
+            torch.manual_seed(0)
+            protonet = eq.EquineProtonet(
+                copy.deepcopy(embedding), CLASSES, use_temperature=True
+            )
+            protonet.train_model(
+                TensorDataset(x, y),
+                num_episodes=5,
+                support_size=10,
+                way=3,
+                episode_size=30,
+            )
+            _update_support(protonet, x, y)
+            protonets.append(protonet)
+            outputs.append(protonet.predict(x))
+    for models in (gps, protonets):
+        first, second = (_model_bits(model) for model in models)
+        assert first.keys() == second.keys()
+        for key in first:
+            assert torch.equal(first[key], second[key]), key
+    for name in ("classes", "ood_scores"):
+        assert torch.equal(getattr(outputs[0], name), getattr(outputs[1], name)), name
+
+
+class _ImplicitDevices(TorchFunctionMode):
+    """Records each line of ``src/equine`` that calls a tensor factory whose device
+    torch takes from the default device (``torch.utils._device._device_constructors``)
+    without passing ``device``."""
+
+    def __init__(self):
+        super().__init__()
+        self.lines = set()
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        if func in _device_constructors() and kwargs.get("device") is None:
+            code = sys._getframe(1).f_code
+            if os.path.dirname(code.co_filename) == os.path.dirname(eq.__file__):
+                name = os.path.basename(code.co_filename)
+                self.lines.add(f"{name}:{sys._getframe(1).f_lineno} {func.__name__}")
+        return func(*args, **kwargs)
+
+
+def test_every_tensor_factory_equine_calls_names_its_device(tmp_path):
+    """Both models built, trained, calibrated, given a new support, predicting on eight
+    copies of the data (which tabulates the outlier scores), saved and loaded by both
+    loaders, both 0.1.8 fixtures upgraded (on a torch with TorchScript), and the
+    episode, support and randint draws call no tensor factory from ``src/equine``
+    without ``device=``."""
+    path = str(tmp_path / "m.eq")
+    with _ImplicitDevices() as calls:
+        for build in (
+            lambda: _protonet("cpu", use_temperature=True),
+            lambda: _gp("cpu", vis_support=True, support_size=10),
+        ):
+            model, x, y = build()
+            _calibrate(model, x, y.float())
+            _update_support(model, x, y.float())
+            model.predict(x.repeat(8, 1))
+            model.save(path)
+            eq.load_equine_model(path).predict(x[:5])
+            type(model).load(path, "cpu").predict(x[:5])
+        if HAS_TORCHSCRIPT:
+            for kind in ("protonet", "gp"):
+                shutil.copy(os.path.join(_FIXTURES, f"{kind}_0_1_8.eq"), path)
+                with pytest.warns(FutureWarning, match="deprecated"):
+                    upgrade_model_file(path, eq.MLP(6, [16], 3))
+        eq.generate_episode(x, y.float(), 3, 3, 30)
+        eq.generate_support(x, y.float(), 3, [0, 1, 2])
+        equine.utils._draw(5000, 1)
+    assert not calls.lines, "\n".join(sorted(calls.lines))

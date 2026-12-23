@@ -520,9 +520,9 @@ def read(path: str | os.PathLike[str]) -> dict[str, Any]:
                 raise ValueError("a tensor referenced more than once")
             if set(counts) != set(file.keys()):
                 raise ValueError("tensors that are not referenced exactly once")
-            checkpoint = _decode(
-                node, {name: file.get_tensor(name).clone() for name in counts}, 0
-            )
+            with torch.device("cpu"):
+                tensors = {name: file.get_tensor(name).clone() for name in counts}
+            checkpoint = _decode(node, tensors, 0)
         except Exception as err:
             raise ValueError(_MALFORMED.format(_truncate(str(err), 200))) from err
     stored = checkpoint.get(_VERSION_KEY) if type(checkpoint) is dict else None

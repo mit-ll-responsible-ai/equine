@@ -141,24 +141,31 @@
   distances and returns its probabilities in that dtype. Its `predict` raises
   `ValueError` when its `pred_cov_type`, or with `relative_mahal` its
   `ood_cov_type`, is FULL (`forward` and `calibrate_temperature` when its
-  `pred_cov_type` is), when a float16 squared distance overflows, or when the
+  `pred_cov_type` is), also after a later cast back to float32 or a move to
+  another device, when a float16 squared distance overflows, or when the
   cast overflowed a covariance (a variance above a narrower dtype's largest
   value, 65504 in float16, also after casting back to float32), naming the
   repair: `update_support` after the cast, which rebuilds the covariances
-  from the cast model's embeddings. A model with a FULL `pred_cov_type` cast
-  to float16 or bfloat16 and back to float32 keeps its covariances rounded to
-  that dtype: over 1,000 random models per dtype (CPU and MPS), 1% (float16)
-  and 8 to 12% (bfloat16) raise `torch.linalg.LinAlgError` naming
-  `update_support` after the cast, and the rest predict probabilities a
-  median of 0.0015 (float16) or 0.012 (bfloat16) from the float32 model's,
-  0.49 (float16) or 0.57 to 0.77 (bfloat16) at the 99th percentile and up to
-  0.98 (float16) or 0.998 (bfloat16). EQUINE 0.1.8 kept the covariances in
-  their dtype through a cast: models fitted by `train_model` in float32 and
-  cast to float16 or bfloat16 predicted float32 probabilities (UNIT, DIAGONAL
-  or FULL `cov_type`, inputs of standard deviation 1 and 300, CPU and MPS),
-  and so did models cast to float16 and back to float32 at standard deviation
-  1000 or fitted in float64 at 1e25 and cast to float32 (CPU, within 1e-6 of
-  the fitted model).
+  from the cast model's embeddings (`train_model` rebuilds them too). Over
+  1,000 random models (a random `Linear` embedding) with a FULL
+  `pred_cov_type` per dtype and `ood_cov_type` (CPU and MPS), every model
+  cast to float16 or bfloat16 and back to float32 raises it; after
+  `update_support` with its own support, its probabilities lie at most
+  0.020 (float16) or 0.058 (bfloat16) from the float32 model's, and up to
+  0.0033 or 0.014 at the 99th percentile, against at most 0.13 or 0.46, and
+  up to 0.026 or 0.21 at the 99th percentile, for a model fitted in that
+  dtype. EQUINE 0.1.8 kept the covariances in their dtype through a cast and
+  predicted with DIAGONAL class and OOD covariances whatever its
+  `cov_type`: on the same models with `cov_type=CovType.FULL`, a cast to
+  float16 or bfloat16 and back to float32, which rounded the embedding
+  model's weights, moved probabilities by at most 0.0056 (float16) or 0.022
+  (bfloat16), and a model whose weights and inputs float16 holds exactly
+  predicted bit for bit as before a float16 round trip. Models fitted by
+  `train_model` in float32 and cast to float16 or bfloat16 predicted float32
+  probabilities (UNIT, DIAGONAL or FULL `cov_type`, inputs of standard
+  deviation 1 and 300, CPU and MPS), and so did models cast to float16 and
+  back to float32 at standard deviation 1000 or fitted in float64 at 1e25
+  and cast to float32 (CPU, within 1e-6 of the fitted model).
   `EquineGP.load` and `load_equine_model`
   accept `device=` (positional second argument) like `EquineProtonet.load`;
   an explicit device is checked before the file is read, and `meta`, an

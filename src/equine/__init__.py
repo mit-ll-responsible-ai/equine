@@ -19,6 +19,7 @@ from .registry import (
     registered_architectures,
 )
 from .utils import (
+    LegacyFormatError,
     brier_score,
     brier_skill_score,
     expected_calibration_error,
@@ -44,6 +45,7 @@ __all__ = [
     "EquineGP",
     "EquineProtonet",
     "CovType",
+    "LegacyFormatError",
     "MLP",
     "SpectralResidualMLP",
     "embedding_architecture",

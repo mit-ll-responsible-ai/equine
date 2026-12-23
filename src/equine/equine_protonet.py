@@ -1993,18 +1993,16 @@ class EquineProtonet(Equine):
 
         Raises
         ------
+        LegacyFormatError
+            As ``EquineGP.load`` raises it.
         ValueError
-            If the file is not in the current EQUINE format (rewrite it once
-            with ``python -m equine.upgrade``), holds a TorchScript embedding
-            (see ``equine.utils.load_checkpoint``), or names an unregistered
-            architecture. If ``device`` is unavailable here, names an index at
-            or above its device count, or lacks a dtype the file holds (float64
-            on MPS: load such a file with ``device="cpu"``). If the file's
-            support holds one class. If the file's ``cov_reg_type`` is not
+            As ``EquineGP.load`` raises it for the file's format, TorchScript,
+            architecture, ``device`` and ``temperature``. If the file's support
+            holds one class.
+            If the file's ``cov_reg_type`` is not
             ``"epsilon"`` or ``"shared"``, or is ``"shared"`` with a UNIT
             ``cov_type`` and ``pred_cov_type`` (a file without ``cov_reg_type``
-            loads as ``"epsilon"``). If the file's ``temperature`` is missing, or is
-            not a floating-point tensor of shape (1,) holding a finite value above 0.
+            loads as ``"epsilon"``).
         """
         model_save = _load_checkpoint_for_device(path, device)
         return cls._from_checkpoint(model_save, device, embedding_model=embedding_model)

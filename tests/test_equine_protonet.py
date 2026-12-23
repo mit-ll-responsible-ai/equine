@@ -1681,6 +1681,119 @@ def test_a_failed_train_model_leaves_an_untrained_model_in_eval_mode() -> None:
     assert_valid_prediction(model.predict(x), len(x), CLASSES)
 
 
+def _recording_loss(losses: list[torch.Tensor], convert=lambda loss: loss):
+    """Cross-entropy passed through ``convert``, appending each episode's loss
+    tensor to ``losses``."""
+
+    def loss_fn(logits, labels):
+        loss = convert(torch.nn.functional.cross_entropy(logits, labels))
+        losses.append(loss)
+        return loss
+
+    return loss_fn
+
+
+def _train_loss(loss_fn, num_episodes: int, model=None) -> list[float]:
+    """``train_model(...)["train_loss"]`` of ``model`` (by default a new seeded
+    Protonet) trained on ``separable_dataset()`` with ``loss_fn``."""
+    torch.manual_seed(0)
+    dataset, _, _ = separable_dataset()
+    if model is None:
+        model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
+    result = model.train_model(
+        dataset,
+        num_episodes=num_episodes,
+        support_size=10,
+        way=3,
+        episode_size=30,
+        loss_fn=loss_fn,
+    )
+    return result["train_loss"]
+
+
+@pytest.mark.parametrize("num_episodes", [1, 5])
+def test_train_model_returns_each_episode_loss(num_episodes) -> None:
+    """``train_loss`` holds one float per episode: that episode's loss."""
+    losses: list[torch.Tensor] = []
+    train_loss = _train_loss(_recording_loss(losses), num_episodes)
+    assert len(losses) == num_episodes
+    assert all(type(value) is float for value in train_loss)
+    assert train_loss == [float(loss.detach()) for loss in losses]
+
+
+@pytest.mark.parametrize("num_episodes", [0, -1])
+def test_train_model_without_episodes_returns_an_empty_train_loss(
+    num_episodes,
+) -> None:
+    assert _train_loss(torch.nn.functional.cross_entropy, num_episodes) == []
+
+
+@pytest.mark.parametrize("shape", [(), (1,), (1, 1)], ids=str)
+@pytest.mark.parametrize(
+    "dtype",
+    [torch.float16, torch.bfloat16, torch.float8_e4m3fn, torch.float64],
+    ids=str,
+)
+def test_a_one_element_loss_of_any_float_dtype_gives_one_float_per_episode(
+    shape, dtype
+) -> None:
+    losses: list[torch.Tensor] = []
+    loss_fn = _recording_loss(losses, lambda loss: loss.to(dtype).reshape(shape))
+    train_loss = _train_loss(loss_fn, 3)
+    assert all(loss.dtype == dtype and loss.shape == shape for loss in losses)
+    assert train_loss == [float(loss.detach().double()) for loss in losses]
+
+
+def test_a_loss_whose_dtype_changes_between_episodes_gives_each_value() -> None:
+    """Losses in float8_e4m3fn, bfloat16, float64 and float16, in turn."""
+    dtypes = [torch.float8_e4m3fn, torch.bfloat16, torch.float64, torch.float16]
+    losses: list[torch.Tensor] = []
+    loss_fn = _recording_loss(losses, lambda loss: loss.to(dtypes[len(losses) % 4]))
+    train_loss = _train_loss(loss_fn, 6)
+    assert [loss.dtype for loss in losses] == dtypes + dtypes[:2]
+    assert train_loss == [float(loss.detach().double()) for loss in losses]
+
+
+def test_train_model_reads_no_episode_loss_on_the_host(monkeypatch) -> None:
+    """No episode's loss, or a view of one, is read with ``item()``, ``float()``
+    or ``tolist()`` during training, and nothing read that way requires grad."""
+    read: list[torch.Tensor] = []
+    for name in ("item", "__float__", "tolist"):
+        original = getattr(torch.Tensor, name)
+
+        def recording(self, *args, _original=original, **kwargs):
+            read.append(self)
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(torch.Tensor, name, recording)
+    losses: list[torch.Tensor] = []
+    _train_loss(_recording_loss(losses), 3)
+    monkeypatch.undo()
+    assert len(losses) == 3
+    storages = {loss.untyped_storage().data_ptr() for loss in losses}
+    assert read
+    assert storages.isdisjoint(t.untyped_storage().data_ptr() for t in read)
+    assert not any(t.requires_grad for t in read)
+
+
+def test_train_loss_after_a_failed_run_holds_the_next_runs_episodes_only() -> None:
+    model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
+    losses: list[torch.Tensor] = []
+    record = _recording_loss(losses)
+
+    def interrupt_the_third_episode(logits, labels):
+        if len(losses) == 2:
+            raise KeyboardInterrupt
+        return record(logits, labels)
+
+    with pytest.raises(KeyboardInterrupt):
+        _train_loss(interrupt_the_third_episode, 5, model)
+    losses.clear()
+    train_loss = _train_loss(_recording_loss(losses), 2, model)
+    assert train_loss == [float(loss.detach()) for loss in losses]
+    assert len(train_loss) == 2
+
+
 def test_outlier_scores_keep_the_kdes_when_a_kde_fit_fails(monkeypatch) -> None:
     model, _, _ = quick_protonet()
     kdes = dict(model.outlier_score_kde)

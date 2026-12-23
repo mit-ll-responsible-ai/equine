@@ -648,11 +648,139 @@ def test_protonet_train_model_accepts_float64_dataset(device):
     )
     assert_on_device(model, device)
     assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
-    assert set(result) == {"train_summary", "calib_x", "calib_y"}
+    assert set(result) == {"train_summary", "calib_x", "calib_y", "train_loss"}
     assert result["calib_x"].device.type == result["calib_y"].device.type == "cpu"
     assert result["calib_x"].dtype == torch.float64
     assert result["calib_y"].dtype == y.dtype
     assert result["calib_x"].shape == (len(result["calib_y"]), FEATURES)
+
+
+@pytest.mark.parametrize("device", devices())
+def test_protonet_train_loss_accepts_a_float64_loss_on_the_cpu(device):
+    """A loss_fn that returns a one-element float64 CPU tensor trains a Protonet
+    on ``device`` and its train_loss holds each episode's loss."""
+    torch.manual_seed(0)
+    dataset, _, _ = separable_dataset()
+    model = eq.EquineProtonet(
+        BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, device=device
+    )
+    values: list[float] = []
+
+    def loss_fn(logits, labels):
+        loss = torch.nn.functional.cross_entropy(
+            logits.cpu().double(), labels.cpu()
+        ).reshape(1)
+        values.append(float(loss.detach()))
+        return loss
+
+    result = model.train_model(
+        dataset,
+        num_episodes=3,
+        support_size=10,
+        way=3,
+        episode_size=30,
+        loss_fn=loss_fn,
+    )
+    assert len(values) == 3
+    assert result["train_loss"] == values
+
+
+@pytest.mark.parametrize("device", devices())
+def test_protonet_train_loss_holds_each_episode_loss_on_the_device(device):
+    """With the default loss, computed on ``device``, train_loss holds each
+    episode's loss."""
+    torch.manual_seed(0)
+    dataset, _, _ = separable_dataset()
+    model = eq.EquineProtonet(
+        BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, device=device
+    )
+    losses: list[torch.Tensor] = []
+
+    def loss_fn(logits, labels):
+        loss = torch.nn.functional.cross_entropy(logits, labels)
+        losses.append(loss)
+        return loss
+
+    result = model.train_model(
+        dataset,
+        num_episodes=4,
+        support_size=10,
+        way=3,
+        episode_size=30,
+        loss_fn=loss_fn,
+    )
+    assert [loss.device.type for loss in losses] == [torch.device(device).type] * 4
+    assert result["train_loss"] == [float(loss.detach().cpu()) for loss in losses]
+
+
+@pytest.mark.parametrize("device", devices())
+@pytest.mark.parametrize(
+    "places",
+    [["model", "cpu", "model", "cpu"], ["model", "model", "cpu64", "cpu64"]],
+    ids=["model-cpu-model-cpu", "model-model-cpu64-cpu64"],
+)
+def test_protonet_train_loss_follows_a_loss_that_changes_device(device, places):
+    """A loss returned on the model's device, moved to the CPU, or moved to the
+    CPU as float64, as ``places`` says per episode, gives each episode's value."""
+    torch.manual_seed(0)
+    dataset, _, _ = separable_dataset()
+    model = eq.EquineProtonet(
+        BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, device=device
+    )
+    losses: list[torch.Tensor] = []
+
+    def loss_fn(logits, labels):
+        loss = torch.nn.functional.cross_entropy(logits, labels)
+        place = places[len(losses)]
+        if place != "model":
+            loss = loss.cpu()
+        if place == "cpu64":
+            loss = loss.double()
+        losses.append(loss)
+        return loss
+
+    result = model.train_model(
+        dataset,
+        num_episodes=4,
+        support_size=10,
+        way=3,
+        episode_size=30,
+        loss_fn=loss_fn,
+    )
+    assert result["train_loss"] == [float(loss.detach().cpu()) for loss in losses]
+
+
+@pytest.mark.parametrize("device", devices())
+def test_protonet_train_loss_takes_a_float64_cpu_loss_then_losses_on_the_device(
+    device,
+):
+    """Float64 CPU losses in the first and last episodes and float32 losses on
+    ``device`` in between: the model trains and train_loss holds each value."""
+    torch.manual_seed(0)
+    dataset, x, _ = separable_dataset()
+    model = eq.EquineProtonet(
+        BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, device=device
+    )
+    values: list[float] = []
+
+    def loss_fn(logits, labels):
+        loss = torch.nn.functional.cross_entropy(logits, labels)
+        if len(values) in (0, 3):
+            loss = loss.cpu().double()
+        values.append(float(loss.detach()))
+        return loss
+
+    result = model.train_model(
+        dataset,
+        num_episodes=4,
+        support_size=10,
+        way=3,
+        episode_size=30,
+        loss_fn=loss_fn,
+    )
+    assert len(values) == 4
+    assert result["train_loss"] == values
+    assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
 
 
 @pytest.mark.parametrize("device", devices())

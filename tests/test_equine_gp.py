@@ -847,6 +847,45 @@ def test_the_last_validation_pass_uses_the_rebuilt_precision() -> None:
     )
 
 
+class _NanToZero(torch.nn.Module):
+    """Replaces NaN inputs by 0."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.nan_to_num(x, nan=0.0)
+
+
+def test_validation_inputs_the_embedding_maps_to_finite_values_are_accepted() -> None:
+    """A NaN validation input that the embedding model replaces by 0 gives finite
+    logits: train_model returns the metric computed on every validation row."""
+    torch.manual_seed(0)
+    dataset, x, y = separable_dataset()
+    x_val = x[:64].clone()
+    x_val[40, 1] = float("nan")
+    model = eq.EquineGP(
+        torch.nn.Sequential(_NanToZero(), BasicEmbeddingModel(FEATURES, CLASSES)),
+        CLASSES,
+        CLASSES,
+        num_random_features=16,
+    )
+    result = model.train_model(
+        dataset,
+        torch.nn.CrossEntropyLoss(),
+        torch.optim.SGD(model.parameters(), lr=0.05),
+        num_epochs=2,
+        batch_size=32,
+        validation_dataset=torch.utils.data.TensorDataset(x_val, y[:64]),
+        val_metrics=[_SumOfTopProbabilities()],
+    )
+    metric = _SumOfTopProbabilities()
+    with torch.no_grad():
+        for batch in x_val.split(32):
+            metric.update(model(batch), torch.empty(0))
+    assert bool(torch.isfinite(metric.compute()))
+    torch.testing.assert_close(
+        result["val_metrics"][0][-1], metric.compute(), rtol=0, atol=1e-9
+    )
+
+
 def _bfloat16_gp(classes: int):
     """An untrained bfloat16 GP over a small MLP, float32 rows of ``classes``
     shifted normal clusters of 200, their labels, and the generator that drew them.

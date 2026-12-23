@@ -665,6 +665,16 @@ def _one_row_per_example(output: torch.Tensor, rows: int, name: str) -> torch.Te
     return output
 
 
+def _autocast_off(device_type: str) -> contextlib.AbstractContextManager[Any]:
+    """``torch.autocast(device_type, enabled=False)`` when autocast is available and
+    on for ``device_type``; otherwise ``contextlib.nullcontext()``."""
+    if torch.amp.is_autocast_available(device_type) and torch.is_autocast_enabled(
+        device_type
+    ):
+        return torch.autocast(device_type, enabled=False)
+    return contextlib.nullcontext()
+
+
 _MODULE_EXAMPLE = "a torch.nn.Module, such as equine.MLP(6, [16], 3)"
 _LOSS_EXAMPLE = "a callable loss, such as torch.nn.functional.cross_entropy"
 

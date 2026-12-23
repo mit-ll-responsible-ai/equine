@@ -1346,8 +1346,9 @@
   - On MPS, which has no float64, the precision matrix is summed and inverted
     in float32, as before.
   - A cast to float16 or bfloat16 keeps the precision matrix and the
-    covariance in float32, and the predictive variance is computed in the
-    covariance's dtype.
+    covariance in float32, and the predictive variance and the mean-field
+    scale `sqrt(1 + 25 * variance)` are computed in the covariance's dtype; the
+    scale is then cast to the model's dtype.
   - `train_model` refuses with `ValueError`, after the rebuild and before each
     validation pass, a model whose precision matrix `predict` could not invert
     (the matrix plus the 1e-7 jitter, in the dtype `predict` inverts it in, has
@@ -1357,6 +1358,12 @@
     `model.cpu().double()`; for a float64 model, whose random features are then
     too large, `model.model.rff.feature_scale.fill_(2.0)`.
   - The update's cost is in the entry on the precision update under Changed.
+- Under float16 or bfloat16 `torch.autocast`, `predict` and `forward` of a
+  float32 `EquineGP` computed the predictive variance and the mean-field scale
+  `sqrt(1 + 25 * variance)` in the autocast dtype: under float16 a variance
+  above about 2,620 overflowed the scale, and the logits became 0 (uniform
+  probabilities). Both are computed in the covariance's dtype with autocast
+  off, and the scale is then cast to the logits' dtype.
 - `EquineGP.train_model` left a precision matrix built while the weights were
   still training. The matrix is reset at the start of each epoch, and each
   training batch adds its features to it before the optimizer step changes

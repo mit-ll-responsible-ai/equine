@@ -40,6 +40,7 @@ from .utils import (
     EQUINE_FORMAT_VERSION,
     _adopt_buffer_dtypes,
     _adopt_stored_dtypes,
+    _autocast_off,
     _checked_settings,
     _checked_temperature,
     _cholesky_with_jitter,
@@ -440,13 +441,8 @@ class _LinearHead(torch.nn.Linear):
         """
         _require_emb_out_dim(input, self.in_features)
         weight, bias = self.weight.to(input.dtype), self.bias.to(input.dtype)
-        device_type = input.device.type
-        if torch.amp.is_autocast_available(device_type) and torch.is_autocast_enabled(
-            device_type
-        ):
-            with torch.autocast(device_type, enabled=False):
-                return torch.nn.functional.linear(input, weight, bias)
-        return torch.nn.functional.linear(input, weight, bias)
+        with _autocast_off(input.device.type):
+            return torch.nn.functional.linear(input, weight, bias)
 
 
 def _load_head_weights(head: torch.nn.Module, stored: dict[str, Any]) -> None:

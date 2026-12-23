@@ -525,6 +525,54 @@ def test_gp_trained_under_autocast_keeps_a_positive_definite_precision(device):
     assert bool(torch.isfinite(model.predict(x[:20]).ood_scores).all())
 
 
+@pytest.mark.parametrize("device", devices())
+def test_gp_predicts_under_bfloat16_autocast(device):
+    """A float32 GP with 1,024 random features predicts finite probabilities under
+    bfloat16 autocast, within 0.05 of its float32 predict."""
+    model, x, _ = quick_gp(num_random_features=1024, device=device)
+    x = x.to(device)
+    expected = model.predict(x).classes
+    with torch.autocast(device, dtype=torch.bfloat16):
+        out = model.predict(x).classes
+    torch.testing.assert_close(out.float(), expected, rtol=0, atol=0.05)
+
+
+@pytest.mark.parametrize("device", devices())
+def test_gp_predictive_variance_under_float16_autocast(device, monkeypatch):
+    """A float32 GP whose covariance is scaled to a mean predictive variance of 3000
+    and whose mean logits reach 1000: under float16 autocast, ``mean_field_logits``
+    receives the variance of the features computed in float32 outside autocast
+    (within 1e-6), and the logits are float16 and within 0.05 of the float32
+    forward's, which reach about 4. On ``meta``, where autocast is not available,
+    the forward returns float32 meta logits of the same shape."""
+    model, x, _ = quick_gp(device=device)
+    laplace, x = model.model, x[:8].to(device)
+    with torch.no_grad():
+        k = laplace._forward_with_features(x)[1]
+        variance = ((k @ laplace.covariance) * k).sum(-1) * laplace.ridge_penalty
+        laplace.covariance.mul_(3000 / variance.mean())
+        scale = 1000 / laplace.beta(k).abs().max()
+        laplace.beta.weight.mul_(scale)
+        laplace.beta.bias.mul_(scale)
+        expected = laplace(x)
+    original, received = eq.equine_gp._Laplace.mean_field_logits, []
+
+    def recording(self, logits, pred_var, mean_field_factor):
+        received.append(pred_var)
+        return original(self, logits, pred_var, mean_field_factor)
+
+    monkeypatch.setattr(eq.equine_gp._Laplace, "mean_field_logits", recording)
+    with torch.no_grad():
+        with torch.autocast(device, dtype=torch.float16):
+            logits, k = laplace._forward_with_features(x)
+        variance = ((k @ laplace.covariance) * k).sum(-1) * laplace.ridge_penalty
+    torch.testing.assert_close(received[0], variance, rtol=1e-6, atol=0)
+    torch.testing.assert_close(logits, expected.half(), rtol=0, atol=0.05)
+    out = laplace.to("meta")(x.to("meta"))
+    meta = ("meta", torch.float32, expected.shape)
+    assert (out.device.type, out.dtype, out.shape) == meta
+
+
 def _equal_rows_gp(device, x, batch_size, features, **train_kwargs):
     """A float32 GP over ``Linear(4, 4)`` with ``features`` random features, and a
     function training it for one epoch on ``x`` (labels alternating 0, 1) with Adam."""

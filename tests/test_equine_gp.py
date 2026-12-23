@@ -231,6 +231,27 @@ def test_laplace_refuses_more_rows_than_num_data_in_one_epoch() -> None:
         model.model(x[:1])
 
 
+def test_a_training_mode_forward_is_refused_before_it_adds() -> None:
+    """``model.train(); model(x)`` on a trained model raises before the batch reaches
+    the embedding model or the precision matrix: every buffer, the embedding's
+    BatchNorm statistics included, is unchanged. Both repairs the message names
+    work."""
+    model, x, y = quick_gp(_batchnorm_dropout_embedding)
+    logits = model(x[:4])
+    model.train()
+    before = model_state(model)
+    with pytest.raises(RuntimeError) as refusal:
+        model(x[:4])
+    assert_model_unchanged(model, before)
+    assert re.search(r"model\.eval\(\).*EquineGP\.train_model", str(refusal.value))
+    model.eval()
+    assert torch.equal(model(x[:4]), logits)
+    model.train()
+    data = torch.utils.data.TensorDataset(x, y)
+    model.train_model(data, *_sgd(model), num_epochs=1, batch_size=32)
+    assert model(x[:4]).shape == (4, CLASSES)
+
+
 @pytest.mark.parametrize(
     "dtype, default_dtype, precision_dtype",
     [

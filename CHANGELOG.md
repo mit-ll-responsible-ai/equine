@@ -205,8 +205,10 @@
   dtype a model file stores, or one that is complex while the model's
   parameters are real. Values JSON does not hold (tuples, dict keys that are
   not strings, NaN and infinities, `OrderedDict` and its module versions,
-  `torch.Size`) are tagged, so they load back as they were saved. Loading reads
-  no pickle and runs no code from the file. Files written by earlier releases
+  `torch.Size`) are tagged, so they load back as they were saved, and
+  `utils.load_checkpoint(map_location=)` moves the tensors an `OrderedDict`'s
+  module versions hold with the others. Loading reads no pickle and runs no
+  code from the file. Files written by earlier releases
   are refused with `equine.LegacyFormatError`, a `ValueError`. Rewrite each one
   once, passing the embedding architecture it was built from (only for files
   you trust: the upgrade unpickles the file without restrictions and loads its
@@ -255,7 +257,9 @@
   `python -m equine.upgrade` refuse the file with a message saying that this
   torch has no `torch.jit.load`, and leave the file unchanged.
 - `load_equine_model` accepts `embedding_model` (keyword-only), like
-  `EquineProtonet.load` and `EquineGP.load`.
+  `EquineProtonet.load` and `EquineGP.load`. A load that raises leaves that
+  module's parameters and buffers (their device, dtype, values and `.grad`) and
+  its submodules' modes as they were; what its `set_extra_state` wrote stays.
 - Requires `torch >= 2.14.1`, which has MPS kernels for the Cholesky
   inversion and the entropy that `EquineGP` uses, so `EquineGP` trains and
   predicts on MPS (with EQUINE 0.1.8 and torch 2.6 or 2.9, `EquineGP.predict`
@@ -670,6 +674,40 @@
   where they are and move labels on another device to the model's. EQUINE 0.1.8
   raised torch's `RuntimeError` in the first case and `TypeError: Cannot
   convert a MPS Tensor to float64 dtype` in the second.
+- `EquineProtonet.save()` refuses a model whose embedding model, model head or
+  support changed after its last eval-mode fit (`update_support`, `train_model`
+  or `load`), as after a step of a hand-written fine-tune loop or a support row
+  edited through the dictionary `get_support()` returns, naming
+  `update_support` and `train_model`, and writes nothing. EQUINE 0.1.8 saved
+  such a model, and the loaded model embedded the support with the changed
+  weights but kept the saved outlier-score KDEs, so it predicted other class
+  probabilities and OOD scores than the saved one. The fit records a SHA-256 of
+  the floating and complex parameters and persistent buffers of the embedding
+  model and the model head, in float64 or complex128, and of the support;
+  integer and non-persistent buffers are not compared. A cast of the whole
+  model or of `model.model` (`half()`, `bfloat16()`, `double()`, `float()`,
+  `to(device)`) records the cast values when nothing changed before it, so the
+  cast model saves as before; a cast of a submodule alone that rounds is
+  refused as an edit is. A model unpickled from an earlier EQUINE, or whose
+  `model.model` was last fitted in training mode, holds no record and is
+  refused until `update_support`. Each eval-mode fit, load and save computes
+  the hash once, and each cast of the model twice; on macOS one hash took 0.09
+  to 0.22 s with a support of 20,000 rows of 1,024 float32 features and an
+  embedding model of 1 to 112 MiB, on the CPU or MPS.
+- `EquineGP.save()` refuses a support label that is not a class index of the
+  model (`0.5`, `-1` or `7` on a 3-class model, added through the dictionary
+  `get_support()` returns), naming it and `update_support`, and writes
+  nothing. A model file stores each label as an `int`; EQUINE 0.1.8 pickled
+  such a support as it was.
+- An `EquineGP` given another trained GP's state through
+  `nn.Module.load_state_dict` predicts with the covariance of the loaded
+  precision matrix. EQUINE 0.1.8 did not recompute it when the receiving GP had
+  predicted before and used the copied covariance buffer, so its OOD scores
+  could differ from those of the GP whose state it holds. When the loaded
+  `seen_data` is not above the GP's `num_data` minus `train_batch_size`, which
+  `load_state_dict` does not copy, `predict` raises a `RuntimeError` naming the
+  repair (`train_model`, or `save` and `EquineGP.load`), where EQUINE 0.1.8
+  raised `AssertionError: Not seen sufficient data for precision matrix`.
 - `EquineGP.calibrate_model` on inputs with NaN or infinite logits made the
   temperature NaN; it raises `ValueError` after that epoch, naming those
   inputs or a too large `calibration_lr` as the cause, and keeps the

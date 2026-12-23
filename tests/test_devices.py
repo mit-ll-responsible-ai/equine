@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import OrderedDict
 
 import pytest
 import torch
@@ -101,6 +102,38 @@ def test_save_load_round_trip(build, device, tmp_path):
         assert_predictions_close(before, loaded.predict(x[:5]))
 
 
+@pytest.mark.parametrize("device", devices())
+def test_a_protonet_moved_after_its_fit_saves_until_its_embedding_changes(
+    device, tmp_path
+):
+    """A Protonet fitted on the CPU and moved to ``device`` keeps the record of its
+    fit, which is the CPU one, and saves; after one changed embedding weight, save
+    refuses."""
+    model, _, _ = _protonet("cpu")
+    moved = copy.deepcopy(model).to(device)
+    assert moved.model._fitted_weights == model.model._fitted_weights
+    moved.save(str(tmp_path / "m.eq"))
+    with torch.no_grad():
+        next(moved.embedding_model.parameters()).view(-1)[0] += 0.1
+    with pytest.raises(ValueError, match="differs from that of the last eval-mode"):
+        moved.save(str(tmp_path / "edited.eq"))
+
+
+@pytest.mark.parametrize("device", devices())
+def test_load_checkpoint_moves_a_tensor_in_an_ordered_dicts_metadata(device, tmp_path):
+    """``load_checkpoint(map_location=device)`` moves a tensor that a
+    ``train_summary`` OrderedDict keeps in its ``_metadata``."""
+    model, _, _ = _protonet("cpu")
+    entry = OrderedDict(step=1)
+    entry._metadata = {"scale": torch.ones(2)}
+    model.train_summary["history"] = entry
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    checkpoint = equine.utils.load_checkpoint(path, map_location=device)
+    scale = checkpoint["train_summary"]["history"]._metadata["scale"]
+    assert scale.device.type == device
+
+
 # --- EquineGP -----------------------------------------------------------------
 
 
@@ -166,6 +199,22 @@ def test_gp_seen_count_follows_load_state_dict(device):
     assert fresh.model._seen_count == len(dataset)
     fresh.eval()
     assert_predictions_close(trained.predict(x[:5]), fresh.predict(x[:5]))
+
+
+@pytest.mark.parametrize("device", devices())
+def test_gp_load_state_dict_of_another_trained_gp_predicts_as_that_gp(device):
+    """A trained GP that predicted, given through ``load_state_dict`` the state of a
+    GP trained on other weights, predicts what that GP predicts; given the state of
+    a GP trained on fewer rows than its ``num_data``, predict names the repair."""
+    target, x, _ = _gp(device)
+    target.predict(x)
+    source, _, _ = quick_gp(device=device, num_epochs=2, seed=1)
+    target.load_state_dict(source.state_dict())
+    assert_predictions_close(source.predict(x), target.predict(x))
+    few, _, _ = quick_gp(device=device, data=(x[:40], separable_dataset()[2][:40]))
+    target.load_state_dict(few.state_dict())
+    with pytest.raises(RuntimeError, match=r"seen_data \(40\) .* EquineGP\.load\.$"):
+        target.predict(x)
 
 
 @_WITH_SUPPORT

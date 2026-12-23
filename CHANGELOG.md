@@ -1105,12 +1105,15 @@
   It now writes a new file next to the file `path` resolves to (following
   links), created with the permission bits of the file it replaces (less the
   umask), flushes it to disk, gives it that file's mode and renames it over
-  that file; a failed save leaves the old file as it was and removes the new
-  one. A file the caller may not write is refused with `PermissionError`, as
-  before. Saving also needs permission to write the directory: when the new
-  file cannot be created there, the `OSError` names `path`, the directory and
-  the repair. Other hard links to the old file keep the old content, and the
-  saved file has the owner, ACL and extended attributes of a new file.
+  that file. The file at `path` is always the old file or the complete new
+  one: a save that fails before the rename, an interrupt included, removes the
+  new file, and an interrupt that arrives as the rename completes is raised
+  with the new file in place. A file the caller may not write is refused with
+  `PermissionError`, as before. Saving also needs permission to write the
+  directory: when the new file cannot be created there, the `OSError` names
+  `path`, the directory and the repair. Other hard links to the old file keep
+  the old content, and the saved file has the owner, group, ACL and extended
+  attributes of a new file.
 - `EquineGP.predict` and `EquineGP.forward` (`model(x)`) raised
   `RuntimeError` for a single unbatched example in eval mode; in training
   mode `forward` returned 1-D logits, counted the example's features as

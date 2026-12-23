@@ -17,6 +17,7 @@ import itertools
 import json
 import os
 import re
+import sys
 import tracemalloc
 import warnings
 from pathlib import Path
@@ -2022,6 +2023,91 @@ def test_upgrade_removes_its_file_when_the_write_fails(tmp_path, monkeypatch) ->
         _upgrade(str(path))
 
     assert path.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["legacy.eq"]
+
+
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+@pytest.mark.parametrize(
+    "where, caller",
+    [
+        ("open", "_require_output"),
+        ("open", "_write_checked"),
+        ("close", "_require_output"),
+        ("_create_partial", "_require_output"),
+        ("_create_partial", "_write_checked"),
+    ],
+)
+def test_an_interrupted_upgrade_leaves_no_file_beside_the_original(
+    tmp_path, monkeypatch, where, caller
+) -> None:
+    """A KeyboardInterrupt raised as ``where`` returns, for the probe
+    (``_require_output``) or the written file (``_write_checked``), leaves the
+    original as it was and no ``.upgrading`` file, and closes the descriptor
+    ``_create_partial`` returned."""
+    model, _ = _trained_protonet()
+    path = tmp_path / "legacy.eq"
+    _write_legacy_protonet_file(model, str(path))
+    before = path.read_bytes()
+    module = equine.upgrade if where == "_create_partial" else os
+    real = getattr(module, where)
+    returned = []
+
+    def interrupted(*args, **kwargs):
+        result = real(*args, **kwargs)
+        frame = sys._getframe(1)
+        while frame is not None and frame.f_code.co_name != caller:
+            frame = frame.f_back
+        if frame is None or (where == "open" and not args[0].endswith(".upgrading")):
+            return result
+        returned.append(result)
+        if where == "open":
+            os.close(result)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(module, where, interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _upgrade(str(path))
+
+    assert len(returned) == 1
+    assert path.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["legacy.eq"]
+    if where == "_create_partial":
+        with pytest.raises(OSError):
+            os.fstat(returned[0][0])
+
+
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+@pytest.mark.parametrize("where", ["fdopen", "load_checkpoint"])
+def test_an_upgrade_stopped_once_its_file_is_opened_leaves_the_close_to_it(
+    tmp_path, monkeypatch, where
+) -> None:
+    """A KeyboardInterrupt raised once ``os.fdopen`` has the written file's
+    descriptor (as it returns, or as the file is read back) leaves closing it to
+    the file object: ``_write_checked`` calls ``os.close`` on nothing."""
+    model, _ = _trained_protonet()
+    path = tmp_path / "legacy.eq"
+    _write_legacy_protonet_file(model, str(path))
+    module = os if where == "fdopen" else equine.upgrade
+    real = getattr(module, where)
+    close = os.close
+    callers = []
+
+    def interrupted(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if where == "fdopen":
+            result.close()
+        raise KeyboardInterrupt
+
+    def recorded(descriptor):
+        callers.append(sys._getframe(1).f_code.co_name)
+        close(descriptor)
+
+    monkeypatch.setattr(module, where, interrupted)
+    monkeypatch.setattr(os, "close", recorded)
+    with pytest.raises(KeyboardInterrupt):
+        _upgrade(str(path))
+
+    assert callers == ["_require_output"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["legacy.eq"]
 
 

@@ -519,12 +519,17 @@ def _require_output(target: str) -> None:
             f"The output '{target}' cannot be written: '{directory}' is not an "
             "existing directory."
         )
+    created: list[tuple[int, str]] = []
     try:
-        descriptor, probe = _create_partial(target)
+        _create_partial(target, created)
     except OSError as err:
         raise ValueError(f"The output '{target}' cannot be written: {err}") from err
-    os.close(descriptor)
-    os.remove(probe)
+    finally:
+        for descriptor, probe in created:
+            try:
+                os.close(descriptor)
+            finally:
+                os.remove(probe)
 
 
 def _require_arguments(
@@ -652,13 +657,13 @@ def _reason(err: Exception, partial: str, path: str) -> str:
     return message if message.endswith(".") else f"{message}."
 
 
-def _create_partial(out_path: str) -> tuple[int, str]:
+def _create_partial(out_path: str, created: list[tuple[int, str]]) -> tuple[int, str]:
     """
     Create the file the upgrade is written to before it replaces ``out_path``, and
     return its descriptor (open for writing) and path. It is a new file with a random
     name next to ``out_path``, created exclusively, and with the permission bits of the
     file it replaces plus owner read and write (those of a new file otherwise), less the
-    umask.
+    umask. The descriptor and path are also appended to ``created``.
     """
     directory = _parent_directory(out_path)
     mode = (
@@ -671,13 +676,19 @@ def _create_partial(out_path: str) -> tuple[int, str]:
         name = f".{os.path.basename(out_path)}.{token_hex(8)}.upgrading"
         partial = os.path.join(directory, name)
         try:
-            return os.open(partial, flags, mode), partial
+            descriptor = os.open(partial, flags, mode)
         except FileExistsError:
             continue
         except OSError as err:
             raise OSError(
                 f"Could not write '{partial}' ({_describe_error(err)})."
             ) from err
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(partial)
+            raise
+        created.append((descriptor, partial))
+        return descriptor, partial
     raise OSError(
         f"Could not create a file for the upgrade in '{directory}': each of "
         f"{_PARTIAL_ATTEMPTS} random names already exists."
@@ -834,8 +845,11 @@ def _write_checked(
     except ValueError as err:
         raise _unconverted(path, err) from err
     out_path = _replaced_file(path, out_path)
-    descriptor, partial = _create_partial(out_path)
+    created: list[tuple[int, str]] = []
+    handed = False
     try:
+        descriptor, partial = _create_partial(out_path, created)
+        handed = True
         with os.fdopen(descriptor, "wb") as file, _closed_quietly_on_error(file):
             try:
                 file.write(data)
@@ -866,9 +880,13 @@ def _write_checked(
             check(rebuilt.embedding_model)
             _move_into_place(file, partial, out_path, notes)
     except BaseException:
-        with contextlib.suppress(OSError):  # the upgrade's error is reported
-            if os.path.lexists(partial):
-                os.remove(partial)
+        for descriptor, partial in created:
+            if not handed:
+                with contextlib.suppress(OSError):
+                    os.close(descriptor)
+            with contextlib.suppress(OSError):  # the upgrade's error is reported
+                if os.path.lexists(partial):
+                    os.remove(partial)
         raise
     return out_path
 
@@ -994,7 +1012,10 @@ def upgrade_model_file(
         exist and allow creating a file. The result is written to a new file with a
         random name next to it, created with the permission bits of the file it replaces
         plus owner read and write, and moved into place only after it has been loaded
-        back and checked. A failed upgrade leaves the original as it was. A symbolic
+        back and checked. ``out_path`` always holds what it held before or the
+        complete upgraded file: an upgrade that fails before the move removes the new
+        file, and an interrupt that arrives as the move completes is raised with the
+        upgraded file in place. A symbolic
         link is followed and its target is replaced; the replaced file keeps its
         permission bits where the filesystem allows it. A link that cannot be followed,
         such as one that loops, is refused; a link to a missing file creates that file.

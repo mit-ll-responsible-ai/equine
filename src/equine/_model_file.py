@@ -17,6 +17,7 @@ that is not a string (or whose only key is a tag name), ``{"__odict__": {"items"
 """
 
 import contextlib
+import functools
 import json
 import math
 import os
@@ -268,7 +269,8 @@ def write(path: str | os.PathLike[str], checkpoint: dict[str, Any]) -> None:
 
     Once the file's bytes are built, they are written to a new file with a random
     hidden name in the directory of the file ``path`` resolves to (following links),
-    flushed to disk, given the mode of the file they replace, and renamed over it. A
+    created with the permission bits of the file they replace (less the umask),
+    flushed to disk, given that file's mode, and renamed over it. A
     failed write leaves the file at ``path`` as it was and removes the new file.
     Writing needs permission to write the directory, and the file at ``path`` when it
     exists; an OSError creating the new file is raised as the same type and errno,
@@ -280,10 +282,11 @@ def write(path: str | os.PathLike[str], checkpoint: dict[str, Any]) -> None:
     if replaces:
         # Raises PermissionError for a file the caller may not write.
         os.close(os.open(target, os.O_WRONLY))
+    mode = os.stat(target).st_mode & 0o777 if replaces else 0o666
     directory = os.path.dirname(target)
     partial = os.path.join(directory, f".{token_hex(8)}.saving")
     try:
-        file = open(partial, "xb")
+        file = open(partial, "xb", opener=functools.partial(os.open, mode=mode))
     except OSError as err:
         raise type(err)(
             err.errno,

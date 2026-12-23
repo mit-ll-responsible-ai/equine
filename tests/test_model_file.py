@@ -429,6 +429,32 @@ def test_write_follows_a_link_and_keeps_the_mode(tmp_path) -> None:
     assert torch.equal(_model_file.read(str(target))["x"], torch.ones(2))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+@pytest.mark.parametrize("existing", [0o600, None], ids=["over-0600", "new-file"])
+def test_write_creates_its_hidden_file_with_the_mode_it_replaces(
+    tmp_path, monkeypatch, existing
+) -> None:
+    """Under umask 022, the hidden file holds the replaced file's permission bits
+    from its creation (0o600 over a 0o600 file; 0o644 for a new file), observed
+    when its bytes are flushed."""
+    target = tmp_path / "target.eq"
+    if existing is not None:
+        target.write_bytes(b"old")
+        target.chmod(existing)
+    modes = []
+    fsync = os.fsync
+    monkeypatch.setattr(
+        os, "fsync", lambda fd: (modes.append(os.fstat(fd).st_mode & 0o777), fsync(fd))
+    )
+    umask = os.umask(0o022)
+    try:
+        _model_file.write(str(target), {"equine_format_version": VERSION})
+    finally:
+        os.umask(umask)
+    assert modes == [0o600 if existing else 0o644]
+    assert (target.stat().st_mode & 0o777) == (existing or 0o644)
+
+
 @pytest.mark.skipif(
     os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
     reason="POSIX permission bits, which root bypasses",

@@ -1326,20 +1326,16 @@
 <div class="language-text highlight"><pre><span></span><code>python -m equine.upgrade MODEL.eq [-o OUT.eq] [--recipe JSON] [--import MODULE]
                          [--check-inputs FILE | --no-check]
 </code></pre></div>
-<p>A PyTorch archive whose embedding is stored as a recipe and weights (formats 2 and 3,
-written by development builds) is read with <code>torch.load(weights_only=True)</code> and
-rewritten with the same contents, except that its calibrated temperature,
-<code>settings['init_temperature']</code>, becomes the <code>temperature</code> tensor,
-<code>init_temperature</code> becomes 1.0, and an EquineGP's covariance is computed from its
-precision matrix. The written file must load back to an equal checkpoint before it
-replaces the original.</p>
 <p>Files saved by EQUINE 0.1.x hold pickled Python objects, which
 <code>torch.load(weights_only=True)</code> refuses, and store the embedding model as
 TorchScript, which EQUINE does not load. The upgrade reads such a file with
 unrestricted unpickling and loads its TorchScript archive; both run code
 embedded in the file, so only upgrade files you trust. A file is unpickled
-without restrictions only after <code>torch.load(weights_only=True)</code> refused it and
-every argument that does not need the file has been checked.</p>
+without restrictions only after <code>torch.load(weights_only=True)</code> refused it or
+found no <code>equine_format_version</code> in it, and every argument that does not need the
+file has been checked.</p>
+<p>A PyTorch archive of format 2 or 3, written by a development build of EQUINE before
+format 4, is refused: save the model again with this EQUINE, or retrain it.</p>
 <p>For a TorchScript embedding the caller supplies the architecture: an instance of a
 registered architecture (<code>@equine.embedding_architecture</code>), or on the command line
 its recipe. The archive's weights are copied into it and the model is written as a
@@ -1405,13 +1401,13 @@ archive is loaded, unless the comparison is waived with <code>allow_unchecked=Tr
             <td>
               <div class="doc-md-description">
                 <p>The file to upgrade. A file that <code>load_checkpoint</code> reads is current, and
-nothing is written. A PyTorch archive is read with
-<code>torch.load(weights_only=True)</code>; a format-2 or format-3 file with no
-TorchScript archive is rewritten with the same contents, apart from the
-temperature and covariance entries the module docstring describes. A file
-that read refuses (a file saved by EQUINE 0.1.x) is then read with unrestricted
-unpickling, once the other arguments have been checked: only upgrade such
-files if you trust them. A TorchScript archive is loaded.</p>
+nothing is written. Any other file is read with
+<code>torch.load(weights_only=True)</code> first. A file that declares an
+<code>equine_format_version</code> is refused: formats 2 and 3, written by development
+builds before format 4, are not converted. A file that read refuses, or that
+declares no format (a file saved by EQUINE 0.1.x), is then read with
+unrestricted unpickling, once the other arguments have been checked: only
+upgrade such files if you trust them. A TorchScript archive is loaded.</p>
               </div>
             </td>
             <td>
@@ -1540,7 +1536,8 @@ data-only current-format file and nothing was written.</p>
             <td>
               <div class="doc-md-description">
                 <p>If the file is not an EQUINE model file, if <code>load_checkpoint</code> refuses
-it for a reason other than its age, if <code>out_path</code> names a directory,
+it for a reason other than its age, if it is a PyTorch archive that declares
+an <code>equine_format_version</code>, if <code>out_path</code> names a directory,
 is a symbolic link that cannot be followed, or its directory does not
 exist or no file can be created in it, if the file's embedding is
 TorchScript and <code>embedding_model</code> is None, is not a registered
@@ -1606,7 +1603,54 @@ the permission bits could not be copied.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/upgrade.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">876</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">829</span>
+<span class="normal">830</span>
+<span class="normal">831</span>
+<span class="normal">832</span>
+<span class="normal">833</span>
+<span class="normal">834</span>
+<span class="normal">835</span>
+<span class="normal">836</span>
+<span class="normal">837</span>
+<span class="normal">838</span>
+<span class="normal">839</span>
+<span class="normal">840</span>
+<span class="normal">841</span>
+<span class="normal">842</span>
+<span class="normal">843</span>
+<span class="normal">844</span>
+<span class="normal">845</span>
+<span class="normal">846</span>
+<span class="normal">847</span>
+<span class="normal">848</span>
+<span class="normal">849</span>
+<span class="normal">850</span>
+<span class="normal">851</span>
+<span class="normal">852</span>
+<span class="normal">853</span>
+<span class="normal">854</span>
+<span class="normal">855</span>
+<span class="normal">856</span>
+<span class="normal">857</span>
+<span class="normal">858</span>
+<span class="normal">859</span>
+<span class="normal">860</span>
+<span class="normal">861</span>
+<span class="normal">862</span>
+<span class="normal">863</span>
+<span class="normal">864</span>
+<span class="normal">865</span>
+<span class="normal">866</span>
+<span class="normal">867</span>
+<span class="normal">868</span>
+<span class="normal">869</span>
+<span class="normal">870</span>
+<span class="normal">871</span>
+<span class="normal">872</span>
+<span class="normal">873</span>
+<span class="normal">874</span>
+<span class="normal">875</span>
+<span class="normal">876</span>
 <span class="normal">877</span>
 <span class="normal">878</span>
 <span class="normal">879</span>
@@ -1651,59 +1695,7 @@ the permission bits could not be copied.</p>
 <span class="normal">918</span>
 <span class="normal">919</span>
 <span class="normal">920</span>
-<span class="normal">921</span>
-<span class="normal">922</span>
-<span class="normal">923</span>
-<span class="normal">924</span>
-<span class="normal">925</span>
-<span class="normal">926</span>
-<span class="normal">927</span>
-<span class="normal">928</span>
-<span class="normal">929</span>
-<span class="normal">930</span>
-<span class="normal">931</span>
-<span class="normal">932</span>
-<span class="normal">933</span>
-<span class="normal">934</span>
-<span class="normal">935</span>
-<span class="normal">936</span>
-<span class="normal">937</span>
-<span class="normal">938</span>
-<span class="normal">939</span>
-<span class="normal">940</span>
-<span class="normal">941</span>
-<span class="normal">942</span>
-<span class="normal">943</span>
-<span class="normal">944</span>
-<span class="normal">945</span>
-<span class="normal">946</span>
-<span class="normal">947</span>
-<span class="normal">948</span>
-<span class="normal">949</span>
-<span class="normal">950</span>
-<span class="normal">951</span>
-<span class="normal">952</span>
-<span class="normal">953</span>
-<span class="normal">954</span>
-<span class="normal">955</span>
-<span class="normal">956</span>
-<span class="normal">957</span>
-<span class="normal">958</span>
-<span class="normal">959</span>
-<span class="normal">960</span>
-<span class="normal">961</span>
-<span class="normal">962</span>
-<span class="normal">963</span>
-<span class="normal">964</span>
-<span class="normal">965</span>
-<span class="normal">966</span>
-<span class="normal">967</span>
-<span class="normal">968</span>
-<span class="normal">969</span>
-<span class="normal">970</span>
-<span class="normal">971</span>
-<span class="normal">972</span>
-<span class="normal">973</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">upgrade_model_file</span><span class="p">(</span>
+<span class="normal">921</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">upgrade_model_file</span><span class="p">(</span>
     <span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
     <span class="n">embedding_model</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">out_path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -1718,13 +1710,13 @@ the permission bits could not be copied.</p>
 <span class="sd">    ----------</span>
 <span class="sd">    path : str</span>
 <span class="sd">        The file to upgrade. A file that ``load_checkpoint`` reads is current, and</span>
-<span class="sd">        nothing is written. A PyTorch archive is read with</span>
-<span class="sd">        ``torch.load(weights_only=True)``; a format-2 or format-3 file with no</span>
-<span class="sd">        TorchScript archive is rewritten with the same contents, apart from the</span>
-<span class="sd">        temperature and covariance entries the module docstring describes. A file</span>
-<span class="sd">        that read refuses (a file saved by EQUINE 0.1.x) is then read with unrestricted</span>
-<span class="sd">        unpickling, once the other arguments have been checked: only upgrade such</span>
-<span class="sd">        files if you trust them. A TorchScript archive is loaded.</span>
+<span class="sd">        nothing is written. Any other file is read with</span>
+<span class="sd">        ``torch.load(weights_only=True)`` first. A file that declares an</span>
+<span class="sd">        ``equine_format_version`` is refused: formats 2 and 3, written by development</span>
+<span class="sd">        builds before format 4, are not converted. A file that read refuses, or that</span>
+<span class="sd">        declares no format (a file saved by EQUINE 0.1.x), is then read with</span>
+<span class="sd">        unrestricted unpickling, once the other arguments have been checked: only</span>
+<span class="sd">        upgrade such files if you trust them. A TorchScript archive is loaded.</span>
 <span class="sd">    embedding_model : torch.nn.Module | None</span>
 <span class="sd">        An instance of the registered architecture the file's embedding was</span>
 <span class="sd">        built from, needed only for a file whose embedding is TorchScript. The</span>
@@ -1758,7 +1750,8 @@ the permission bits could not be copied.</p>
 <span class="sd">    ------</span>
 <span class="sd">    ValueError</span>
 <span class="sd">        If the file is not an EQUINE model file, if ``load_checkpoint`` refuses</span>
-<span class="sd">        it for a reason other than its age, if ``out_path`` names a directory,</span>
+<span class="sd">        it for a reason other than its age, if it is a PyTorch archive that declares</span>
+<span class="sd">        an ``equine_format_version``, if ``out_path`` names a directory,</span>
 <span class="sd">        is a symbolic link that cannot be followed, or its directory does not</span>
 <span class="sd">        exist or no file can be created in it, if the file's embedding is</span>
 <span class="sd">        TorchScript and ``embedding_model`` is None, is not a registered</span>
@@ -1782,22 +1775,16 @@ the permission bits could not be copied.</p>
 <span class="sd">        the upgrade write a file whose embedding was not compared, or when</span>
 <span class="sd">        the permission bits could not be copied.</span>
 <span class="sd">    """</span>
-    <span class="n">checkpoint</span> <span class="o">=</span> <span class="n">_read_safely</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">checkpoint</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">_holds_torchscript</span><span class="p">(</span><span class="n">checkpoint</span><span class="p">):</span>
-        <span class="k">if</span> <span class="n">checkpoint</span><span class="p">[</span><span class="s2">"equine_format_version"</span><span class="p">]</span> <span class="o">==</span> <span class="n">EQUINE_FORMAT_VERSION</span><span class="p">:</span>
-            <span class="k">return</span> <span class="kc">None</span>
-        <span class="n">_require_output</span><span class="p">(</span><span class="n">_replaced_file</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">out_path</span><span class="p">))</span>
-        <span class="n">written</span><span class="p">,</span> <span class="n">notes</span> <span class="o">=</span> <span class="n">_convert</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">checkpoint</span><span class="p">,</span> <span class="n">out_path</span><span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span><span class="n">_DEPRECATION</span><span class="p">,</span> <span class="ne">FutureWarning</span><span class="p">,</span> <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
-        <span class="n">target</span> <span class="o">=</span> <span class="n">_replaced_file</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">out_path</span><span class="p">)</span>
-        <span class="n">_require_arguments</span><span class="p">(</span><span class="n">embedding_model</span><span class="p">,</span> <span class="n">check_inputs</span><span class="p">,</span> <span class="n">target</span><span class="p">)</span>
-        <span class="k">assert</span> <span class="n">embedding_model</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">checkpoint</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">checkpoint</span> <span class="o">=</span> <span class="n">_read_legacy</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
-        <span class="n">written</span><span class="p">,</span> <span class="n">notes</span> <span class="o">=</span> <span class="n">_upgrade</span><span class="p">(</span>
-            <span class="n">path</span><span class="p">,</span> <span class="n">checkpoint</span><span class="p">,</span> <span class="n">embedding_model</span><span class="p">,</span> <span class="n">out_path</span><span class="p">,</span> <span class="n">check_inputs</span><span class="p">,</span> <span class="n">allow_unchecked</span>
-        <span class="p">)</span>
+    <span class="k">if</span> <span class="n">_read_safely</span><span class="p">(</span><span class="n">path</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">None</span>
+    <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span><span class="n">_DEPRECATION</span><span class="p">,</span> <span class="ne">FutureWarning</span><span class="p">,</span> <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
+    <span class="n">target</span> <span class="o">=</span> <span class="n">_replaced_file</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">out_path</span><span class="p">)</span>
+    <span class="n">_require_arguments</span><span class="p">(</span><span class="n">embedding_model</span><span class="p">,</span> <span class="n">check_inputs</span><span class="p">,</span> <span class="n">target</span><span class="p">)</span>
+    <span class="k">assert</span> <span class="n">embedding_model</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+    <span class="n">checkpoint</span> <span class="o">=</span> <span class="n">_read_legacy</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+    <span class="n">written</span><span class="p">,</span> <span class="n">notes</span> <span class="o">=</span> <span class="n">_upgrade</span><span class="p">(</span>
+        <span class="n">path</span><span class="p">,</span> <span class="n">checkpoint</span><span class="p">,</span> <span class="n">embedding_model</span><span class="p">,</span> <span class="n">out_path</span><span class="p">,</span> <span class="n">check_inputs</span><span class="p">,</span> <span class="n">allow_unchecked</span>
+    <span class="p">)</span>
     <span class="k">for</span> <span class="n">note</span> <span class="ow">in</span> <span class="n">notes</span><span class="p">:</span>
         <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span><span class="n">note</span><span class="p">,</span> <span class="ne">UserWarning</span><span class="p">,</span> <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">written</span>

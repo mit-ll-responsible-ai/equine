@@ -39,6 +39,7 @@ from .utils import (
     _cholesky_with_jitter,
     _dtype_kind_mismatch,
     _embed,
+    _embed_first_examples,
     _embedding_checkpoint,
     _EpisodeSampler,
     _finite_float,
@@ -55,6 +56,7 @@ from .utils import (
     _require_calibration_settings,
     _require_device,
     _require_emb_out_dim,
+    _require_embedded_support,
     _require_entries,
     _require_examples,
     _require_finite_parameters,
@@ -66,6 +68,7 @@ from .utils import (
     _require_path,
     _require_rows,
     _require_same_length,
+    _require_stored_support,
     _require_support,
     _require_tensor,
     _require_weights_dict,
@@ -1068,16 +1071,6 @@ def _require_calibration_set(
             f"calib_y holds label {_label_text(unknown[0])}, which support_y does not; "
             "give calibration examples of the support's classes only."
         )
-
-
-def _embed_first_example(
-    embedding: torch.nn.Module, support: OrderedDict[int, torch.Tensor], device: str
-) -> torch.Tensor:
-    """``embedding`` of the first example of ``support`` on ``device``, in eval mode
-    and without autograd; every submodule's mode is restored (see ``_eval_mode``)."""
-    first = next(iter(support.values()))[:1]
-    with _eval_mode(embedding), torch.no_grad():
-        return embedding(_input_to_model(first, embedding, device))
 
 
 ###############################################
@@ -2336,8 +2329,9 @@ class EquineProtonet(Equine):
             ``relative_mahal`` or ``use_temperature`` is not True or False; a setting
             was assigned after the fit (see ``__init__``); the support holds a class
             with fewer examples than ``pred_cov_type`` needs (2, or 1 when it is
-            UNIT); the embedding model raises on the first example of the support;
-            the outlier-score KDEs and the support hold different labels; the
+            UNIT); the embedding model raises on the first example of a class of the
+            support; the support's classes hold examples of different shapes; the
+            outlier-score KDEs and the support hold different labels; the
             embedding model is not a registered architecture; an outlier-score KDE
             has unequal weights; its ``train_summary`` is not a dictionary with a
             string ``modelType``; its temperature is not a finite value above 0; a
@@ -2382,16 +2376,12 @@ class EquineProtonet(Equine):
                     f"needs at least {need} per "
                     "class; refit it with EquineProtonet.update_support",
                 )
-        try:
-            _embed_first_example(self.embedding_model, self.model.support, self.device)
-        except Exception as err:
-            raise _model_file._cannot_save(
-                "the embedding model",
-                "raised on the first example of the support "
-                f"({_truncate(_describe_error(err), 200)}); save once it embeds the "
-                "support, refitting a support it cannot read with "
-                "EquineProtonet.update_support",
-            ) from err
+        _require_embedded_support(
+            self.embedding_model,
+            self.model.support,
+            self.device,
+            "EquineProtonet.update_support",
+        )
         if set(self.outlier_score_kde) != set(self.model.support):
             raise _model_file._cannot_save(
                 "outlier_score_kde",
@@ -2400,6 +2390,7 @@ class EquineProtonet(Equine):
                 "the outlier scores with EquineProtonet.update_support",
             )
         checkpoint = self._to_checkpoint()
+        _require_stored_support(checkpoint["support"], "EquineProtonet.update_support")
         _checked_temperature(checkpoint, saving=True)
         _require_finite_weights(checkpoint["model_head_save"], "model_head_save", True)
         _model_file.write(path, checkpoint)
@@ -2637,13 +2628,18 @@ class EquineProtonet(Equine):
 
         _require_weights_dict(head_save, "model_head_save")
         supplied = embedding_model is not None
-        # emb_out_dim must be the embedding's output width, measured on one support
-        # row on the CPU before the model is built.
+        # The first row of every class of the support is embedded on the CPU before
+        # the model is built; emb_out_dim must be the first class's output width.
         try:
             embedding.to("cpu")
-            probe = _embed_first_example(embedding, support, "cpu")
         except Exception as err:
             raise _unembedded_support(err, supplied) from err
+        probe = _embed_first_examples(
+            embedding,
+            support,
+            "cpu",
+            lambda label, err: _unembedded_support(err, supplied, label),
+        )[0]
         width = probe.shape[-1] if probe.dim() > 0 else 1
         if settings["emb_out_dim"] != width:
             raise ValueError(

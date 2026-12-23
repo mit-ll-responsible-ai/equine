@@ -7,7 +7,7 @@ import itertools
 import math
 import os
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import icontract
@@ -23,7 +23,7 @@ from torchmetrics.classification import (
 
 from . import _model_file
 from ._model_file import EQUINE_FORMAT_VERSION
-from .equine import MIN_TEMPERATURE, Equine
+from .equine import MIN_TEMPERATURE, Equine, _eval_mode
 from .equine_output import EquineOutput
 from .registry import (
     _check_plain,
@@ -480,19 +480,23 @@ def _require_finite_weights(
             )
 
 
-def _unembedded_support(err: Exception, supplied: bool) -> ValueError:
+def _unembedded_support(
+    err: Exception, supplied: bool, label: int | None = None
+) -> ValueError:
     """The refusal of a model file for ``err``, raised while the model was rebuilt
-    from its support; with ``supplied``, one naming the ``embedding_model`` passed to
-    the loader as what raised it."""
+    from its support (from class ``label`` of it, when given); with ``supplied``, one
+    naming the ``embedding_model`` passed to the loader as what raised it."""
     reason = _truncate(_describe_error(err), 200)
+    where = "the model file's support"
+    if label is not None:
+        where = f"class {label} of {where}"
     if supplied:
         return ValueError(
-            f"The embedding_model could not embed the model file's support ({reason}); "
+            f"The embedding_model could not embed {where} ({reason}); "
             "pass an embedding_model that embeds it, or none to rebuild the file's own."
         )
     return ValueError(
-        f"The model could not be rebuilt from the model file's support ({reason}); "
-        f"{_FILE_REPAIR}"
+        f"The model could not be rebuilt from {where} ({reason}); {_FILE_REPAIR}"
     )
 
 
@@ -1015,6 +1019,68 @@ def _support_from_file(support: Any) -> OrderedDict[int, torch.Tensor]:
         example_shape = rows.shape[1:]
         converted[key] = rows
     return converted
+
+
+def _embed_first_examples(
+    embedding: torch.nn.Module,
+    support: Mapping[int, torch.Tensor],
+    device: str,
+    refusal: Callable[[int, Exception], Exception],
+) -> list[torch.Tensor]:
+    """
+    ``embedding`` of the first example of each class of ``support`` on ``device``, in
+    eval mode and without autograd; every submodule's mode is restored (see
+    ``_eval_mode``). An exception raised on the example of class ``label`` is replaced
+    by ``refusal(label, exception)``, raised from it.
+    """
+    embedded = []
+    with _eval_mode(embedding), torch.no_grad():
+        for label, rows in support.items():
+            try:
+                embedded.append(embedding(_input_to_model(rows[:1], embedding, device)))
+            except Exception as err:
+                raise refusal(label, err) from err
+    return embedded
+
+
+def _require_embedded_support(
+    embedding: torch.nn.Module,
+    support: Mapping[int, torch.Tensor],
+    device: str,
+    update_support: str,
+) -> None:
+    """Refuse to save a model whose ``embedding`` raises on the first example of a
+    class of its ``support`` (see ``_embed_first_examples``), naming the class and
+    ``update_support`` as the repair."""
+    _embed_first_examples(
+        embedding,
+        support,
+        device,
+        lambda label, err: _model_file._cannot_save(
+            "the embedding model",
+            f"raised on the first example of class {label} of the support "
+            f"({_truncate(_describe_error(err), 200)}); save once it embeds the "
+            f"support, refitting a support it cannot read with {update_support}",
+        ),
+    )
+
+
+def _require_stored_support(support: Any, update_support: str) -> None:
+    """Refuse to save a checkpoint whose ``support`` ``_support_from_file`` refuses (a
+    class whose examples have another shape than the first class's), naming that
+    class and ``update_support`` as the repair."""
+    try:
+        _support_from_file(support)
+    except ValueError as err:
+        labels = iter(support)
+        first = next(labels)
+        shape = support[first].shape[1:]
+        label = next(k for k in labels if support[k].shape[1:] != shape)
+        raise _model_file._cannot_save(
+            f"class {label} of the support",
+            f"holds examples of another shape than class {first}'s; refit it with "
+            f"{update_support}",
+        ) from err
 
 
 def _checked_temperature(

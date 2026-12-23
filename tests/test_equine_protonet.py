@@ -2510,6 +2510,52 @@ def test_calibrate_temperature_rejects_a_label_outside_the_support() -> None:
         model.calibrate_temperature(x[:3], torch.tensor([0.0, 1.0, 2.0]))
 
 
+def test_calibrate_temperature_targets_the_column_of_a_float16_label_exactly() -> None:
+    """A float16 ``calib_y`` of 2052 targets class 2052's column, as an int64 one
+    does, not that of class 2051, which float16 rounds to 2052."""
+    x = torch.tensor([[0.0], [1.0], [10.0], [11.0]])
+    y = torch.tensor([2051, 2051, 2052, 2052])
+    temperatures = []
+    for dtype in (torch.int64, torch.float16):
+        model = eq.EquineProtonet(
+            torch.nn.Identity(), emb_out_dim=1, use_temperature=True
+        )
+        model.update_support(x, y, calib_x=x + 0.2, calib_y=y)
+        model.calibrate_temperature(
+            torch.tensor([[10.5], [10.4], [10.6]]),
+            torch.full((3,), 2052, dtype=dtype),
+            num_calibration_epochs=5,
+            calibration_lr=0.1,
+        )
+        temperatures.append(model.temperature.item())
+    assert temperatures[0] == temperatures[1]
+
+
+@pytest.mark.parametrize("classes", [2, 20])
+@pytest.mark.parametrize("min_kde_samples", [None, 2])
+def test_float_labels_beyond_int64_fit_save_load_and_predict(
+    tmp_path, min_kde_samples, classes
+) -> None:
+    """Classes 0 to ``classes - 2`` and 2**70 of a float32 ``support_y``: each
+    outlier score is fitted on the class's own 3 calibration examples, and the saved
+    model loads and predicts as the fitted one."""
+    torch.manual_seed(0)
+    model = eq.EquineProtonet(
+        eq.MLP(1, [4], 2), emb_out_dim=2, min_kde_samples=min_kde_samples
+    )
+    labels = [*range(classes - 1), 2**70]
+    x = torch.randn(6 * classes, 1)
+    y = torch.tensor([float(label) for label in labels]).repeat(6)
+    model.update_support(x, y, calib_frac=0.5)
+    assert [kde.n for kde in model.outlier_score_kde.values()] == [3] * classes
+    model.save(str(tmp_path / "big.eq"))
+    loaded = eq.EquineProtonet.load(str(tmp_path / "big.eq"))
+    assert list(loaded.get_support()) == labels
+    expected, out = model.predict(x), loaded.predict(x)
+    assert torch.equal(out.classes, expected.classes)
+    assert torch.equal(out.ood_scores, expected.ood_scores)
+
+
 def test_update_support_scores_ood_with_the_new_labels_kdes() -> None:
     model, x, y = quick_protonet(labels=(0, 1, 2))
     keep = y < 2

@@ -16,6 +16,7 @@ from conftest import (
     lr_message,
     positive_int_message,
 )
+from golden_data import golden_dtype
 from hypothesis import given, settings, strategies as st
 
 import equine as eq
@@ -1393,6 +1394,21 @@ def test_generate_model_metrics_maps_true_labels_through_label_order(
     assert sum(matrix[i][j] for i in range(3) for j in range(3) if i != j) == 0
 
 
+def test_generate_model_metrics_compares_true_labels_with_label_order_exactly() -> None:
+    """A float32 ``true_y`` of 16777216 is column 1's label, not column 0's 16777217,
+    which float32 rounds to 16777216; 0 is column 2's label. An empty float16 ``y``
+    maps to no columns when float16 holds none of the labels."""
+    metrics = eq.generate_model_metrics(
+        _one_hot_output([1, 2]),
+        torch.tensor([16777216.0, 0.0]),
+        label_order=[16777217, 16777216, 0],
+    )
+    assert metrics["accuracy"] == pytest.approx(1.0)
+    assert metrics["confusionMatrix"] == [[0, 0, 0], [0, 1, 0], [0, 0, 1]]
+    empty = torch.zeros(0, dtype=torch.float16)
+    assert eq.utils._labels_to_columns(empty, [2049, 2051]).tolist() == []
+
+
 def test_generate_model_metrics_rejects_labels_outside_label_order() -> None:
     out = _one_hot_output([0, 1, 2, 2])
     with pytest.raises(ValueError, match=r"Labels \[3\] are not among"):
@@ -1404,6 +1420,13 @@ def test_generate_model_metrics_rejects_labels_outside_label_order() -> None:
             eq.generate_model_metrics(
                 out, torch.tensor([0, 2, 2, 2]), label_order=label_order
             )
+    empty = eq.EquineOutput(
+        classes=torch.zeros(2, 0),
+        ood_scores=torch.zeros(2),
+        embeddings=torch.ones(2, 1),
+    )
+    with pytest.raises(ValueError, match=r"Labels \[0\.0\] are not among .* \[\]\.$"):
+        eq.generate_model_metrics(empty, torch.tensor([0.0, 0.0]), label_order=[])
 
 
 def _indexed_rows(label_dtype):
@@ -1504,38 +1527,42 @@ def test_episode_sampler_matches_generate_episode(
         assert y_g.dtype == y_e.dtype
 
 
+def test_generate_episode_query_labels_are_exact_under_a_bfloat16_default() -> None:
+    """Under a bfloat16 default dtype, which rounds 257 to 256, the query labels of
+    an episode of 258 classes are 0 to 257."""
+    train_y = torch.arange(258).repeat(2)
+    with golden_dtype(torch.bfloat16):
+        _, _, query_y = eq.generate_episode(torch.zeros(516, 1), train_y, 1, 258, 258)
+    assert torch.equal(query_y, torch.arange(258))
+
+
 @pytest.mark.parametrize(
-    ("train_y", "labels", "compared"),
+    ("train_y", "labels"),
     [
         pytest.param(
             torch.arange(60) % 20,
             [torch.tensor(label) for label in range(20)],
-            0,
             id="0-d-tensor-labels",
         ),
         pytest.param(
             torch.tensor([*range(20), 2048, 2050]).repeat(3).half(),
-            [*range(20), 2048.0, 2049.0],
-            1,
-            id="float16-y-label-2049",
+            [*range(20), 2048.0, 2050.0],
+            id="float16-y",
         ),
         pytest.param(
             torch.tensor([*range(20), 2**24, 2**24 + 1]).repeat(2),
             [*map(float, range(20)), 2.0**24 + 1],
-            21,
             id="float-labels-int64-y",
         ),
     ],
 )
 def test_shuffled_indexes_of_many_labels_select_what_each_comparison_selects(
-    train_y, labels, compared, monkeypatch
+    train_y, labels, monkeypatch
 ) -> None:
-    """With more than 16 labels, the indexes and the RNG state after the call equal a
-    replay of ``_permuted_rows`` (``train_y == label``) for each label in order:
-    2049.0 selects float16 2048's rows, and 2**24 + 1.0 selects both int64 rows
-    that round to it in the default dtype. ``compared`` labels go through
-    ``torch.argwhere``: 2049.0, which ``train_y`` does not hold, and the float labels,
-    which ``train_y == label`` compares in float32."""
+    """With more than 16 labels, no label goes through ``torch.argwhere``, and the
+    indexes and the RNG state after the call equal a replay of ``_permuted_rows``
+    (``train_y == int(label)``) for each label in order: 2**24 + 1.0 selects only
+    int64 2**24 + 1's rows."""
     argwhere = torch.argwhere
     calls = []
     monkeypatch.setattr(
@@ -1546,14 +1573,21 @@ def test_shuffled_indexes_of_many_labels_select_what_each_comparison_selects(
         before = len(calls)
         shuffled = eq.utils._get_shuffle_idxs_by_class(train_y, labels)
         state = torch.get_rng_state()
-        assert len(calls) - before == compared
+        assert len(calls) == before
 
         torch.manual_seed(seed)
-        expected = [_permuted_rows(train_y, label) for label in labels]
+        expected = [_permuted_rows(train_y, int(label)) for label in labels]
         assert list(shuffled) == labels
         for label, rows in zip(labels, expected):
             assert torch.equal(shuffled[label], rows)
         assert torch.equal(torch.get_rng_state(), state)
+
+
+def test_shuffled_indexes_of_a_label_its_float16_y_cannot_hold_are_refused() -> None:
+    """2049.0, which float16 rounds to 2048, selects none of 2048's rows."""
+    train_y = torch.tensor([*range(20), 2048, 2050]).repeat(3).half()
+    with pytest.raises(ValueError, match=r"^Class 2049\.0 has no examples\.$"):
+        eq.utils._get_shuffle_idxs_by_class(train_y, [*range(20), 2048.0, 2049.0])
 
 
 def test_generate_support_takes_0_d_tensor_labels_of_many_classes() -> None:
@@ -1723,6 +1757,95 @@ def test_refusals_of_20_classes_name_each_class_count() -> None:
         model.update_support(
             x, y, calib_x=calib_x[calib_keep], calib_y=calib_y[calib_keep]
         )
+
+
+@pytest.mark.parametrize(
+    ("default", "train_y", "labels", "rows"),
+    [
+        (torch.float32, [16777216, 16777217, 16777217, 5], [16777217.0], {1, 2}),
+        (torch.bfloat16, [256, 256, 257, 257], [257.0], {2, 3}),
+        (torch.float32, [2048, 2049, 5, 5], [2049], {1}),
+        (torch.float32, [*range(17), 2.0**70], [*range(17), 2**70], {17}),
+    ],
+)
+def test_generate_support_takes_only_rows_equal_to_each_label(
+    default, train_y, labels, rows
+) -> None:
+    """A float label that the default dtype rounds onto its neighbour in an int64
+    ``train_y`` selects only its own rows, and 2**70 of 18 labels selects its row of a
+    float32 ``train_y``. ``rows`` holds the rows the last label may select. The third
+    case is the int64 repair that the float16 refusal names."""
+    train_y = torch.tensor(train_y)
+    with golden_dtype(default):
+        support = eq.generate_support(
+            torch.arange(len(train_y))[:, None], train_y, 1, labels
+        )
+    assert list(support) == [int(label) for label in labels]
+    assert int(support[int(labels[-1])][0, 0]) in rows
+
+
+def _no_examples(label, hint=""):
+    return (
+        f"Class {label} has 0 example(s) in train_y; support_size 1 needs at least 1; "
+        f"leave class {label} out of selected_labels.{hint}"
+    )
+
+
+_FLOAT16_2049 = _no_examples(
+    2049, " The dtype float16 holds no 2049; pass int64 labels."
+)
+
+
+@pytest.mark.parametrize(
+    ("train_y", "labels", "message"),
+    [
+        (torch.tensor([2048, 2048, 5, 5]).half(), [2049.0], _FLOAT16_2049),
+        (
+            torch.tensor([*range(100, 118), 2048, 2048]).half(),
+            [*range(100, 118), 2049.0],
+            _FLOAT16_2049,
+        ),
+        (torch.tensor([2048.0]).half(), [2048.0, 2049.0], _FLOAT16_2049),
+        (
+            torch.tensor([0, 0, 5, 5], dtype=torch.uint8),
+            [0, 256],
+            _no_examples(256, " The dtype uint8 holds no 256; pass int64 labels."),
+        ),
+        (torch.tensor([0, 0, 5, 5]), [3], _no_examples(3)),
+        (torch.tensor([0, 0, 5, 5]), [2**70], _no_examples(2**70)),
+        (torch.tensor([0.0, 0.0, 5.0, 5.0]), [2**1024], _no_examples(2**1024)),
+        (torch.tensor([0, 0, 5, 5]), [2.5], _no_examples(2.5)),
+        (torch.tensor([0, 0, 5, 5]), ["a"], _no_examples("a")),
+        (torch.tensor([0, 0, 5, 5]), [[0, 5]], _no_examples([0, 5])),
+        (torch.tensor([0, 0, 5, 5]), [(0, 5)], _no_examples((0, 5))),
+        (
+            torch.tensor([0, 0, 5, 5]),
+            [torch.tensor([1, 2])],
+            _no_examples("tensor([1, 2])"),
+        ),
+        (
+            torch.tensor([2**53, 2**53, 2**53 + 2, 2**53 + 2], dtype=torch.float64),
+            [np.int64(2**53 + 1)],
+            _no_examples(
+                2**53 + 1,
+                f" The dtype float64 holds no {2**53 + 1}; pass int64 labels.",
+            ),
+        ),
+        (
+            torch.tensor([2.0**63, 2.0**63, 5.0, 5.0]),
+            [np.uint64(2**63 + 1)],
+            _no_examples(2**63 + 1),
+        ),
+    ],
+)
+def test_generate_support_counts_only_rows_equal_to_each_label(
+    train_y, labels, message
+) -> None:
+    """A label that ``train_y``'s dtype cannot hold has no examples; the refusal adds
+    a hint when int64 holds the label and ``train_y``'s dtype does not."""
+    with pytest.raises(ValueError) as refusal:
+        eq.generate_support(torch.zeros(len(train_y), 1), train_y, 1, labels)
+    assert str(refusal.value) == message
 
 
 def _distinct_in_range(positions, n, k):

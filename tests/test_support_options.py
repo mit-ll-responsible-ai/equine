@@ -251,6 +251,100 @@ def test_an_explicit_calibration_set_with_a_sparse_class_is_refused() -> None:
     assert model.outlier_score_kde is before
 
 
+def _unheld(label, dtype):
+    return (
+        f"Class {label} has 0 calibration example(s) in calib_y; it needs at least 2. "
+        f"The dtype {dtype} holds no {label}; pass int64 labels."
+    )
+
+
+@pytest.mark.parametrize(
+    ("default", "support_y", "calib_y", "message"),
+    [
+        (
+            torch.float32,
+            torch.tensor([2048, 2048, 2049, 2049]),
+            torch.full((4,), 2048, dtype=torch.float16),
+            _unheld(2049, "float16"),
+        ),
+        (
+            torch.float32,
+            torch.tensor([2**24, 2**24, 2**24 + 1, 2**24 + 1]),
+            torch.full((4,), 2**24, dtype=torch.float32),
+            _unheld(2**24 + 1, "float32"),
+        ),
+        (
+            torch.float32,
+            torch.tensor([256, 256, 257, 257]),
+            torch.full((4,), 256, dtype=torch.bfloat16),
+            _unheld(257, "bfloat16"),
+        ),
+        (
+            torch.float32,
+            torch.tensor([0, 0, 65536, 65536]),
+            torch.zeros(4, dtype=torch.int16),
+            _unheld(65536, "int16"),
+        ),
+        (
+            torch.float32,
+            torch.tensor([0, 0, 256, 256]),
+            torch.zeros(4, dtype=torch.uint8),
+            _unheld(256, "uint8"),
+        ),
+        (
+            torch.float32,
+            torch.tensor([0, 0, 2**32, 2**32]),
+            torch.zeros(4, dtype=torch.int32),
+            _unheld(2**32, "int32"),
+        ),
+        (
+            torch.float32,
+            torch.tensor([2**24, 2**24, 2**24 + 1, 2**24 + 1], dtype=torch.float64),
+            torch.full((4,), 2**24 + 1),
+            "Class 16777216 has 0 calibration example(s) in calib_y; it needs at "
+            "least 2.",
+        ),
+        (
+            torch.bfloat16,
+            torch.tensor([256, 256, 257, 257], dtype=torch.float64),
+            torch.full((4,), 257),
+            "Class 256 has 0 calibration example(s) in calib_y; it needs at least 2.",
+        ),
+    ],
+)
+def test_a_calibration_count_takes_only_rows_equal_to_each_label(
+    default, support_y, calib_y, message
+) -> None:
+    """A class that ``calib_y``'s dtype cannot hold, or that the default dtype rounds
+    onto its neighbour when an int64 ``calib_y`` meets float labels, has no
+    calibration examples; the refusal adds a hint when int64 holds the class and
+    ``calib_y``'s dtype does not."""
+    model = eq.EquineProtonet(torch.nn.Identity(), emb_out_dim=1)
+    before = model_state(model)
+    with pytest.raises(ValueError) as refusal, golden_dtype(default):
+        model.update_support(
+            torch.tensor([[0.0], [1.0], [10.0], [11.0]]),
+            support_y,
+            calib_x=torch.tensor([[0.2], [0.9], [10.2], [10.9]]),
+            calib_y=calib_y,
+        )
+    assert str(refusal.value) == message
+    assert_model_unchanged(model, before)
+
+
+def test_a_class_its_calib_y_dtype_cannot_hold_shares_the_pooled_kde() -> None:
+    """With ``min_kde_samples``, class 2049, which a float16 ``calib_y`` cannot hold,
+    has no calibration examples and shares the KDE of all 7."""
+    model = eq.EquineProtonet(torch.nn.Identity(), emb_out_dim=1, min_kde_samples=2)
+    model.update_support(
+        torch.tensor([[0.0], [1.0], [10.0], [11.0], [20.0], [21.0]]),
+        torch.tensor([0, 0, 2048, 2048, 2049, 2049]),
+        calib_x=torch.tensor([[0.2], [0.9], [0.5], [0.7], [10.2], [10.9], [10.5]]),
+        calib_y=torch.tensor([0, 0, 0, 0, 2048, 2048, 2048]).half(),
+    )
+    assert [kde.n for kde in model.outlier_score_kde.values()] == [4, 3, 7]
+
+
 @pytest.mark.parametrize(
     "support_rows, explicit, message",
     [

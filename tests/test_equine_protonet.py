@@ -503,6 +503,78 @@ def test_float16_training_with_adams_default_epsilon_names_the_repair(
     assert_valid_prediction(fit(opt_class=adam).predict(x.half()), len(x), CLASSES)
 
 
+def _identity_linear() -> torch.nn.Linear:
+    """A ``Linear(4, 4)`` with weight ``I`` and bias 0."""
+    linear = torch.nn.Linear(4, 4)
+    with torch.no_grad():
+        linear.weight.copy_(torch.eye(4))
+        linear.bias.zero_()
+    return linear
+
+
+def _spread_classes(
+    std: float, rows: int, seed: int, spacing: float | None = None
+) -> tuple[torch.Tensor, ...]:
+    """``rows`` examples of each of 3 classes, 4 features of standard deviation
+    ``std`` with the class means ``spacing`` apart on the first (``2 * std`` when
+    None; centred on 0 when given), and float labels."""
+    gen = torch.Generator().manual_seed(seed)
+    y = torch.arange(3).repeat_interleave(rows)
+    x = std * torch.randn(len(y), 4, generator=gen)
+    x[:, 0] += 2 * std * y if spacing is None else spacing * (y - 1)
+    return x, y.float()
+
+
+_FULL = dict.fromkeys(["cov_type", "pred_cov_type", "ood_cov_type"], eq.CovType.FULL)
+
+
+@pytest.mark.parametrize("device", available_devices())
+@pytest.mark.parametrize(
+    "dtype, options, num_episodes, spacing",
+    [
+        pytest.param(
+            torch.float16, {"cov_reg_type": "shared"}, 0, None, id="float16-shared"
+        ),
+        pytest.param(torch.float16, _FULL, 5, None, id="float16-full"),
+        pytest.param(torch.bfloat16, _FULL, 5, None, id="bfloat16-full"),
+        pytest.param(torch.float16, {}, 0, 40000.0, id="float16-far-classes"),
+    ],
+)
+def test_a_half_precision_protonet_with_wide_classes_predicts_as_in_float32(
+    device, dtype, options, num_episodes, spacing
+) -> None:
+    """A float16 or bfloat16 Protonet fitted (no episodes, or 5 episodes of Adam
+    with eps=1e-4) on classes of standard deviation 30 with 96 support examples
+    each, (96 - 1) * 30**2 above float16's largest value 65504, stores a finite
+    covariance and predicts finite OOD scores and probabilities that are not
+    uniform, whose class agrees with the float32 model's on at least 95% of 60
+    queries (100% measured on CPU and MPS). So does a float16 model whose class
+    means lie 40000 apart, with prototypes and queries 80000 apart, above 65504."""
+    x, y = _spread_classes(30.0, 400, seed=1, spacing=spacing)
+    queries, _ = _spread_classes(30.0, 20, seed=2, spacing=spacing)
+    adam = functools.partial(torch.optim.Adam, eps=1e-4)
+    outputs = []
+    for cast in (torch.float32, dtype):
+        torch.manual_seed(0)
+        model = eq.EquineProtonet(_identity_linear(), 4, device=device, **options)
+        model = model.to(cast)
+        model.train_model(
+            torch.utils.data.TensorDataset(x.to(cast), y),
+            num_episodes,
+            support_size=96,
+            episode_size=150,
+            opt_class=adam,
+        )
+        outputs.append(model.predict(queries.to(cast)))
+    reference, out = (o.classes.detach().cpu() for o in outputs)
+    spread = (out.max(dim=1).values - out.min(dim=1).values).max()
+    assert spread > 0.5, f"uniform probabilities: largest spread {spread:.3g}"
+    assert torch.isfinite(model.model.covariance).all()
+    assert torch.isfinite(outputs[1].ood_scores).all()
+    agreement = (out.argmax(dim=1) == reference.argmax(dim=1)).float().mean()
+    assert agreement >= 0.95
+
+
 def _protonet_warnings(caught) -> list[str]:
     """The messages of the warnings in ``caught`` raised in equine_protonet.py."""
     return [str(w.message) for w in caught if w.filename.endswith("equine_protonet.py")]

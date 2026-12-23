@@ -575,18 +575,35 @@
   own dtype. EQUINE 0.1.8 raised `RuntimeError: expected m1 and m2 to have the
   same dtype` at the first batch. A float64 embedding's output is rounded to a
   float32 head's dtype; `model.double()` computes in float64 throughout.
-- An `EquineProtonet` builds its covariances (the UNIT covariance, the epsilon
-  regularization and the pooled `"shared"` covariance) in the dtype that its
-  support embeddings' dtype and float32 promote to, not in the default dtype.
+- An `EquineProtonet` builds its covariances (each class's and the global
+  DIAGONAL or FULL covariance, the UNIT covariance, the epsilon regularization
+  and the pooled `"shared"` covariance) in the dtype that its support
+  embeddings' dtype and float32 promote to, not in the default dtype, and
+  computes its distances in the dtype that the embeddings and the covariance
+  promote to.
   In EQUINE 0.1.8 a float32 model given its support under a float64 default
   stored float64 covariances and returned float64 probabilities; a float64
   model's epsilon was rounded through a float32 default, so a model saved under
   the float64 default and loaded under the float32 default moved its
   probabilities by about 1e-10; and a model built and trained under a bfloat16
   default raised `TypeError: Got unsupported ScalarType BFloat16`
-  (`NotImplementedError` with a FULL covariance). A bfloat16 model computes its
-  distances in float32 and returns float32 probabilities and OOD scores under
-  any default dtype, as under the float32 default.
+  (`NotImplementedError` with a FULL covariance). A float16 or bfloat16 model
+  given its support in that dtype computes its distances in float32 and
+  returns float32 probabilities and OOD scores under any default dtype, as
+  under the float32 default.
+- A float16 or bfloat16 `EquineProtonet` with a FULL covariance (`cov_type`,
+  `pred_cov_type` or `ood_cov_type`) trains and predicts on the CPU and on
+  MPS. A float16 one trains and predicts where (n - 1) times a class's
+  variance, a squared distance, or a prototype's difference from an example,
+  exceeds 65504, float16's largest value (96 support examples of standard
+  deviation 30 or 300, or classes 40000 apart). EQUINE 0.1.8, given a
+  float16 or bfloat16 model with `cov_type=CovType.FULL` trained for 5
+  episodes with `Adam(eps=1e-4)` on inputs of standard deviation 1, 30 or 300,
+  raised `RuntimeError` (`expected m1 and m2 to have the same dtype`; on MPS,
+  `Expected arguments of same type`), or `LinAlgError` from `linalg.svd` for
+  float16 at standard deviation 300 (and 30 on MPS); a float16 model with the
+  DIAGONAL covariance, fitted on inputs of standard deviation 300, raised
+  scipy's `LinAlgError` from its outlier-score KDE.
 - `EquineGP.train_model`, after each epoch's training pass, and
   `EquineProtonet.train_model`, after its episodes, raise `ValueError` when
   training made a parameter NaN or infinite, naming the parameter and the

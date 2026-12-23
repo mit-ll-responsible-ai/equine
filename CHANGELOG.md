@@ -577,10 +577,11 @@
   `EquineProtonet.train_model` with `use_temperature`, which restarts the
   temperature from `init_temperature`, refuses the same values before anything
   changes, naming `model.init_temperature`; EQUINE 0.1.8 restarted from any
-  value. Loading still accepts a file's `init_temperature` below 1e-3, so a
-  model loaded from such a file needs `model.init_temperature = 1.0` before
-  `train_model` with `use_temperature`; `save()` and loading refuse one that is
-  not finite and above 0.
+  value. Loading still accepts a file's `init_temperature` below 1e-3 (the
+  constructor, a subclass's included, receives 1.0 and the loaded model holds
+  the file's value), so a model loaded from such a file needs
+  `model.init_temperature = 1.0` before `train_model` with `use_temperature`;
+  `save()` and loading refuse one that is not finite and above 0.
 - `brier_score`, `brier_skill_score`, `expected_calibration_error`,
   `generate_model_metrics` and `generate_model_summary` refuse labels that are
   not 1-D class indices of the probabilities' columns, and probabilities that
@@ -992,9 +993,10 @@
   for an embedding model without parameters (#256). The head is now a
   `torch.nn.Linear(emb_out_dim, emb_out_dim)` with weight `I` and bias 0,
   built without drawing random numbers, and `train_model` trains it with the
-  embedding model. It computes in the dtype of the embedding model's output.
-  Until it is trained it returns that output unchanged (for finite values), as
-  the `Identity` did; models trained with `train_model` change. `save()`
+  embedding model. It computes in the dtype of the embedding model's output,
+  under `torch.autocast` too. Until it is trained it returns that output
+  unchanged (for finite values), as the `Identity` did; models trained with
+  `train_model` change. `save()`
   writes no head weights when the head equals, dtype included, the one
   `create_model_head` builds in the default dtype (as for a model given its
   support by `update_support` alone), and `equine.upgrade` writes none for a

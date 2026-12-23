@@ -168,6 +168,37 @@ def test_train_model_trains_the_head_of_a_frozen_embedding(embedding) -> None:
     assert all(torch.equal(a, b) for a, b in zip(before, backbone.parameters()))
 
 
+# Device type -> the dtype autocast computes in on it.
+_AUTOCAST_DTYPES = {"cpu": torch.bfloat16, "cuda": torch.float16, "mps": torch.float16}
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_untrained_head_returns_its_input_under_autocast(device) -> None:
+    """Under autocast on the input's device type, the untrained head returns a
+    float32 input unchanged, in float32. On ``meta``, where autocast is not
+    available, it returns a float32 meta tensor of the input's shape."""
+    head = eq.EquineProtonet(_FirstFeatures(), CLASSES, device=device).model.model_head
+    x = torch.randn(8, CLASSES, device=device)
+    with torch.autocast(device, dtype=_AUTOCAST_DTYPES[device]):
+        out = head(x)
+    assert out.dtype == torch.float32
+    assert torch.equal(out, x)
+    out = head.to("meta")(x.to("meta"))
+    assert (out.device.type, out.dtype, out.shape) == ("meta", torch.float32, x.shape)
+
+
+def test_predict_inside_and_outside_cpu_autocast_is_the_same() -> None:
+    """A model over an embedding model without parameters predicts the same bits
+    inside and outside CPU bfloat16 autocast."""
+    model, x, y = _build("no-parameters-float32", "cpu")
+    model.update_support(x, y, calib_frac=0.2)
+    expected = model.predict(x)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        out = model.predict(x)
+    assert torch.equal(out.classes, expected.classes)
+    assert torch.equal(out.ood_scores, expected.ood_scores)
+
+
 @pytest.mark.parametrize("emb_out_dim", [1, 2, 4])
 def test_emb_out_dim_other_than_the_embedding_width_is_refused(
     tmp_path, emb_out_dim

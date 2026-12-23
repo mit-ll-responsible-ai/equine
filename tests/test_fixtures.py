@@ -242,6 +242,42 @@ def test_subclass_requiring_ood_distance_receives_the_files_value(
     assert loaded.ood_distance == ood_distance
 
 
+class _RequiringInitTemperature:
+    """A base for a model subclass whose ``__init__`` requires ``init_temperature``
+    and records the value it receives."""
+
+    def __init__(self, *args, init_temperature: float, **kwargs) -> None:
+        super().__init__(*args, init_temperature=init_temperature, **kwargs)
+        self.received = init_temperature
+
+
+class _DefaultingInitTemperature:
+    """The same with ``init_temperature`` defaulting to 1.0."""
+
+    def __init__(self, *args, init_temperature: float = 1.0, **kwargs) -> None:
+        super().__init__(*args, init_temperature=init_temperature, **kwargs)
+        self.received = init_temperature
+
+
+@pytest.mark.parametrize("name", ["protonet", "gp"])
+@pytest.mark.parametrize("value, received", [(2.5, 2.5), (5e-4, 1.0)])
+def test_subclass_taking_init_temperature_receives_the_files_value(
+    tmp_path, name, value, received
+) -> None:
+    """A subclass whose ``__init__`` requires ``init_temperature``, and one that
+    defaults it, receive the value a file holds, or 1.0 for one below the
+    constructor's floor; both load with the file's value as ``init_temperature``."""
+    filename, base = FIXTURE_FILES[name]
+    model = base.load(_fixture(filename))
+    model.init_temperature = value
+    path = str(tmp_path / "saved.eq")
+    model.save(path)
+    for taking in (_DefaultingInitTemperature, _RequiringInitTemperature):
+        loaded = type(taking.__name__, (taking, base), {}).load(path)
+        assert loaded.received == received
+        assert loaded.init_temperature == value
+
+
 class _ProtonetSwallowingKwargs(eq.EquineProtonet):
     """An ``EquineProtonet`` subclass whose ``__init__`` takes ``**kwargs`` and
     does not pass them on."""

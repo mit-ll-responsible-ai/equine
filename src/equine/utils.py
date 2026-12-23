@@ -1269,6 +1269,16 @@ def _initial_temperature(value: object, name: str = "init_temperature") -> torch
     )
 
 
+def _constructor_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    """``settings`` with an ``init_temperature`` that ``_initial_temperature``
+    refuses replaced by 1.0."""
+    try:
+        _initial_temperature(settings.get("init_temperature", 1.0))
+    except ValueError:
+        return {**settings, "init_temperature": 1.0}
+    return settings
+
+
 def _finite_float(value: Any) -> float | None:
     """
     ``value`` as a finite ``float`` if it is exactly an ``int`` or ``float``.
@@ -1406,7 +1416,7 @@ def _checked_settings(cls: type, settings: Any, base: type) -> dict[str, Any]:
     Return a copy of a file's ``settings`` once ``cls`` (``base`` or a subclass of
     it) is known to accept them.
 
-    The settings are passed as ``cls(embedding, **settings)``.
+    The settings are passed as ``cls(embedding, **_constructor_settings(settings))``.
     Keys must be strings naming a parameter of ``cls.__init__`` (other than
     ``self`` and ``embedding_model``); a constructor taking ``**kwargs``
     accepts any string key. Keys that ``base.__init__`` takes and a subclass's

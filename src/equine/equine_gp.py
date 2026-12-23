@@ -34,6 +34,7 @@ from .utils import (
     _adopt_stored_dtypes,
     _checked_settings,
     _checked_temperature,
+    _constructor_settings,
     _divided_by_temperature,
     _embed,
     _embedding_checkpoint,
@@ -2087,9 +2088,9 @@ class EquineGP(Equine):
             "laplace_model_save",
         )
         # The file's init_temperature is assigned after the build, unchecked.
-        init_temperature = settings.pop("init_temperature", None)
+        init_temperature = settings.get("init_temperature")
         try:
-            eq_model = cls(embedding, **settings)
+            eq_model = cls(embedding, **_constructor_settings(settings))
         except Exception as err:
             raise ValueError(
                 f"Could not build {cls.__name__} from the model file's settings "

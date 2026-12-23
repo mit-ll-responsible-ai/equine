@@ -87,8 +87,23 @@ DEFAULT_EPSILON = 1e-5
 _SPREAD_EPSILONS = 64
 
 
-def _kde_to_state(kde: gaussian_kde) -> dict[str, Any]:
-    """Reduce a fitted ``gaussian_kde`` to tensors/scalars for safe saving."""
+def _kde_to_state(kde: gaussian_kde, where: str) -> dict[str, Any]:
+    """
+    Reduce a fitted ``gaussian_kde``, named ``where``, to tensors/scalars for safe
+    saving.
+
+    Raises
+    ------
+    ValueError
+        If the KDE's weights are not all equal.
+    """
+    if np.ptp(kde.weights) != 0:
+        raise _model_file._cannot_save(
+            where,
+            "has unequal weights, which a model file does not store; refit the "
+            "outlier scores with update_support, or assign a gaussian_kde built "
+            "without weights",
+        )
     return {
         "dataset": torch.as_tensor(kde.dataset).clone(),
         "bw_factor": float(cast(float, kde.factor)),
@@ -849,7 +864,7 @@ class Protonet(torch.nn.Module):
         # Through the model boundary: on the device and, for floating support, in the
         # embedding's dtype.
         self.support = OrderedDict(
-            (label, _input_to_model(x, self.embedding_model, self.device))
+            (label, _input_to_model(x, self.embedding_model, self.device).detach())
             for label, x in support.items()
         )
 
@@ -1256,8 +1271,8 @@ class EquineProtonet(Equine):
             ``"train_summary"``: the training summary (also kept as
             ``self.train_summary``); ``"calib_x"`` and ``"calib_y"``: the held
             out calibration data and labels as split from ``dataset`` (on its
-            device and in its dtypes; the copies moved to the model device are
-            internal).
+            device and in its dtypes, without autograd history; the copies moved
+            to the model device are internal).
 
         Raises
         ------
@@ -1279,11 +1294,21 @@ class EquineProtonet(Equine):
             training, if a calibration example's embedding or OOD distance holds a
             NaN or infinite value, or a class's calibration examples all have the
             same OOD distance up to rounding (see ``min_kde_samples``); the model is
-            then trained but its outlier scores are not refitted.
+            then untrained (see Notes).
         beartype.roar.BeartypeCallHintParamViolation
             If ``calib_frac`` or ``calibration_lr`` is not a float (an ``int``
             included, and a bool ``calibration_lr``), or ``num_calibration_epochs``
             is not an int, while contracts are on.
+
+        Notes
+        -----
+        If anything raises after the argument checks (an episode, the support
+        update, the outlier-score fit, the temperature calibration or the train
+        summary), ``KeyboardInterrupt`` included, the error propagates and the model
+        is untrained: it has no support and no outlier-score KDEs, and every module
+        is in eval mode. ``forward``, ``predict``, ``calibrate_temperature`` and
+        ``save`` then refuse it until ``update_support`` or a ``train_model`` call
+        returns. The weights keep the optimizer steps taken before the error.
         """
         if support_size < 2:
             raise ValueError(
@@ -1315,7 +1340,7 @@ class EquineProtonet(Equine):
         self.validate_feature_label_names(X.shape[-1], len(labels))
 
         train_x, calib_x, train_y, calib_y = stratified_train_test_split(
-            X, Y, test_size=calib_frac
+            X.detach(), Y, test_size=calib_frac
         )
         episode_queries = 1 if num_episodes > 0 else 0
         _require_examples_per_class(
@@ -1324,78 +1349,88 @@ class EquineProtonet(Equine):
         if self.min_kde_samples is None:
             _require_examples_per_class(calib_y, labels, "calibration", 2)
 
-        self.train()
+        try:
+            self.train()
 
-        if self.use_temperature:
-            # Rounded through the default dtype, then widened to the buffer's dtype.
-            self.temperature: torch.Tensor = torch.full(
-                (1,), self.init_temperature, device=self.temperature.device
-            ).to(self.temperature.dtype)
+            if self.use_temperature:
+                # Rounded through the default dtype, then widened to the buffer's dtype.
+                self.temperature: torch.Tensor = torch.full(
+                    (1,), self.init_temperature, device=self.temperature.device
+                ).to(self.temperature.dtype)
 
-        optimizer = opt_class(self.parameters())
+            optimizer = opt_class(self.parameters())
 
-        # Episodes and the support are sampled from train_x/train_y on the
-        # dataset's device and cross to self.device at the model boundary. The
-        # model uses the calibration split on self.device; the caller's is returned.
-        model_calib_x = _input_to_model(calib_x, self.embedding_model, self.device)
-        model_calib_y = calib_y.to(self.device)
+            # Episodes and the support are sampled from train_x/train_y on the
+            # dataset's device and cross to self.device at the model boundary. The
+            # model uses the calibration split on self.device; the caller's is returned.
+            model_calib_x = _input_to_model(calib_x, self.embedding_model, self.device)
+            model_calib_y = calib_y.to(self.device)
 
-        sampler = _EpisodeSampler(train_x, train_y)
-        for _ in tqdm(range(num_episodes)):
-            optimizer.zero_grad()
+            sampler = _EpisodeSampler(train_x, train_y)
+            for _ in tqdm(range(num_episodes)):
+                optimizer.zero_grad()
 
-            support, episode_x, episode_y = sampler.sample(
-                support_size, way, episode_size
-            )
-            # Episodes read only the prototypes and the covariance; the
-            # global moments are computed by the full-support update below.
-            self.model.update_support(support, _global_moments=False)
+                support, episode_x, episode_y = sampler.sample(
+                    support_size, way, episode_size
+                )
+                # Episodes read only the prototypes and the covariance; the
+                # global moments are computed by the full-support update below.
+                self.model.update_support(support, _global_moments=False)
 
-            _, dists = self.model(episode_x)
-            loss_value = loss_fn(
-                torch.neg(dists).to(self.device), episode_y.to(self.device)
-            )
-            loss_value.backward()
-            optimizer.step()
+                _, dists = self.model(episode_x)
+                loss_value = loss_fn(
+                    torch.neg(dists).to(self.device), episode_y.to(self.device)
+                )
+                loss_value.backward()
+                optimizer.step()
 
-        self.eval()
-        full_support = generate_support(
-            train_x,
-            train_y,
-            support_size,
-            selected_labels=labels,
-        )
-
-        # Embedded without autograd: the result carries no graph.
-        with torch.no_grad():
-            self.model.update_support(
-                full_support
-            )  # update support with final selected examples
-
-        # The OOD-calibration pass records no autograd graph.
-        with torch.no_grad():
-            pred_probs, dists, X_embed = self.model._forward_with_embeddings(
-                model_calib_x
-            )
-            ood_dists, magnitudes = self._ood_dist_and_magnitude(
-                X_embed, pred_probs, dists
-            )
-            self._fit_outlier_scores(ood_dists, model_calib_y, magnitudes)
-
-        if self.use_temperature:
-            self.calibrate_temperature(
-                model_calib_x, model_calib_y, num_calibration_epochs, calibration_lr
+            self.eval()
+            full_support = generate_support(
+                train_x,
+                train_y,
+                support_size,
+                selected_labels=labels,
             )
 
-        date_trained = datetime.now().strftime("%m/%d/%Y, %H:%M:%S")
-        self.train_summary: dict[str, Any] = generate_train_summary(
-            self, train_y, date_trained
-        )
-        return_dict: dict[str, Any] = dict()
-        return_dict["train_summary"] = self.train_summary
-        return_dict["calib_x"] = calib_x
-        return_dict["calib_y"] = calib_y
-        return return_dict
+            # Embedded without autograd: the result carries no graph.
+            with torch.no_grad():
+                self.model.update_support(
+                    full_support
+                )  # update support with final selected examples
+
+            # The OOD-calibration pass records no autograd graph.
+            with torch.no_grad():
+                pred_probs, dists, X_embed = self.model._forward_with_embeddings(
+                    model_calib_x
+                )
+                ood_dists, magnitudes = self._ood_dist_and_magnitude(
+                    X_embed, pred_probs, dists
+                )
+                self._fit_outlier_scores(ood_dists, model_calib_y, magnitudes)
+
+            if self.use_temperature:
+                self.calibrate_temperature(
+                    model_calib_x, model_calib_y, num_calibration_epochs, calibration_lr
+                )
+
+            date_trained = datetime.now().strftime("%m/%d/%Y, %H:%M:%S")
+            self.train_summary: dict[str, Any] = generate_train_summary(
+                self, train_y, date_trained
+            )
+            return_dict: dict[str, Any] = dict()
+            return_dict["train_summary"] = self.train_summary
+            return_dict["calib_x"] = calib_x
+            return_dict["calib_y"] = calib_y
+            return return_dict
+        except BaseException:
+            self.eval()
+            self.model.support = OrderedDict()
+            self.model.support_embeddings = OrderedDict()
+            fitted = ("prototypes", "covariance", "global_mean", "global_covariance")
+            for name in fitted:
+                self.model.__dict__.pop(name, None)
+            self.outlier_score_kde, self._outlier_grids = OrderedDict(), {}
+            raise
 
     def calibrate_temperature(
         self,
@@ -1406,8 +1441,9 @@ class EquineProtonet(Equine):
     ) -> None:
         """
         Fine-tune the temperature on the given examples. After each optimizer step
-        the temperature is clamped to at least ``MIN_TEMPERATURE`` (1e-3).
-        ``train_model`` calls this method when ``use_temperature`` is True.
+        the temperature is clamped to at least ``MIN_TEMPERATURE`` (1e-3). A call
+        that raises, ``KeyboardInterrupt`` included, leaves the temperature as it
+        was. ``train_model`` calls this method when ``use_temperature`` is True.
 
         Parameters
         ----------
@@ -1447,21 +1483,29 @@ class EquineProtonet(Equine):
                 "before calibrate_temperature."
             )
         targets = _labels_to_columns(calib_y, self._label_order()).to(self.device)
+        # Restored if calibration raises.
+        initial_temperature = self.temperature.detach().clone()
         self.temperature.requires_grad = True
-        optimizer = torch.optim.Adam([self.temperature], lr=calibration_lr)
-        for _ in range(num_calibration_epochs):
-            optimizer.zero_grad()
+        try:
+            optimizer = torch.optim.Adam([self.temperature], lr=calibration_lr)
+            for _ in range(num_calibration_epochs):
+                optimizer.zero_grad()
+                with torch.no_grad():
+                    _, dists = self.model(calib_x)
+                dists = dists.to(self.device) / self.temperature.to(self.device)
+                loss = torch.nn.functional.cross_entropy(
+                    torch.neg(dists).to(self.device), targets
+                )
+                loss.backward()
+                optimizer.step()
+                with torch.no_grad():
+                    self.temperature.clamp_(min=MIN_TEMPERATURE)
+        except BaseException:
             with torch.no_grad():
-                _, dists = self.model(calib_x)
-            dists = dists.to(self.device) / self.temperature.to(self.device)
-            loss = torch.nn.functional.cross_entropy(
-                torch.neg(dists).to(self.device), targets
-            )
-            loss.backward()
-            optimizer.step()
-            with torch.no_grad():
-                self.temperature.clamp_(min=MIN_TEMPERATURE)
-        self.temperature.requires_grad = False
+                self.temperature.copy_(initial_temperature)
+            raise
+        finally:
+            self.temperature.requires_grad = False
 
     def _fit_outlier_scores(
         self,
@@ -1900,7 +1944,7 @@ class EquineProtonet(Equine):
                         X_embed, preds, dists
                     )
                     self._fit_outlier_scores(ood_dists, calib_y, magnitudes)
-            except Exception:
+            except BaseException:
                 vars(self).clear()
                 vars(self).update(state)
                 vars(self.model).clear()
@@ -1975,7 +2019,8 @@ class EquineProtonet(Equine):
         ValueError
             If the embedding model is not a registered architecture, the model
             holds a value a model file does not store (see ``equine._model_file``),
-            or its temperature is not a finite value above 0. Nothing is written.
+            an outlier-score KDE has unequal weights, or its temperature is not a
+            finite value above 0. Nothing is written.
         ValueError
             If ``model.model.cov_reg_type``, set after construction, is not
             ``"epsilon"`` or ``"shared"``, or is ``"shared"`` while ``cov_type``
@@ -2030,7 +2075,7 @@ class EquineProtonet(Equine):
             "label_names": _plain_names(self.label_names),
             "model_head_save": self.model.model_head.state_dict(),
             "outlier_kde": {
-                int(label): _kde_to_state(kde)
+                int(label): _kde_to_state(kde, f"outlier_score_kde[{label}]")
                 for label, kde in self.outlier_score_kde.items()
             },
             "settings": model_settings,

@@ -6,20 +6,32 @@ on generated inputs; a ``_defects`` test runs it on fixed inputs named by defect
 Trained models are built once per set of options and copied for each use."""
 
 import copy
+import errno
 import functools
+import io
+import itertools
+import os
+import tempfile
 from enum import Enum
+from unittest import mock
 
 import numpy as np
 import pytest
 import torch
 from builders import quick_gp, quick_protonet
-from conftest import BasicEmbeddingModel, assert_model_unchanged, model_state
+from conftest import (
+    BasicEmbeddingModel,
+    assert_model_unchanged,
+    assert_valid_prediction as assert_valid,
+    model_state,
+)
 from golden_data import CLASSES, FEATURES
 from hypothesis import given, reject, strategies as st
 from torch.utils.data import TensorDataset
 from torchmetrics.classification import MulticlassAccuracy
 
 import equine as eq
+from equine import _model_file
 
 BUILD = {
     "protonet": quick_protonet,
@@ -88,10 +100,24 @@ def assert_same_model(model, other, x):
     assert next(dated) == next(dated)
 
 
-def entries(kind, model, x, y):
-    """The public entry point ``train_model`` of the model ``kind`` as ``{name:
-    (function, valid keyword arguments)}`` for ``model`` and its data."""
-    data = TensorDataset(x, y)
+def assert_rolled_back(model, before, x, path, may_untrain=False):
+    """The model is as ``before`` or, where ``may_untrain``, refuses to predict and
+    to save, naming the call that repairs it."""
+    try:
+        assert_model_unchanged(model, before)
+    except AssertionError:
+        assert may_untrain, "the failed call left the model changed"
+        for call in (lambda: model.predict(x), lambda: model.save(path)):
+            with pytest.raises((ValueError, RuntimeError), match="train_model|update_"):
+                call()
+
+
+def entries(kind, model, x, y, folder):
+    """The public entry points ``train_model``, ``update_support``, ``calibrate``
+    and ``save`` of the model ``kind`` as ``{name: (function, valid keyword
+    arguments)}`` for ``model``, its data and a ``folder`` to save in."""
+    data, saved = TensorDataset(x, y), os.path.join(folder, "saved.eq")
+    steps = dict(calibration_lr=0.01)
     if kind == "gp":
         train = functools.wraps(model.train_model)(
             lambda **kw: model.train_model(**kw)["val_metrics"]
@@ -100,17 +126,28 @@ def entries(kind, model, x, y):
         fit |= dict(loss_fn=torch.nn.CrossEntropyLoss(), batch_size=32, support_size=5)
         fit |= dict(opt=torch.optim.SGD(model.parameters(), lr=0.05), vis_support=True)
         fit |= dict(validation_dataset=data, val_metrics=[MulticlassAccuracy(CLASSES)])
+        support = dict(support_x=x, support_y=y, support_size=5)
+        calibrate = model.calibrate_model
+        sizes = dict(dataset=data, calibration_batch_size=32, **steps)
     else:
-        train = model.train_model
+        train, calibrate = model.train_model, model.calibrate_temperature
         fit = dict(dataset=data, num_episodes=2, calib_frac=0.2, support_size=10)
-        fit |= dict(way=3, episode_size=30, calibration_lr=0.01)
-    return {"train_model": (train, fit)}
+        fit |= dict(way=3, episode_size=30, **steps)
+        support = dict(support_x=x[1::2], support_y=y[1::2], calib_frac=0.2)
+        support |= dict(calib_x=x[::2], calib_y=y[::2], label_names=list("xyz"))
+        sizes = dict(calib_x=x, calib_y=y, **steps)
+    return {
+        "train_model": (train, fit),
+        "update_support": (model.update_support, support),
+        "calibrate": (calibrate, sizes),
+        "save": (model.save, dict(path=saved)),
+    }
 
 
 def call(kind, model, x, y, name, seed=0):
     """Seed torch and call the entry point ``name`` of ``model`` with its valid
     arguments."""
-    function, valid = entries(kind, model, x, y)[name]
+    function, valid = entries(kind, model, x, y, "")[name]
     torch.manual_seed(seed)
     return function(**valid)
 
@@ -127,6 +164,72 @@ COVARIANCES = {
     "ood_distance": st.sampled_from(["rmd_sq", "rmd_sqrt"]),
     "relative_mahal": st.booleans(),
 }
+
+
+@both_kinds
+@given(
+    name=st.sampled_from(["train_model", "update_support", "calibrate", "save"]),
+    count=st.integers(min_value=1),
+    error=st.sampled_from([RuntimeError, ValueError, KeyboardInterrupt, MemoryError]),
+    training=st.booleans(),
+)
+def test_atomicity(kind, name, count, error, training):
+    """A call, in training or eval mode (a calibration in eval mode), whose
+    embedding pass number ``count`` raises, ``count`` taken modulo the number of
+    passes a clean train_model call makes, or a save whose write fails midway over
+    a good file, leaves the model and the file as they were; a failed train_model
+    may instead leave a model that refuses and names the repair. A call that the
+    failure does not reach leaves a model that predicts."""
+
+    class HalfWriter(io.FileIO):
+        def write(self, data):
+            super().write(data[: len(data) // 2])
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    def forward(*args, calls=itertools.count(1), original=None):
+        if next(calls) == count:
+            raise raised
+        return original(*args)
+
+    model, x, y = trained(kind)
+    clean = trained(kind)[0]
+    spy = mock.patch.object(
+        clean.embedding_model, "forward", wraps=clean.embedding_model.forward
+    )
+    with spy as passes:
+        call(kind, clean, x, y, "train_model")
+    count = 1 + (count - 1) % passes.call_count
+    with tempfile.TemporaryDirectory() as folder:
+        function, valid = entries(kind, model, x, y, folder)[name]
+        saved = os.path.join(folder, "saved.eq")
+        model.save(saved)
+        good, raised = open(saved, "rb").read(), error("injected")
+        model.train(training and name != "calibrate")
+        before, embedding = model_state(model), model.embedding_model
+        failure = mock.patch.object(_model_file, "open", HalfWriter, create=True)
+        if name != "save":
+            forward = functools.partial(forward, original=embedding.forward)
+            failure = mock.patch.object(embedding, "forward", forward)
+        torch.manual_seed(count)
+        try:
+            with failure:
+                function(**valid)
+        except BaseException as caught:
+            assert caught is raised or (name == "save" and isinstance(caught, OSError))
+            assert_rolled_back(model, before, x, saved, name == "train_model")
+        else:
+            assert_valid(model.predict(x), len(x), CLASSES)
+        assert os.listdir(folder) == ["saved.eq"]
+        assert name != "save" or open(saved, "rb").read() == good
+
+
+ATOMICITY = {
+    "protonet-train-memory-error": ("protonet", "train_model", 1, MemoryError, False),
+    "protonet-train-last-pass-fails": ("protonet", "train_model", 0, ValueError, False),
+    "gp-update-support-fails": ("gp", "update_support", 1, RuntimeError, False),
+    "protonet-save-write-fails": ("protonet", "save", 1, RuntimeError, False),
+}
+test_atomicity_defects = defects(test_atomicity, ATOMICITY)
 
 
 @both_kinds

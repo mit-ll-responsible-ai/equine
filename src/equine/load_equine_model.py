@@ -9,7 +9,7 @@ from .equine import Equine
 from .equine_gp import EquineGP
 from .equine_protonet import EquineProtonet
 from .registry import _truncate
-from .utils import _load_checkpoint_for_device, _refuse_torchscript
+from .utils import _load_checkpoint_for_device
 
 
 def load_equine_model(
@@ -43,20 +43,20 @@ def load_equine_model(
     ValueError
         If the model type is missing or unknown, the file is not in the
         current EQUINE format (files from earlier releases must first be
-        rewritten with ``python -m equine.upgrade``), it stores its embedding
-        model as TorchScript, or its recipe names an unregistered architecture.
+        rewritten with ``python -m equine.upgrade``), it holds a TorchScript
+        embedding (see ``equine.utils.load_checkpoint``), or its recipe names an
+        unregistered architecture.
         If ``device`` is unavailable here, names an
         index at or above its device count, or lacks a dtype the file holds
         (float64 on MPS: load such a file with ``device="cpu"``).
 
     Notes
     -----
-    Loading runs no code from the file: it is read with restricted unpickling (see
+    Loading runs no code from the file: it is a safetensors file (see
     ``utils.load_checkpoint``) and its embedding model is rebuilt through the
     architecture registry.
     """
     model_save = _load_checkpoint_for_device(model_path, device)
-    _refuse_torchscript(model_save, model_path)
     summary = model_save.get("train_summary")
     model_type = summary.get("modelType") if isinstance(summary, dict) else None
     if not isinstance(model_type, str):

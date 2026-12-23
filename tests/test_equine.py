@@ -12,6 +12,7 @@ from golden_data import CLASSES, FEATURES, separable_dataset
 from torchmetrics.classification import MulticlassAccuracy
 
 import equine as eq
+from equine import _model_file
 from equine.equine import MIN_TEMPERATURE
 
 
@@ -430,6 +431,117 @@ def test_a_batch_the_embedding_cannot_read_is_named_as_its_argument(
     examples = r"whose examples have shape \(6,\) and dtype torch.bool "
     with pytest.raises(ValueError, match=f"could not read {name}, {examples}"):
         call(model, x, y)
+
+
+@eq.embedding_architecture("equine.tests.reads_uint16")
+class _ReadsUint16(torch.nn.Linear):
+    def forward(self, x):
+        return super().forward(x.float())
+
+
+@pytest.mark.parametrize("case", ["entry", "no entry", "uint16"])
+def test_a_gp_without_a_support_names_x_by_the_examples_it_trained_on(
+    tmp_path, case
+) -> None:
+    """A GP trained without a support names an X of another width, also once loaded
+    from a file with its input_example, and passes the error on from one without."""
+    x, y = separable_dataset()[1:]
+    make = _ReadsUint16 if case == "uint16" else BasicEmbeddingModel
+    x = (x.abs() * 100).to(torch.uint16) if case == "uint16" else x
+    model, x, _ = quick_gp(lambda: make(FEATURES, CLASSES), data=(x, y))
+    with pytest.raises(ValueError, match="could not read X, whose examples have"):
+        model.predict(x[:, :-1])
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    ckpt = _model_file.read(path)
+    if case == "no entry":
+        _model_file.write(path, {k: v for k, v in ckpt.items() if k != "input_example"})
+    for loaded in (eq.EquineGP.load(path), eq.load_equine_model(path)):
+        example = vars(loaded.model).get("_input_example")
+        if case != "entry":
+            assert example is None
+            with pytest.raises(RuntimeError, match="cannot be multiplied"):
+                loaded.predict(x[:, :-1])
+            continue
+        assert (example.shape, example.dtype) == ((0, 6), torch.float32)
+        with pytest.raises(ValueError, match=r"examples have shape \(6,\) and dtype"):
+            loaded.predict(x[:, :-1])
+        fixed = torch.nn.functional.pad(x[:, :-1], (0, 1))
+        assert_valid_prediction(loaded.predict(fixed), len(x), CLASSES)
+
+
+def test_a_gp_names_x_by_the_examples_it_trained_on_over_its_support() -> None:
+    """A GP trained on (6,) examples given a support of (2, 3) ones names (6,)."""
+    flat = torch.nn.Sequential(torch.nn.Flatten(), BasicEmbeddingModel(6, 3))
+    model, x, y = quick_gp(lambda: flat)
+    model.update_support(x.reshape(-1, 2, 3), y, support_size=5)
+    with pytest.raises(ValueError, match=r"this model's examples have shape \(6,\)"):
+        model.predict(x[:, :-1])
+
+
+def _raise(error):
+    raise error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [None, RuntimeError("deliberate"), torch.OutOfMemoryError("deliberate")],
+    ids=["reads", "raises", "out-of-memory"],
+)
+def test_a_gp_runs_its_embedding_model_on_x_of_another_shape(error) -> None:
+    """A GP trained on (6,) examples predicts on (8,) ones its embedding model reads;
+    an error on them is refused with its text and as its cause, unless out of memory."""
+    pool = torch.nn.Sequential(torch.nn.AdaptiveAvgPool1d(1), torch.nn.Linear(1, 3))
+    model, x, _ = quick_gp(lambda: pool)
+    wide = torch.cat([x, x[:, :2]], 1)
+    assert_valid_prediction(model.predict(x), len(x), CLASSES)
+    if error is None:
+        return assert_valid_prediction(model.predict(wide), len(x), CLASSES)
+    pool.register_forward_pre_hook(lambda *_: _raise(error))
+    raised = (ValueError, torch.OutOfMemoryError)
+    with pytest.raises(raised, match=r"\(8,\) .*deliberate|^deliberate$") as caught:
+        model.predict(wide)
+    oom = isinstance(error, torch.OutOfMemoryError)
+    assert (caught.value if oom else caught.value.__cause__) is error
+
+
+def test_a_gp_retrained_on_other_examples_names_x_by_them() -> None:
+    """A GP trained on (6,) examples, then on (8,) ones, names a bool X with (8,)."""
+    pool = torch.nn.Sequential(torch.nn.AdaptiveAvgPool1d(1), torch.nn.Linear(1, 3))
+    model, x, y = quick_gp(lambda: pool)
+    _fit_gp(model, torch.cat([x, x[:, :2]], 1), y)
+    assert model.model._input_example.shape == (0, 8)
+    pool.register_forward_pre_hook(lambda *_: _raise(RuntimeError("deliberate")))
+    with pytest.raises(ValueError, match=r"this model's examples have shape \(8,\)"):
+        model.predict(torch.ones(4, 8, dtype=torch.bool))
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["model", "model.model"])
+def test_a_gp_cast_after_training_counts_floating_dtypes_as_one(whole) -> None:
+    """A float32 GP cast to float64, whole or its Laplace module, with an embedding
+    model that raises, names a bool X and passes the error on for a float X."""
+    model, x, _ = quick_gp()
+    (model if whole else model.model).double()
+    model.embedding_model.register_forward_pre_hook(
+        lambda *_: _raise(RuntimeError("deliberate"))
+    )
+    with pytest.raises(ValueError, match=r"could not read X, .* dtype torch\.bool "):
+        model.predict(x > 0)
+    with pytest.raises(RuntimeError, match="^deliberate$"):
+        model.predict(x)
+
+
+@pytest.mark.parametrize("vis_support", [True, False], ids=["support", "no-support"])
+def test_a_gp_pickled_without_an_input_example_predicts(tmp_path, vis_support) -> None:
+    """A GP pickled without an input example predicts, and names a bool X against its
+    support or, without one, passes the error on."""
+    model, x, _ = quick_gp(vis_support=vis_support)
+    vars(model.model).pop("_input_example", None)
+    torch.save(model, tmp_path / "m.pt")
+    loaded = torch.load(tmp_path / "m.pt", weights_only=False)
+    assert_valid_prediction(loaded.predict(x), len(x), CLASSES)
+    with pytest.raises(ValueError if vis_support else RuntimeError):
+        loaded.predict(x > 0)
 
 
 def test_a_protonet_refuses_x_whose_examples_embed_to_more_than_one_row() -> None:

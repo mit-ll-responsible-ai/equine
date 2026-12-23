@@ -1411,7 +1411,9 @@ the file; by default the model lands on the saved device.</p>
               <div class="doc-md-description">
                 <p>Keyword-only. Use this module as the embedding architecture instead of
 rebuilding it from the file's recipe; the file's weights are loaded
-into it, and its floating-point tensors take their stored dtypes.</p>
+into it, and its floating-point tensors take their stored dtypes. A load
+that raises leaves its tensors, their <code>.grad</code> and its modes as they were;
+what its <code>set_extra_state</code> wrote stays.</p>
               </div>
             </td>
             <td>
@@ -1497,8 +1499,7 @@ architecture registry.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/load_equine_model.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">21</span>
-<span class="normal">22</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">22</span>
 <span class="normal">23</span>
 <span class="normal">24</span>
 <span class="normal">25</span>
@@ -1560,7 +1561,9 @@ architecture registry.</p>
 <span class="normal">81</span>
 <span class="normal">82</span>
 <span class="normal">83</span>
-<span class="normal">84</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">load_equine_model</span><span class="p">(</span>
+<span class="normal">84</span>
+<span class="normal">85</span>
+<span class="normal">86</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">load_equine_model</span><span class="p">(</span>
     <span class="n">model_path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
     <span class="n">device</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
@@ -1579,7 +1582,9 @@ architecture registry.</p>
 <span class="sd">    embedding_model : torch.nn.Module | None</span>
 <span class="sd">        Keyword-only. Use this module as the embedding architecture instead of</span>
 <span class="sd">        rebuilding it from the file's recipe; the file's weights are loaded</span>
-<span class="sd">        into it, and its floating-point tensors take their stored dtypes.</span>
+<span class="sd">        into it, and its floating-point tensors take their stored dtypes. A load</span>
+<span class="sd">        that raises leaves its tensors, their ``.grad`` and its modes as they were;</span>
+<span class="sd">        what its ``set_extra_state`` wrote stays.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -1621,9 +1626,8 @@ architecture registry.</p>
             <span class="sa">f</span><span class="s2">"Unknown model type </span><span class="si">{</span><span class="n">_truncate</span><span class="p">(</span><span class="nb">repr</span><span class="p">(</span><span class="n">model_type</span><span class="p">),</span><span class="w"> </span><span class="mi">80</span><span class="p">)</span><span class="si">}</span><span class="s2">; load the file with "</span>
             <span class="s2">"the load() of the class that saved it."</span>
         <span class="p">)</span>
-    <span class="k">return</span> <span class="n">classes</span><span class="p">[</span><span class="n">model_type</span><span class="p">]</span><span class="o">.</span><span class="n">_from_checkpoint</span><span class="p">(</span>
-        <span class="n">model_save</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">embedding_model</span><span class="o">=</span><span class="n">embedding_model</span>
-    <span class="p">)</span>
+    <span class="k">with</span> <span class="n">_restored_on_failure</span><span class="p">(</span><span class="n">embedding_model</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">classes</span><span class="p">[</span><span class="n">model_type</span><span class="p">]</span><span class="o">.</span><span class="n">_from_checkpoint</span><span class="p">(</span><span class="n">model_save</span><span class="p">,</span> <span class="n">device</span><span class="p">,</span> <span class="n">embedding_model</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>

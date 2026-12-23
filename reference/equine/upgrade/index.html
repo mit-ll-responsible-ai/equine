@@ -1548,9 +1548,11 @@ holds an EquineGP whose precision matrix does not invert to a
 positive-definite covariance, or a calibrated temperature that is not a
 finite number above 0, if the file holds <code>contains_executable</code> (no file
 from EQUINE 0.1.x does), if its TorchScript archive is not an <code>io.BytesIO</code>
-or does not load, if the file holds a value the current format does not
-store or the loader refuses, if the rewritten file does not read back equal,
-or if its embedding does not reproduce the archive's outputs.</p>
+or does not load, or holds a parameter with NaN or infinite values or a
+buffer or tensor attribute with NaN values, if the file holds a value the
+current format does not store or the loader refuses, if the rewritten file does
+not read back equal, or if its embedding does not reproduce the archive's
+outputs.</p>
               </div>
             </td>
           </tr>
@@ -1605,46 +1607,7 @@ compared, or when the permission bits could not be copied.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/upgrade.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 925</span>
-<span class="normal"> 926</span>
-<span class="normal"> 927</span>
-<span class="normal"> 928</span>
-<span class="normal"> 929</span>
-<span class="normal"> 930</span>
-<span class="normal"> 931</span>
-<span class="normal"> 932</span>
-<span class="normal"> 933</span>
-<span class="normal"> 934</span>
-<span class="normal"> 935</span>
-<span class="normal"> 936</span>
-<span class="normal"> 937</span>
-<span class="normal"> 938</span>
-<span class="normal"> 939</span>
-<span class="normal"> 940</span>
-<span class="normal"> 941</span>
-<span class="normal"> 942</span>
-<span class="normal"> 943</span>
-<span class="normal"> 944</span>
-<span class="normal"> 945</span>
-<span class="normal"> 946</span>
-<span class="normal"> 947</span>
-<span class="normal"> 948</span>
-<span class="normal"> 949</span>
-<span class="normal"> 950</span>
-<span class="normal"> 951</span>
-<span class="normal"> 952</span>
-<span class="normal"> 953</span>
-<span class="normal"> 954</span>
-<span class="normal"> 955</span>
-<span class="normal"> 956</span>
-<span class="normal"> 957</span>
-<span class="normal"> 958</span>
-<span class="normal"> 959</span>
-<span class="normal"> 960</span>
-<span class="normal"> 961</span>
-<span class="normal"> 962</span>
-<span class="normal"> 963</span>
-<span class="normal"> 964</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 964</span>
 <span class="normal"> 965</span>
 <span class="normal"> 966</span>
 <span class="normal"> 967</span>
@@ -1699,7 +1662,48 @@ compared, or when the permission bits could not be copied.</p>
 <span class="normal">1016</span>
 <span class="normal">1017</span>
 <span class="normal">1018</span>
-<span class="normal">1019</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">upgrade_model_file</span><span class="p">(</span>
+<span class="normal">1019</span>
+<span class="normal">1020</span>
+<span class="normal">1021</span>
+<span class="normal">1022</span>
+<span class="normal">1023</span>
+<span class="normal">1024</span>
+<span class="normal">1025</span>
+<span class="normal">1026</span>
+<span class="normal">1027</span>
+<span class="normal">1028</span>
+<span class="normal">1029</span>
+<span class="normal">1030</span>
+<span class="normal">1031</span>
+<span class="normal">1032</span>
+<span class="normal">1033</span>
+<span class="normal">1034</span>
+<span class="normal">1035</span>
+<span class="normal">1036</span>
+<span class="normal">1037</span>
+<span class="normal">1038</span>
+<span class="normal">1039</span>
+<span class="normal">1040</span>
+<span class="normal">1041</span>
+<span class="normal">1042</span>
+<span class="normal">1043</span>
+<span class="normal">1044</span>
+<span class="normal">1045</span>
+<span class="normal">1046</span>
+<span class="normal">1047</span>
+<span class="normal">1048</span>
+<span class="normal">1049</span>
+<span class="normal">1050</span>
+<span class="normal">1051</span>
+<span class="normal">1052</span>
+<span class="normal">1053</span>
+<span class="normal">1054</span>
+<span class="normal">1055</span>
+<span class="normal">1056</span>
+<span class="normal">1057</span>
+<span class="normal">1058</span>
+<span class="normal">1059</span>
+<span class="normal">1060</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">upgrade_model_file</span><span class="p">(</span>
     <span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
     <span class="n">embedding_model</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">out_path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
@@ -1766,9 +1770,11 @@ compared, or when the permission bits could not be copied.</p>
 <span class="sd">        positive-definite covariance, or a calibrated temperature that is not a</span>
 <span class="sd">        finite number above 0, if the file holds ``contains_executable`` (no file</span>
 <span class="sd">        from EQUINE 0.1.x does), if its TorchScript archive is not an ``io.BytesIO``</span>
-<span class="sd">        or does not load, if the file holds a value the current format does not</span>
-<span class="sd">        store or the loader refuses, if the rewritten file does not read back equal,</span>
-<span class="sd">        or if its embedding does not reproduce the archive's outputs.</span>
+<span class="sd">        or does not load, or holds a parameter with NaN or infinite values or a</span>
+<span class="sd">        buffer or tensor attribute with NaN values, if the file holds a value the</span>
+<span class="sd">        current format does not store or the loader refuses, if the rewritten file does</span>
+<span class="sd">        not read back equal, or if its embedding does not reproduce the archive's</span>
+<span class="sd">        outputs.</span>
 <span class="sd">    OSError</span>
 <span class="sd">        If writing the result, reading it back or moving it into place fails.</span>
 

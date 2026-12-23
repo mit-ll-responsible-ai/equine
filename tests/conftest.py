@@ -128,15 +128,13 @@ def _isolated_registry(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _restore_torch_rng_state():
-    """Restore the torch RNG states of the CPU and of the accelerator after
-    each test, undoing any reseeding done by ``random_dataset``.
+def _seed_torch() -> None:
+    """Seed the torch RNGs of the CPU and of the accelerator with 0 before each test.
 
     Runs once per test *function*, not once per Hypothesis example inside a
     ``@given``-decorated test.
     """
-    with torch.random.fork_rng(devices=range(torch.accelerator.device_count())):
-        yield
+    torch.manual_seed(0)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -219,8 +217,7 @@ def random_dataset(draw):
     Returns ``(dataset, num_classes, train_kwargs)``. ``train_kwargs`` is passed to
     ``EquineProtonet.train_model`` (GP tests take what they need from it) and is sized
     to the drawn dataset. Torch is seeded from a drawn integer. This reseeds the
-    process-global torch RNG; tests that run later in the same worker inherit that state
-    unless restored (see ``_restore_torch_rng_state``).
+    process-global torch RNG until ``_seed_torch`` seeds it with 0 before the next test.
 
     Shape: 2..5 balanced classes, every class has >= 30 rows, 120 <= rows <= 200.
     """

@@ -1681,7 +1681,15 @@ the training data.</p>
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 669</span>
+                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 661</span>
+<span class="normal"> 662</span>
+<span class="normal"> 663</span>
+<span class="normal"> 664</span>
+<span class="normal"> 665</span>
+<span class="normal"> 666</span>
+<span class="normal"> 667</span>
+<span class="normal"> 668</span>
+<span class="normal"> 669</span>
 <span class="normal"> 670</span>
 <span class="normal"> 671</span>
 <span class="normal"> 672</span>
@@ -2558,7 +2566,44 @@ the training data.</p>
 <span class="normal">1543</span>
 <span class="normal">1544</span>
 <span class="normal">1545</span>
-<span class="normal">1546</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@beartype</span>
+<span class="normal">1546</span>
+<span class="normal">1547</span>
+<span class="normal">1548</span>
+<span class="normal">1549</span>
+<span class="normal">1550</span>
+<span class="normal">1551</span>
+<span class="normal">1552</span>
+<span class="normal">1553</span>
+<span class="normal">1554</span>
+<span class="normal">1555</span>
+<span class="normal">1556</span>
+<span class="normal">1557</span>
+<span class="normal">1558</span>
+<span class="normal">1559</span>
+<span class="normal">1560</span>
+<span class="normal">1561</span>
+<span class="normal">1562</span>
+<span class="normal">1563</span>
+<span class="normal">1564</span>
+<span class="normal">1565</span>
+<span class="normal">1566</span>
+<span class="normal">1567</span>
+<span class="normal">1568</span>
+<span class="normal">1569</span>
+<span class="normal">1570</span>
+<span class="normal">1571</span>
+<span class="normal">1572</span>
+<span class="normal">1573</span>
+<span class="normal">1574</span>
+<span class="normal">1575</span>
+<span class="normal">1576</span>
+<span class="normal">1577</span>
+<span class="normal">1578</span>
+<span class="normal">1579</span>
+<span class="normal">1580</span>
+<span class="normal">1581</span>
+<span class="normal">1582</span>
+<span class="normal">1583</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@beartype</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">EquineGP</span><span class="p">(</span><span class="n">Equine</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    An example of an EQUINE model that builds upon the approach in "Spectral Norm</span>
@@ -2658,30 +2703,23 @@ the training data.</p>
         <span class="bp">self</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
 
     <span class="nd">@property</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">device_type</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">str</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Deprecated alias of ``device``."""</span>
-        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-            <span class="n">_DEVICE_TYPE_DEPRECATION</span><span class="p">,</span>
-            <span class="ne">DeprecationWarning</span><span class="p">,</span>
-            <span class="c1"># Past the beartype wrapper (none under -O), to the caller's line.</span>
-            <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span> <span class="o">+</span> <span class="p">(</span><span class="mi">0</span> <span class="k">if</span> <span class="n">sys</span><span class="o">.</span><span class="n">flags</span><span class="o">.</span><span class="n">optimize</span> <span class="k">else</span> <span class="mi">1</span><span class="p">),</span>
-        <span class="p">)</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">device_type</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">NoReturn</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Reading it raises ``AttributeError``; assigning it raises one that names</span>
+<span class="sd">        ``device`` and ``model.to(value)``.</span>
+<span class="sd">        """</span>
+        <span class="k">raise</span> <span class="ne">AttributeError</span><span class="p">(</span><span class="s2">"device_type"</span><span class="p">)</span>
 
     <span class="nd">@device_type</span><span class="o">.</span><span class="n">setter</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">device_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">device_type</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="nb">object</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">NoReturn</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""</span>
-<span class="sd">        Deprecated: moves the model with ``model.to(value)``, then assigns ``device``.</span>
+<span class="sd">        Raises ``AttributeError`` naming ``device`` and ``model.to(value)``; the model</span>
+<span class="sd">        stays where it is.</span>
 <span class="sd">        """</span>
-        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-            <span class="n">_DEVICE_TYPE_DEPRECATION</span><span class="p">,</span>
-            <span class="ne">DeprecationWarning</span><span class="p">,</span>
-            <span class="c1"># Past nn.Module.__setattr__ and the beartype wrapper (none under -O).</span>
-            <span class="n">stacklevel</span><span class="o">=</span><span class="mi">3</span> <span class="o">+</span> <span class="p">(</span><span class="mi">0</span> <span class="k">if</span> <span class="n">sys</span><span class="o">.</span><span class="n">flags</span><span class="o">.</span><span class="n">optimize</span> <span class="k">else</span> <span class="mi">1</span><span class="p">),</span>
+        <span class="k">raise</span> <span class="ne">AttributeError</span><span class="p">(</span>
+            <span class="s2">"EquineGP.device_type was removed: read EquineGP.device (a str) instead; "</span>
+            <span class="s2">"to move the model, call model.to(value)."</span>
         <span class="p">)</span>
-        <span class="c1"># The module moves before ``device`` changes.</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">value</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">value</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">train_model</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
@@ -2721,13 +2759,14 @@ the training data.</p>
 <span class="sd">            epoch. Each one is moved to this model's device in place and reset</span>
 <span class="sd">            before each epoch's validation pass.</span>
 <span class="sd">        batch_size : int, optional</span>
-<span class="sd">            The number of samples to use per batch.</span>
+<span class="sd">            The number of samples to use per batch, at most the number of</span>
+<span class="sd">            examples in ``dataset``.</span>
 <span class="sd">        vis_support : bool, optional</span>
 <span class="sd">            If True, calls ``update_support`` with the training tensors after the</span>
 <span class="sd">            last epoch. Requires a ``TensorDataset``.</span>
 <span class="sd">        support_size : int, optional</span>
 <span class="sd">            Maximum number of support examples per class that ``update_support``</span>
-<span class="sd">            keeps when ``vis_support`` is True.</span>
+<span class="sd">            keeps when ``vis_support`` is True; then a positive integer.</span>
 
 <span class="sd">        Returns</span>
 <span class="sd">        -------</span>
@@ -2746,21 +2785,30 @@ the training data.</p>
 <span class="sd">        Raises</span>
 <span class="sd">        ------</span>
 <span class="sd">        ValueError</span>
-<span class="sd">            If the feature or label names do not match the data or the number</span>
-<span class="sd">            of classes, or the labels of ``dataset`` are not 1-D, not whole</span>
-<span class="sd">            numbers or not class indices (0 to ``num_classes - 1``). The model</span>
-<span class="sd">            is then unchanged.</span>
+<span class="sd">            If ``vis_support`` is True and ``support_size`` is not a positive</span>
+<span class="sd">            integer; the feature or label names do not match the data or the</span>
+<span class="sd">            number of classes; the labels of ``dataset`` are not 1-D, not whole</span>
+<span class="sd">            numbers or not class indices (0 to ``num_classes - 1``); or</span>
+<span class="sd">            ``batch_size`` is larger than the number of examples in ``dataset``.</span>
+<span class="sd">            The model is then unchanged.</span>
 
 <span class="sd">        Notes</span>
 <span class="sd">        -----</span>
 <span class="sd">        Training and eval mode are toggled on this wrapper, which propagates to the</span>
 <span class="sd">        inner module. The model is left in eval mode afterwards, ready to predict.</span>
 <span class="sd">        """</span>
-
+        <span class="k">if</span> <span class="n">vis_support</span><span class="p">:</span>
+            <span class="n">_positive_int</span><span class="p">(</span><span class="n">support_size</span><span class="p">,</span> <span class="s2">"support_size"</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">validate_feature_label_names</span><span class="p">(</span><span class="n">dataset</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">num_outputs</span><span class="p">)</span>
         <span class="n">train_y</span> <span class="o">=</span> <span class="n">dataset</span><span class="p">[:][</span><span class="mi">1</span><span class="p">]</span>
         <span class="n">_require_whole_number_labels</span><span class="p">(</span><span class="n">train_y</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="s2">"dataset labels"</span><span class="p">)</span>
         <span class="n">_require_class_indices</span><span class="p">(</span><span class="n">train_y</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">num_outputs</span><span class="p">,</span> <span class="s2">"dataset labels"</span><span class="p">)</span>
+        <span class="n">num_data</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">cast</span><span class="p">(</span><span class="n">Sized</span><span class="p">,</span> <span class="n">dataset</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">batch_size</span> <span class="o">&gt;</span> <span class="n">num_data</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"batch_size (</span><span class="si">{</span><span class="n">batch_size</span><span class="si">}</span><span class="s2">) is larger than the dataset (</span><span class="si">{</span><span class="n">num_data</span><span class="si">}</span><span class="s2"> "</span>
+                <span class="sa">f</span><span class="s2">"rows); pass a batch_size of at most </span><span class="si">{</span><span class="n">num_data</span><span class="si">}</span><span class="s2">."</span>
+            <span class="p">)</span>
 
         <span class="n">train_loader</span> <span class="o">=</span> <span class="n">_batch_loader</span><span class="p">(</span><span class="n">dataset</span><span class="p">,</span> <span class="n">batch_size</span><span class="p">,</span> <span class="n">shuffle</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
@@ -2768,7 +2816,7 @@ the training data.</p>
         <span class="k">if</span> <span class="n">validation_dataset</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">val_loader</span> <span class="o">=</span> <span class="n">_batch_loader</span><span class="p">(</span><span class="n">validation_dataset</span><span class="p">,</span> <span class="n">batch_size</span><span class="p">,</span> <span class="n">shuffle</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 
-        <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">set_training_params</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">cast</span><span class="p">(</span><span class="n">Sized</span><span class="p">,</span> <span class="n">dataset</span><span class="p">)),</span> <span class="n">batch_size</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">set_training_params</span><span class="p">(</span><span class="n">num_data</span><span class="p">,</span> <span class="n">batch_size</span><span class="p">)</span>
         <span class="n">val_metrics_outputs</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 
         <span class="k">if</span> <span class="n">validation_dataset</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">val_metrics</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
@@ -2854,10 +2902,11 @@ the training data.</p>
 <span class="sd">        support_y : torch.Tensor</span>
 <span class="sd">            Tensor containing the label of each example in ``support_x``.</span>
 <span class="sd">        *args : Any</span>
-<span class="sd">            Deprecated: ``support_size`` passed by position. Emits a</span>
-<span class="sd">            ``DeprecationWarning`` and is then handled as the keyword.</span>
+<span class="sd">            Options passed by position are refused with a ``TypeError``; pass them</span>
+<span class="sd">            by keyword.</span>
 <span class="sd">        support_size : int</span>
-<span class="sd">            Maximum number of support examples to keep per class. Required,</span>
+<span class="sd">            Maximum number of support examples to keep per class, a positive</span>
+<span class="sd">            integer; a class with fewer examples keeps all of them. Required,</span>
 <span class="sd">            keyword-only.</span>
 
 <span class="sd">        Returns</span>
@@ -2867,59 +2916,45 @@ the training data.</p>
 <span class="sd">        Raises</span>
 <span class="sd">        ------</span>
 <span class="sd">        TypeError</span>
-<span class="sd">            If ``support_size`` is missing, is passed both by position and by</span>
-<span class="sd">            keyword, or more than one option is passed by position.</span>
+<span class="sd">            If ``support_size`` is missing or an option is passed by position.</span>
 <span class="sd">        ValueError</span>
-<span class="sd">            If ``support_x`` and ``support_y`` hold different numbers of examples,</span>
-<span class="sd">            or ``support_y`` is not 1-D or holds a label that is not a whole number</span>
-<span class="sd">            or not a class index (0 to ``num_classes - 1``).</span>
+<span class="sd">            If ``support_size`` is not a positive integer; ``support_x`` and</span>
+<span class="sd">            ``support_y`` hold different numbers of examples, or none; or</span>
+<span class="sd">            ``support_y`` is not 1-D or holds a label that is not a whole number</span>
+<span class="sd">            or not a class index (0 to ``num_classes - 1``). The model is then</span>
+<span class="sd">            unchanged.</span>
 <span class="sd">        """</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">args</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-                <span class="s2">"EquineGP.update_support() takes at most 1 option by position "</span>
-                <span class="sa">f</span><span class="s2">"(support_size) but </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">args</span><span class="p">)</span><span class="si">}</span><span class="s2"> were given"</span>
-            <span class="p">)</span>
         <span class="k">if</span> <span class="n">args</span><span class="p">:</span>
-            <span class="k">if</span> <span class="n">support_size</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-                    <span class="s2">"EquineGP.update_support() got multiple values for argument "</span>
-                    <span class="s2">"'support_size'"</span>
-                <span class="p">)</span>
-            <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-                <span class="s2">"Passing support_size to EquineGP.update_support by position is "</span>
-                <span class="s2">"deprecated and will stop working in the next release: pass "</span>
-                <span class="s2">"support_size=... by keyword."</span><span class="p">,</span>
-                <span class="ne">DeprecationWarning</span><span class="p">,</span>
-                <span class="c1"># Past the beartype wrapper (none under -O), to the caller's line.</span>
-                <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span> <span class="o">+</span> <span class="p">(</span><span class="mi">0</span> <span class="k">if</span> <span class="n">sys</span><span class="o">.</span><span class="n">flags</span><span class="o">.</span><span class="n">optimize</span> <span class="k">else</span> <span class="mi">1</span><span class="p">),</span>
+            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+                <span class="s2">"EquineGP.update_support() takes support_size by keyword only, but "</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">args</span><span class="p">)</span><span class="si">}</span><span class="s2"> option(s) were given by position: call "</span>
+                <span class="s2">"update_support(support_x, support_y, support_size=...)."</span>
             <span class="p">)</span>
-            <span class="n">EquineGP</span><span class="o">.</span><span class="n">update_support</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">support_x</span><span class="p">,</span> <span class="n">support_y</span><span class="p">,</span> <span class="n">support_size</span><span class="o">=</span><span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
-            <span class="k">return</span>
         <span class="k">if</span> <span class="n">support_size</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
                 <span class="s2">"EquineGP.update_support() missing required keyword argument: "</span>
                 <span class="s2">"'support_size'"</span>
             <span class="p">)</span>
+        <span class="n">_positive_int</span><span class="p">(</span><span class="n">support_size</span><span class="p">,</span> <span class="s2">"support_size"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">support_x</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="n">support_y</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"support_x has </span><span class="si">{</span><span class="n">support_x</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2"> examples but support_y has "</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">support_y</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2"> labels; they must match."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">support_y</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"support_x and support_y hold no examples; give at least one example "</span>
+                <span class="s2">"and its label."</span>
+            <span class="p">)</span>
         <span class="k">with</span> <span class="n">_eval_mode</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-            <span class="k">if</span> <span class="n">support_x</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="n">support_y</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]:</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"support_x has </span><span class="si">{</span><span class="n">support_x</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2"> examples but support_y has "</span>
-                    <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">support_y</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2"> labels; they must match."</span>
-                <span class="p">)</span>
-            <span class="n">labels</span><span class="p">,</span> <span class="n">counts</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">support_y</span><span class="p">,</span> <span class="n">return_counts</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+            <span class="n">labels</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">support_y</span><span class="p">)</span>
             <span class="n">_require_whole_number_labels</span><span class="p">(</span><span class="n">support_y</span><span class="p">,</span> <span class="n">labels</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span> <span class="s2">"support_y"</span><span class="p">)</span>
             <span class="n">_require_class_indices</span><span class="p">(</span><span class="n">support_y</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">num_outputs</span><span class="p">,</span> <span class="s2">"support_y"</span><span class="p">)</span>
             <span class="n">shuffled_idxs</span> <span class="o">=</span> <span class="n">_get_shuffle_idxs_by_class</span><span class="p">(</span><span class="n">support_y</span><span class="p">,</span> <span class="n">labels</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
-            <span class="n">support</span> <span class="o">=</span> <span class="n">OrderedDict</span><span class="p">()</span>
-            <span class="k">for</span> <span class="n">label</span><span class="p">,</span> <span class="n">count</span> <span class="ow">in</span> <span class="nb">list</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="n">labels</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span> <span class="n">counts</span><span class="o">.</span><span class="n">tolist</span><span class="p">())):</span>
-                <span class="n">class_support</span> <span class="o">=</span> <span class="n">generate_support</span><span class="p">(</span>
-                    <span class="n">support_x</span><span class="p">,</span>
-                    <span class="n">support_y</span><span class="p">,</span>
-                    <span class="n">support_size</span><span class="o">=</span><span class="nb">min</span><span class="p">(</span><span class="n">count</span><span class="p">,</span> <span class="n">support_size</span><span class="p">),</span>
-                    <span class="n">selected_labels</span><span class="o">=</span><span class="p">[</span><span class="n">label</span><span class="p">],</span>
-                    <span class="n">shuffled_indexes</span><span class="o">=</span><span class="p">{</span><span class="n">label</span><span class="p">:</span> <span class="n">shuffled_idxs</span><span class="p">[</span><span class="n">label</span><span class="p">]},</span>
-                <span class="p">)</span>
-                <span class="n">support</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">class_support</span><span class="p">)</span>
+            <span class="n">support</span> <span class="o">=</span> <span class="n">OrderedDict</span><span class="p">(</span>
+                <span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">label</span><span class="p">),</span> <span class="n">support_x</span><span class="p">[</span><span class="n">idxs</span><span class="p">[:</span><span class="n">support_size</span><span class="p">]])</span>
+                <span class="k">for</span> <span class="n">label</span><span class="p">,</span> <span class="n">idxs</span> <span class="ow">in</span> <span class="n">shuffled_idxs</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+            <span class="p">)</span>
 
             <span class="c1"># Through the model boundary: on the device and, for floating support, in</span>
             <span class="c1"># the model's dtype.</span>
@@ -2962,7 +2997,6 @@ the training data.</p>
 
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">rff</span><span class="p">(</span><span class="n">f_reduc</span><span class="p">)</span>
 
-    <span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">compute_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Method for computing class prototypes based on given support examples.</span>
@@ -2977,23 +3011,21 @@ the training data.</p>
 <span class="sd">        -------</span>
 <span class="sd">        torch.Tensor</span>
 <span class="sd">            Tensors of prototypes for each of the given classes in the support.</span>
+
+<span class="sd">        Raises</span>
+<span class="sd">        ------</span>
+<span class="sd">        ValueError</span>
+<span class="sd">            If the model has no support.</span>
 <span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_require_support_for</span><span class="p">(</span><span class="s2">"compute_prototypes"</span><span class="p">)</span>
         <span class="n">embeddings</span> <span class="o">=</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">compute_embeddings</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">support</span><span class="o">.</span><span class="n">values</span><span class="p">()]</span>
         <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">torch</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">e</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span> <span class="k">for</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">embeddings</span><span class="p">])</span>
 
     <span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_prototypes_from_embeddings</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Mean of ``self.support_embeddings`` per class, in support order; embeds nothing."""</span>
-        <span class="n">proto_list</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="k">for</span> <span class="n">label</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">:</span>  <span class="c1"># look at doing functorch</span>
-            <span class="n">class_prototype</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">[</span><span class="n">label</span><span class="p">],</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
-            <span class="n">proto_list</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">class_prototype</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">e</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span> <span class="k">for</span> <span class="n">e</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="o">.</span><span class="n">values</span><span class="p">()])</span>
 
-        <span class="n">prototypes</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span><span class="n">proto_list</span><span class="p">)</span>
-
-        <span class="k">return</span> <span class="n">prototypes</span>
-
-    <span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">get_support</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Method for returning support examples used in training.</span>
@@ -3002,10 +3034,15 @@ the training data.</p>
 <span class="sd">        -------</span>
 <span class="sd">        OrderedDict[int, torch.Tensor]</span>
 <span class="sd">            Dictionary containing support examples for each class.</span>
+
+<span class="sd">        Raises</span>
+<span class="sd">        ------</span>
+<span class="sd">        ValueError</span>
+<span class="sd">            If the model has no support.</span>
 <span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_require_support_for</span><span class="p">(</span><span class="s2">"get_support"</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">support</span>
 
-    <span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">prototypes</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">get_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Method for returning class prototypes.</span>
@@ -3014,11 +3051,45 @@ the training data.</p>
 <span class="sd">        -------</span>
 <span class="sd">        torch.Tensor</span>
 <span class="sd">            Tensors of prototypes for each of the given classes in the support.</span>
+
+<span class="sd">        Raises</span>
+<span class="sd">        ------</span>
+<span class="sd">        ValueError</span>
+<span class="sd">            If the model has no support.</span>
 <span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_require_support_for</span><span class="p">(</span><span class="s2">"get_prototypes"</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">prototypes</span>
 
-    <span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="n">num_calibration_epochs</span><span class="p">:</span> <span class="mi">0</span> <span class="o">&lt;</span> <span class="n">num_calibration_epochs</span><span class="p">)</span>
-    <span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="n">calibration_lr</span><span class="p">:</span> <span class="n">calibration_lr</span> <span class="o">&gt;</span> <span class="mf">0.0</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_require_support_for</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">method</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Refuse a call to ``method`` on a model without a support.</span>
+
+<span class="sd">        Raises</span>
+<span class="sd">        ------</span>
+<span class="sd">        ValueError</span>
+<span class="sd">            If the model has no support.</span>
+<span class="sd">        """</span>
+        <span class="n">_require_support</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">support</span><span class="p">,</span>
+            <span class="sa">f</span><span class="s2">"EquineGP.</span><span class="si">{</span><span class="n">method</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+            <span class="s2">"train_model (with vis_support=True)"</span><span class="p">,</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_require_trained_for</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">method</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""</span>
+<span class="sd">        Refuse a call to ``method`` on a model whose training parameters are not set.</span>
+
+<span class="sd">        Raises</span>
+<span class="sd">        ------</span>
+<span class="sd">        ValueError</span>
+<span class="sd">            If neither ``train_model`` nor ``load`` has set the training parameters.</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">training_parameters_set</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"EquineGP.</span><span class="si">{</span><span class="n">method</span><span class="si">}</span><span class="s2"> needs a trained model, and this model has not "</span>
+                <span class="s2">"been trained; call train_model first."</span>
+            <span class="p">)</span>
+
     <span class="k">def</span><span class="w"> </span><span class="nf">calibrate_model</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="n">dataset</span><span class="p">:</span> <span class="n">Dataset</span><span class="p">[</span><span class="n">Any</span><span class="p">],</span>
@@ -3039,19 +3110,29 @@ the training data.</p>
 <span class="sd">            A map-style pytorch ``Dataset`` (with ``__len__``) of</span>
 <span class="sd">            ``(input, label)`` pairs.</span>
 <span class="sd">        num_calibration_epochs : int, optional</span>
-<span class="sd">            Number of epochs to tune temperature.</span>
+<span class="sd">            Number of epochs to tune temperature, at least 0; 0 leaves the</span>
+<span class="sd">            temperature unchanged.</span>
 <span class="sd">        calibration_lr : float, optional</span>
-<span class="sd">            Learning rate for temperature optimization.</span>
+<span class="sd">            Learning rate for temperature optimization, a finite float above 0.</span>
 <span class="sd">        calibration_batch_size : int, optional</span>
 <span class="sd">            Batch size of the calibration data loader.</span>
 
 <span class="sd">        Raises</span>
 <span class="sd">        ------</span>
 <span class="sd">        ValueError</span>
-<span class="sd">            If the labels of a batch are not 1-D or hold a label that is not a</span>
-<span class="sd">            whole number or not a class index (0 to ``num_classes - 1``). A call</span>
-<span class="sd">            that raises leaves the temperature as it was.</span>
+<span class="sd">            If ``num_calibration_epochs`` is not an int of at least 0 (a bool is</span>
+<span class="sd">            refused), ``calibration_lr`` is not a finite float above 0, or the</span>
+<span class="sd">            model has not been trained, before anything changes; or if the labels</span>
+<span class="sd">            of a batch are not 1-D or hold a label that is not a whole number or</span>
+<span class="sd">            not a class index (0 to ``num_classes - 1``), and the temperature is</span>
+<span class="sd">            then restored. An ``int`` or bool ``calibration_lr`` raises it under</span>
+<span class="sd">            ``python -O`` only.</span>
+<span class="sd">        beartype.roar.BeartypeCallHintParamViolation</span>
+<span class="sd">            If ``num_calibration_epochs`` is not an int, or ``calibration_lr`` is</span>
+<span class="sd">            not a float (an ``int`` or bool included), while contracts are on.</span>
 <span class="sd">        """</span>
+        <span class="n">_require_calibration_settings</span><span class="p">(</span><span class="n">num_calibration_epochs</span><span class="p">,</span> <span class="n">calibration_lr</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_require_trained_for</span><span class="p">(</span><span class="s2">"calibrate_model"</span><span class="p">)</span>
 
         <span class="n">calibration_loader</span> <span class="o">=</span> <span class="n">_batch_loader</span><span class="p">(</span>
             <span class="n">dataset</span><span class="p">,</span> <span class="n">calibration_batch_size</span><span class="p">,</span> <span class="n">shuffle</span><span class="o">=</span><span class="kc">True</span>
@@ -3112,7 +3193,14 @@ the training data.</p>
 <span class="sd">        -------</span>
 <span class="sd">        torch.Tensor</span>
 <span class="sd">            Logits divided by ``temperature``, shape (examples, classes).</span>
+
+<span class="sd">        Raises</span>
+<span class="sd">        ------</span>
+<span class="sd">        ValueError</span>
+<span class="sd">            If the model has not been trained; the Laplace buffers are then</span>
+<span class="sd">            unchanged.</span>
 <span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_require_trained_for</span><span class="p">(</span><span class="s2">"forward"</span><span class="p">)</span>
         <span class="n">logits</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_forward_with_embeddings</span><span class="p">(</span><span class="n">X</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">logits</span>
 
@@ -3159,9 +3247,11 @@ the training data.</p>
 <span class="sd">        Raises</span>
 <span class="sd">        ------</span>
 <span class="sd">        ValueError</span>
-<span class="sd">            If ``X`` is empty, or its embeddings hold a NaN or infinite value.</span>
+<span class="sd">            If ``X`` is empty, the model has not been trained, or the embeddings</span>
+<span class="sd">            of ``X`` hold a NaN or infinite value.</span>
 <span class="sd">        """</span>
         <span class="n">_require_examples</span><span class="p">(</span><span class="n">X</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_require_trained_for</span><span class="p">(</span><span class="s2">"predict"</span><span class="p">)</span>
         <span class="c1"># One embedding pass, under no_grad.</span>
         <span class="k">with</span> <span class="n">_eval_mode</span><span class="p">(</span><span class="bp">self</span><span class="p">),</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
             <span class="n">logits</span><span class="p">,</span> <span class="n">embeddings</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_forward_with_embeddings</span><span class="p">(</span><span class="n">X</span><span class="p">)</span>
@@ -3466,7 +3556,8 @@ the training data.</p>
 
     <div class="doc doc-contents ">
 
-        <p>Deprecated alias of <code>device</code>.</p>
+        <p>Reading it raises <code>AttributeError</code>; assigning it raises one that names
+<code>device</code> and <code>model.to(value)</code>.</p>
 
     </div>
 
@@ -3659,7 +3750,15 @@ not a positive integer, or <code>num_classes</code> is 1.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">688</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">680</span>
+<span class="normal">681</span>
+<span class="normal">682</span>
+<span class="normal">683</span>
+<span class="normal">684</span>
+<span class="normal">685</span>
+<span class="normal">686</span>
+<span class="normal">687</span>
+<span class="normal">688</span>
 <span class="normal">689</span>
 <span class="normal">690</span>
 <span class="normal">691</span>
@@ -3729,15 +3828,7 @@ not a positive integer, or <code>num_classes</code> is 1.</p>
 <span class="normal">755</span>
 <span class="normal">756</span>
 <span class="normal">757</span>
-<span class="normal">758</span>
-<span class="normal">759</span>
-<span class="normal">760</span>
-<span class="normal">761</span>
-<span class="normal">762</span>
-<span class="normal">763</span>
-<span class="normal">764</span>
-<span class="normal">765</span>
-<span class="normal">766</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+<span class="normal">758</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">embedding_model</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span>
     <span class="n">emb_out_dim</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
@@ -3876,7 +3967,8 @@ temperature is clamped to at least <code>MIN_TEMPERATURE</code> (1e-3).</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Number of epochs to tune temperature.</p>
+                <p>Number of epochs to tune temperature, at least 0; 0 leaves the
+temperature unchanged.</p>
               </div>
             </td>
             <td>
@@ -3892,7 +3984,7 @@ temperature is clamped to at least <code>MIN_TEMPERATURE</code> (1e-3).</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Learning rate for temperature optimization.</p>
+                <p>Learning rate for temperature optimization, a finite float above 0.</p>
               </div>
             </td>
             <td>
@@ -3934,9 +4026,24 @@ temperature is clamped to at least <code>MIN_TEMPERATURE</code> (1e-3).</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>If the labels of a batch are not 1-D or hold a label that is not a
-whole number or not a class index (0 to <code>num_classes - 1</code>). A call
-that raises leaves the temperature as it was.</p>
+                <p>If <code>num_calibration_epochs</code> is not an int of at least 0 (a bool is
+refused), <code>calibration_lr</code> is not a finite float above 0, or the
+model has not been trained, before anything changes; or if the labels
+of a batch are not 1-D or hold a label that is not a whole number or
+not a class index (0 to <code>num_classes - 1</code>), and the temperature is
+then restored. An <code>int</code> or bool <code>calibration_lr</code> raises it under
+<code>python -O</code> only.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="beartype.beartype.roar.BeartypeCallHintParamViolation">BeartypeCallHintParamViolation</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>num_calibration_epochs</code> is not an int, or <code>calibration_lr</code> is
+not a float (an <code>int</code> or bool included), while contracts are on.</p>
               </div>
             </td>
           </tr>
@@ -3946,27 +4053,7 @@ that raises leaves the temperature as it was.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1128</span>
-<span class="normal">1129</span>
-<span class="normal">1130</span>
-<span class="normal">1131</span>
-<span class="normal">1132</span>
-<span class="normal">1133</span>
-<span class="normal">1134</span>
-<span class="normal">1135</span>
-<span class="normal">1136</span>
-<span class="normal">1137</span>
-<span class="normal">1138</span>
-<span class="normal">1139</span>
-<span class="normal">1140</span>
-<span class="normal">1141</span>
-<span class="normal">1142</span>
-<span class="normal">1143</span>
-<span class="normal">1144</span>
-<span class="normal">1145</span>
-<span class="normal">1146</span>
-<span class="normal">1147</span>
-<span class="normal">1148</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1148</span>
 <span class="normal">1149</span>
 <span class="normal">1150</span>
 <span class="normal">1151</span>
@@ -4013,9 +4100,35 @@ that raises leaves the temperature as it was.</p>
 <span class="normal">1192</span>
 <span class="normal">1193</span>
 <span class="normal">1194</span>
-<span class="normal">1195</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="n">num_calibration_epochs</span><span class="p">:</span> <span class="mi">0</span> <span class="o">&lt;</span> <span class="n">num_calibration_epochs</span><span class="p">)</span>
-<span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="n">calibration_lr</span><span class="p">:</span> <span class="n">calibration_lr</span> <span class="o">&gt;</span> <span class="mf">0.0</span><span class="p">)</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">calibrate_model</span><span class="p">(</span>
+<span class="normal">1195</span>
+<span class="normal">1196</span>
+<span class="normal">1197</span>
+<span class="normal">1198</span>
+<span class="normal">1199</span>
+<span class="normal">1200</span>
+<span class="normal">1201</span>
+<span class="normal">1202</span>
+<span class="normal">1203</span>
+<span class="normal">1204</span>
+<span class="normal">1205</span>
+<span class="normal">1206</span>
+<span class="normal">1207</span>
+<span class="normal">1208</span>
+<span class="normal">1209</span>
+<span class="normal">1210</span>
+<span class="normal">1211</span>
+<span class="normal">1212</span>
+<span class="normal">1213</span>
+<span class="normal">1214</span>
+<span class="normal">1215</span>
+<span class="normal">1216</span>
+<span class="normal">1217</span>
+<span class="normal">1218</span>
+<span class="normal">1219</span>
+<span class="normal">1220</span>
+<span class="normal">1221</span>
+<span class="normal">1222</span>
+<span class="normal">1223</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">calibrate_model</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">dataset</span><span class="p">:</span> <span class="n">Dataset</span><span class="p">[</span><span class="n">Any</span><span class="p">],</span>
     <span class="n">num_calibration_epochs</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">1</span><span class="p">,</span>
@@ -4035,19 +4148,29 @@ that raises leaves the temperature as it was.</p>
 <span class="sd">        A map-style pytorch ``Dataset`` (with ``__len__``) of</span>
 <span class="sd">        ``(input, label)`` pairs.</span>
 <span class="sd">    num_calibration_epochs : int, optional</span>
-<span class="sd">        Number of epochs to tune temperature.</span>
+<span class="sd">        Number of epochs to tune temperature, at least 0; 0 leaves the</span>
+<span class="sd">        temperature unchanged.</span>
 <span class="sd">    calibration_lr : float, optional</span>
-<span class="sd">        Learning rate for temperature optimization.</span>
+<span class="sd">        Learning rate for temperature optimization, a finite float above 0.</span>
 <span class="sd">    calibration_batch_size : int, optional</span>
 <span class="sd">        Batch size of the calibration data loader.</span>
 
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
 <span class="sd">    ValueError</span>
-<span class="sd">        If the labels of a batch are not 1-D or hold a label that is not a</span>
-<span class="sd">        whole number or not a class index (0 to ``num_classes - 1``). A call</span>
-<span class="sd">        that raises leaves the temperature as it was.</span>
+<span class="sd">        If ``num_calibration_epochs`` is not an int of at least 0 (a bool is</span>
+<span class="sd">        refused), ``calibration_lr`` is not a finite float above 0, or the</span>
+<span class="sd">        model has not been trained, before anything changes; or if the labels</span>
+<span class="sd">        of a batch are not 1-D or hold a label that is not a whole number or</span>
+<span class="sd">        not a class index (0 to ``num_classes - 1``), and the temperature is</span>
+<span class="sd">        then restored. An ``int`` or bool ``calibration_lr`` raises it under</span>
+<span class="sd">        ``python -O`` only.</span>
+<span class="sd">    beartype.roar.BeartypeCallHintParamViolation</span>
+<span class="sd">        If ``num_calibration_epochs`` is not an int, or ``calibration_lr`` is</span>
+<span class="sd">        not a float (an ``int`` or bool included), while contracts are on.</span>
 <span class="sd">    """</span>
+    <span class="n">_require_calibration_settings</span><span class="p">(</span><span class="n">num_calibration_epochs</span><span class="p">,</span> <span class="n">calibration_lr</span><span class="p">)</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">_require_trained_for</span><span class="p">(</span><span class="s2">"calibrate_model"</span><span class="p">)</span>
 
     <span class="n">calibration_loader</span> <span class="o">=</span> <span class="n">_batch_loader</span><span class="p">(</span>
         <span class="n">dataset</span><span class="p">,</span> <span class="n">calibration_batch_size</span><span class="p">,</span> <span class="n">shuffle</span><span class="o">=</span><span class="kc">True</span>
@@ -4157,27 +4280,27 @@ that raises leaves the temperature as it was.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1051</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1033</span>
+<span class="normal">1034</span>
+<span class="normal">1035</span>
+<span class="normal">1036</span>
+<span class="normal">1037</span>
+<span class="normal">1038</span>
+<span class="normal">1039</span>
+<span class="normal">1040</span>
+<span class="normal">1041</span>
+<span class="normal">1042</span>
+<span class="normal">1043</span>
+<span class="normal">1044</span>
+<span class="normal">1045</span>
+<span class="normal">1046</span>
+<span class="normal">1047</span>
+<span class="normal">1048</span>
+<span class="normal">1049</span>
+<span class="normal">1050</span>
+<span class="normal">1051</span>
 <span class="normal">1052</span>
-<span class="normal">1053</span>
-<span class="normal">1054</span>
-<span class="normal">1055</span>
-<span class="normal">1056</span>
-<span class="normal">1057</span>
-<span class="normal">1058</span>
-<span class="normal">1059</span>
-<span class="normal">1060</span>
-<span class="normal">1061</span>
-<span class="normal">1062</span>
-<span class="normal">1063</span>
-<span class="normal">1064</span>
-<span class="normal">1065</span>
-<span class="normal">1066</span>
-<span class="normal">1067</span>
-<span class="normal">1068</span>
-<span class="normal">1069</span>
-<span class="normal">1070</span>
-<span class="normal">1071</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_embeddings</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="normal">1053</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_embeddings</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Method for computing deep embeddings for given input tensor.</span>
 
@@ -4246,27 +4369,54 @@ as they are.</p>
     </table>
 
 
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the model has no support.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1073</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1055</span>
+<span class="normal">1056</span>
+<span class="normal">1057</span>
+<span class="normal">1058</span>
+<span class="normal">1059</span>
+<span class="normal">1060</span>
+<span class="normal">1061</span>
+<span class="normal">1062</span>
+<span class="normal">1063</span>
+<span class="normal">1064</span>
+<span class="normal">1065</span>
+<span class="normal">1066</span>
+<span class="normal">1067</span>
+<span class="normal">1068</span>
+<span class="normal">1069</span>
+<span class="normal">1070</span>
+<span class="normal">1071</span>
+<span class="normal">1072</span>
+<span class="normal">1073</span>
 <span class="normal">1074</span>
 <span class="normal">1075</span>
 <span class="normal">1076</span>
-<span class="normal">1077</span>
-<span class="normal">1078</span>
-<span class="normal">1079</span>
-<span class="normal">1080</span>
-<span class="normal">1081</span>
-<span class="normal">1082</span>
-<span class="normal">1083</span>
-<span class="normal">1084</span>
-<span class="normal">1085</span>
-<span class="normal">1086</span>
-<span class="normal">1087</span>
-<span class="normal">1088</span>
-<span class="normal">1089</span>
-<span class="normal">1090</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">compute_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="normal">1077</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Method for computing class prototypes based on given support examples.</span>
 <span class="sd">    ``Prototypes'' in this context are the means of the support embeddings for each class.</span>
@@ -4280,7 +4430,13 @@ as they are.</p>
 <span class="sd">    -------</span>
 <span class="sd">    torch.Tensor</span>
 <span class="sd">        Tensors of prototypes for each of the given classes in the support.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If the model has no support.</span>
 <span class="sd">    """</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">_require_support_for</span><span class="p">(</span><span class="s2">"compute_prototypes"</span><span class="p">)</span>
     <span class="n">embeddings</span> <span class="o">=</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">compute_embeddings</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="k">for</span> <span class="n">x</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">support</span><span class="o">.</span><span class="n">values</span><span class="p">()]</span>
     <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">stack</span><span class="p">([</span><span class="n">torch</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">e</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span> <span class="k">for</span> <span class="n">e</span> <span class="ow">in</span> <span class="n">embeddings</span><span class="p">])</span>
 </code></pre></div></td></tr></table></div>
@@ -4358,25 +4514,56 @@ and cast to the embedding model's parameter dtype.</p>
     </table>
 
 
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the model has not been trained; the Laplace buffers are then
+unchanged.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1209</span>
-<span class="normal">1210</span>
-<span class="normal">1211</span>
-<span class="normal">1212</span>
-<span class="normal">1213</span>
-<span class="normal">1214</span>
-<span class="normal">1215</span>
-<span class="normal">1216</span>
-<span class="normal">1217</span>
-<span class="normal">1218</span>
-<span class="normal">1219</span>
-<span class="normal">1220</span>
-<span class="normal">1221</span>
-<span class="normal">1222</span>
-<span class="normal">1223</span>
-<span class="normal">1224</span>
-<span class="normal">1225</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1237</span>
+<span class="normal">1238</span>
+<span class="normal">1239</span>
+<span class="normal">1240</span>
+<span class="normal">1241</span>
+<span class="normal">1242</span>
+<span class="normal">1243</span>
+<span class="normal">1244</span>
+<span class="normal">1245</span>
+<span class="normal">1246</span>
+<span class="normal">1247</span>
+<span class="normal">1248</span>
+<span class="normal">1249</span>
+<span class="normal">1250</span>
+<span class="normal">1251</span>
+<span class="normal">1252</span>
+<span class="normal">1253</span>
+<span class="normal">1254</span>
+<span class="normal">1255</span>
+<span class="normal">1256</span>
+<span class="normal">1257</span>
+<span class="normal">1258</span>
+<span class="normal">1259</span>
+<span class="normal">1260</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    EquineGP forward function, generates logits for classification.</span>
 
@@ -4390,7 +4577,14 @@ and cast to the embedding model's parameter dtype.</p>
 <span class="sd">    -------</span>
 <span class="sd">    torch.Tensor</span>
 <span class="sd">        Logits divided by ``temperature``, shape (examples, classes).</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If the model has not been trained; the Laplace buffers are then</span>
+<span class="sd">        unchanged.</span>
 <span class="sd">    """</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">_require_trained_for</span><span class="p">(</span><span class="s2">"forward"</span><span class="p">)</span>
     <span class="n">logits</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_forward_with_embeddings</span><span class="p">(</span><span class="n">X</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">logits</span>
 </code></pre></div></td></tr></table></div>
@@ -4436,20 +4630,47 @@ and cast to the embedding model's parameter dtype.</p>
     </table>
 
 
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the model has no support.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1116</span>
-<span class="normal">1117</span>
-<span class="normal">1118</span>
-<span class="normal">1119</span>
-<span class="normal">1120</span>
-<span class="normal">1121</span>
-<span class="normal">1122</span>
-<span class="normal">1123</span>
-<span class="normal">1124</span>
-<span class="normal">1125</span>
-<span class="normal">1126</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">prototypes</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">get_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1101</span>
+<span class="normal">1102</span>
+<span class="normal">1103</span>
+<span class="normal">1104</span>
+<span class="normal">1105</span>
+<span class="normal">1106</span>
+<span class="normal">1107</span>
+<span class="normal">1108</span>
+<span class="normal">1109</span>
+<span class="normal">1110</span>
+<span class="normal">1111</span>
+<span class="normal">1112</span>
+<span class="normal">1113</span>
+<span class="normal">1114</span>
+<span class="normal">1115</span>
+<span class="normal">1116</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Method for returning class prototypes.</span>
 
@@ -4457,7 +4678,13 @@ and cast to the embedding model's parameter dtype.</p>
 <span class="sd">    -------</span>
 <span class="sd">    torch.Tensor</span>
 <span class="sd">        Tensors of prototypes for each of the given classes in the support.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If the model has no support.</span>
 <span class="sd">    """</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">_require_support_for</span><span class="p">(</span><span class="s2">"get_prototypes"</span><span class="p">)</span>
     <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">prototypes</span>
 </code></pre></div></td></tr></table></div>
             </details>
@@ -4502,20 +4729,47 @@ and cast to the embedding model's parameter dtype.</p>
     </table>
 
 
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="ValueError">ValueError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the model has no support.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1104</span>
-<span class="normal">1105</span>
-<span class="normal">1106</span>
-<span class="normal">1107</span>
-<span class="normal">1108</span>
-<span class="normal">1109</span>
-<span class="normal">1110</span>
-<span class="normal">1111</span>
-<span class="normal">1112</span>
-<span class="normal">1113</span>
-<span class="normal">1114</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">get_support</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1084</span>
+<span class="normal">1085</span>
+<span class="normal">1086</span>
+<span class="normal">1087</span>
+<span class="normal">1088</span>
+<span class="normal">1089</span>
+<span class="normal">1090</span>
+<span class="normal">1091</span>
+<span class="normal">1092</span>
+<span class="normal">1093</span>
+<span class="normal">1094</span>
+<span class="normal">1095</span>
+<span class="normal">1096</span>
+<span class="normal">1097</span>
+<span class="normal">1098</span>
+<span class="normal">1099</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_support</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Method for returning support examples used in training.</span>
 
@@ -4523,7 +4777,13 @@ and cast to the embedding model's parameter dtype.</p>
 <span class="sd">    -------</span>
 <span class="sd">    OrderedDict[int, torch.Tensor]</span>
 <span class="sd">        Dictionary containing support examples for each class.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If the model has no support.</span>
 <span class="sd">    """</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">_require_support_for</span><span class="p">(</span><span class="s2">"get_support"</span><span class="p">)</span>
     <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">support</span>
 </code></pre></div></td></tr></table></div>
             </details>
@@ -4676,44 +4936,7 @@ positive definite.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1383</span>
-<span class="normal">1384</span>
-<span class="normal">1385</span>
-<span class="normal">1386</span>
-<span class="normal">1387</span>
-<span class="normal">1388</span>
-<span class="normal">1389</span>
-<span class="normal">1390</span>
-<span class="normal">1391</span>
-<span class="normal">1392</span>
-<span class="normal">1393</span>
-<span class="normal">1394</span>
-<span class="normal">1395</span>
-<span class="normal">1396</span>
-<span class="normal">1397</span>
-<span class="normal">1398</span>
-<span class="normal">1399</span>
-<span class="normal">1400</span>
-<span class="normal">1401</span>
-<span class="normal">1402</span>
-<span class="normal">1403</span>
-<span class="normal">1404</span>
-<span class="normal">1405</span>
-<span class="normal">1406</span>
-<span class="normal">1407</span>
-<span class="normal">1408</span>
-<span class="normal">1409</span>
-<span class="normal">1410</span>
-<span class="normal">1411</span>
-<span class="normal">1412</span>
-<span class="normal">1413</span>
-<span class="normal">1414</span>
-<span class="normal">1415</span>
-<span class="normal">1416</span>
-<span class="normal">1417</span>
-<span class="normal">1418</span>
-<span class="normal">1419</span>
-<span class="normal">1420</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1420</span>
 <span class="normal">1421</span>
 <span class="normal">1422</span>
 <span class="normal">1423</span>
@@ -4724,7 +4947,44 @@ positive definite.</p>
 <span class="normal">1428</span>
 <span class="normal">1429</span>
 <span class="normal">1430</span>
-<span class="normal">1431</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@classmethod</span>
+<span class="normal">1431</span>
+<span class="normal">1432</span>
+<span class="normal">1433</span>
+<span class="normal">1434</span>
+<span class="normal">1435</span>
+<span class="normal">1436</span>
+<span class="normal">1437</span>
+<span class="normal">1438</span>
+<span class="normal">1439</span>
+<span class="normal">1440</span>
+<span class="normal">1441</span>
+<span class="normal">1442</span>
+<span class="normal">1443</span>
+<span class="normal">1444</span>
+<span class="normal">1445</span>
+<span class="normal">1446</span>
+<span class="normal">1447</span>
+<span class="normal">1448</span>
+<span class="normal">1449</span>
+<span class="normal">1450</span>
+<span class="normal">1451</span>
+<span class="normal">1452</span>
+<span class="normal">1453</span>
+<span class="normal">1454</span>
+<span class="normal">1455</span>
+<span class="normal">1456</span>
+<span class="normal">1457</span>
+<span class="normal">1458</span>
+<span class="normal">1459</span>
+<span class="normal">1460</span>
+<span class="normal">1461</span>
+<span class="normal">1462</span>
+<span class="normal">1463</span>
+<span class="normal">1464</span>
+<span class="normal">1465</span>
+<span class="normal">1466</span>
+<span class="normal">1467</span>
+<span class="normal">1468</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@classmethod</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">load</span><span class="p">(</span>
     <span class="bp">cls</span><span class="p">,</span>
     <span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span>
@@ -4874,7 +5134,8 @@ tensors), which a caller can use in autograd.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>If <code>X</code> is empty, or its embeddings hold a NaN or infinite value.</p>
+                <p>If <code>X</code> is empty, the model has not been trained, or the embeddings
+of <code>X</code> hold a NaN or infinite value.</p>
               </div>
             </td>
           </tr>
@@ -4884,42 +5145,7 @@ tensors), which a caller can use in autograd.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1242</span>
-<span class="normal">1243</span>
-<span class="normal">1244</span>
-<span class="normal">1245</span>
-<span class="normal">1246</span>
-<span class="normal">1247</span>
-<span class="normal">1248</span>
-<span class="normal">1249</span>
-<span class="normal">1250</span>
-<span class="normal">1251</span>
-<span class="normal">1252</span>
-<span class="normal">1253</span>
-<span class="normal">1254</span>
-<span class="normal">1255</span>
-<span class="normal">1256</span>
-<span class="normal">1257</span>
-<span class="normal">1258</span>
-<span class="normal">1259</span>
-<span class="normal">1260</span>
-<span class="normal">1261</span>
-<span class="normal">1262</span>
-<span class="normal">1263</span>
-<span class="normal">1264</span>
-<span class="normal">1265</span>
-<span class="normal">1266</span>
-<span class="normal">1267</span>
-<span class="normal">1268</span>
-<span class="normal">1269</span>
-<span class="normal">1270</span>
-<span class="normal">1271</span>
-<span class="normal">1272</span>
-<span class="normal">1273</span>
-<span class="normal">1274</span>
-<span class="normal">1275</span>
-<span class="normal">1276</span>
-<span class="normal">1277</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1277</span>
 <span class="normal">1278</span>
 <span class="normal">1279</span>
 <span class="normal">1280</span>
@@ -4941,7 +5167,44 @@ tensors), which a caller can use in autograd.</p>
 <span class="normal">1296</span>
 <span class="normal">1297</span>
 <span class="normal">1298</span>
-<span class="normal">1299</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">ensure</span><span class="p">(</span>
+<span class="normal">1299</span>
+<span class="normal">1300</span>
+<span class="normal">1301</span>
+<span class="normal">1302</span>
+<span class="normal">1303</span>
+<span class="normal">1304</span>
+<span class="normal">1305</span>
+<span class="normal">1306</span>
+<span class="normal">1307</span>
+<span class="normal">1308</span>
+<span class="normal">1309</span>
+<span class="normal">1310</span>
+<span class="normal">1311</span>
+<span class="normal">1312</span>
+<span class="normal">1313</span>
+<span class="normal">1314</span>
+<span class="normal">1315</span>
+<span class="normal">1316</span>
+<span class="normal">1317</span>
+<span class="normal">1318</span>
+<span class="normal">1319</span>
+<span class="normal">1320</span>
+<span class="normal">1321</span>
+<span class="normal">1322</span>
+<span class="normal">1323</span>
+<span class="normal">1324</span>
+<span class="normal">1325</span>
+<span class="normal">1326</span>
+<span class="normal">1327</span>
+<span class="normal">1328</span>
+<span class="normal">1329</span>
+<span class="normal">1330</span>
+<span class="normal">1331</span>
+<span class="normal">1332</span>
+<span class="normal">1333</span>
+<span class="normal">1334</span>
+<span class="normal">1335</span>
+<span class="normal">1336</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">ensure</span><span class="p">(</span>
     <span class="k">lambda</span> <span class="n">result</span><span class="p">:</span> <span class="nb">all</span><span class="p">((</span><span class="mi">0</span> <span class="o">&lt;=</span> <span class="n">result</span><span class="o">.</span><span class="n">ood_scores</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">ood_scores</span> <span class="o">&lt;=</span> <span class="mf">1.0</span><span class="p">))</span>
 <span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">predict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">EquineOutput</span><span class="p">:</span>
@@ -4969,9 +5232,11 @@ tensors), which a caller can use in autograd.</p>
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
 <span class="sd">    ValueError</span>
-<span class="sd">        If ``X`` is empty, or its embeddings hold a NaN or infinite value.</span>
+<span class="sd">        If ``X`` is empty, the model has not been trained, or the embeddings</span>
+<span class="sd">        of ``X`` hold a NaN or infinite value.</span>
 <span class="sd">    """</span>
     <span class="n">_require_examples</span><span class="p">(</span><span class="n">X</span><span class="p">)</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">_require_trained_for</span><span class="p">(</span><span class="s2">"predict"</span><span class="p">)</span>
     <span class="c1"># One embedding pass, under no_grad.</span>
     <span class="k">with</span> <span class="n">_eval_mode</span><span class="p">(</span><span class="bp">self</span><span class="p">),</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">():</span>
         <span class="n">logits</span><span class="p">,</span> <span class="n">embeddings</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_forward_with_embeddings</span><span class="p">(</span><span class="n">X</span><span class="p">)</span>
@@ -5103,40 +5368,40 @@ is not positive definite). Nothing is written.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1301</span>
-<span class="normal">1302</span>
-<span class="normal">1303</span>
-<span class="normal">1304</span>
-<span class="normal">1305</span>
-<span class="normal">1306</span>
-<span class="normal">1307</span>
-<span class="normal">1308</span>
-<span class="normal">1309</span>
-<span class="normal">1310</span>
-<span class="normal">1311</span>
-<span class="normal">1312</span>
-<span class="normal">1313</span>
-<span class="normal">1314</span>
-<span class="normal">1315</span>
-<span class="normal">1316</span>
-<span class="normal">1317</span>
-<span class="normal">1318</span>
-<span class="normal">1319</span>
-<span class="normal">1320</span>
-<span class="normal">1321</span>
-<span class="normal">1322</span>
-<span class="normal">1323</span>
-<span class="normal">1324</span>
-<span class="normal">1325</span>
-<span class="normal">1326</span>
-<span class="normal">1327</span>
-<span class="normal">1328</span>
-<span class="normal">1329</span>
-<span class="normal">1330</span>
-<span class="normal">1331</span>
-<span class="normal">1332</span>
-<span class="normal">1333</span>
-<span class="normal">1334</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">save</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1338</span>
+<span class="normal">1339</span>
+<span class="normal">1340</span>
+<span class="normal">1341</span>
+<span class="normal">1342</span>
+<span class="normal">1343</span>
+<span class="normal">1344</span>
+<span class="normal">1345</span>
+<span class="normal">1346</span>
+<span class="normal">1347</span>
+<span class="normal">1348</span>
+<span class="normal">1349</span>
+<span class="normal">1350</span>
+<span class="normal">1351</span>
+<span class="normal">1352</span>
+<span class="normal">1353</span>
+<span class="normal">1354</span>
+<span class="normal">1355</span>
+<span class="normal">1356</span>
+<span class="normal">1357</span>
+<span class="normal">1358</span>
+<span class="normal">1359</span>
+<span class="normal">1360</span>
+<span class="normal">1361</span>
+<span class="normal">1362</span>
+<span class="normal">1363</span>
+<span class="normal">1364</span>
+<span class="normal">1365</span>
+<span class="normal">1366</span>
+<span class="normal">1367</span>
+<span class="normal">1368</span>
+<span class="normal">1369</span>
+<span class="normal">1370</span>
+<span class="normal">1371</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">save</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Save all model parameters to a file.</span>
 
@@ -5327,7 +5592,8 @@ before each epoch's validation pass.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>The number of samples to use per batch.</p>
+                <p>The number of samples to use per batch, at most the number of
+examples in <code>dataset</code>.</p>
               </div>
             </td>
             <td>
@@ -5361,7 +5627,7 @@ last epoch. Requires a <code>TensorDataset</code>.</p>
             <td>
               <div class="doc-md-description">
                 <p>Maximum number of support examples per class that <code>update_support</code>
-keeps when <code>vis_support</code> is True.</p>
+keeps when <code>vis_support</code> is True; then a positive integer.</p>
               </div>
             </td>
             <td>
@@ -5419,10 +5685,12 @@ validation pass only.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>If the feature or label names do not match the data or the number
-of classes, or the labels of <code>dataset</code> are not 1-D, not whole
-numbers or not class indices (0 to <code>num_classes - 1</code>). The model
-is then unchanged.</p>
+                <p>If <code>vis_support</code> is True and <code>support_size</code> is not a positive
+integer; the feature or label names do not match the data or the
+number of classes; the labels of <code>dataset</code> are not 1-D, not whole
+numbers or not class indices (0 to <code>num_classes - 1</code>); or
+<code>batch_size</code> is larger than the number of examples in <code>dataset</code>.
+The model is then unchanged.</p>
               </div>
             </td>
           </tr>
@@ -5438,7 +5706,22 @@ inner module. The model is left in eval mode afterwards, ready to predict.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">794</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">779</span>
+<span class="normal">780</span>
+<span class="normal">781</span>
+<span class="normal">782</span>
+<span class="normal">783</span>
+<span class="normal">784</span>
+<span class="normal">785</span>
+<span class="normal">786</span>
+<span class="normal">787</span>
+<span class="normal">788</span>
+<span class="normal">789</span>
+<span class="normal">790</span>
+<span class="normal">791</span>
+<span class="normal">792</span>
+<span class="normal">793</span>
+<span class="normal">794</span>
 <span class="normal">795</span>
 <span class="normal">796</span>
 <span class="normal">797</span>
@@ -5582,12 +5865,7 @@ inner module. The model is left in eval mode afterwards, ready to predict.</p>
 <span class="normal">935</span>
 <span class="normal">936</span>
 <span class="normal">937</span>
-<span class="normal">938</span>
-<span class="normal">939</span>
-<span class="normal">940</span>
-<span class="normal">941</span>
-<span class="normal">942</span>
-<span class="normal">943</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">train_model</span><span class="p">(</span>
+<span class="normal">938</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">train_model</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">dataset</span><span class="p">:</span> <span class="n">Dataset</span><span class="p">[</span><span class="n">Any</span><span class="p">],</span>
     <span class="n">loss_fn</span><span class="p">:</span> <span class="n">Callable</span><span class="p">,</span>
@@ -5625,13 +5903,14 @@ inner module. The model is left in eval mode afterwards, ready to predict.</p>
 <span class="sd">        epoch. Each one is moved to this model's device in place and reset</span>
 <span class="sd">        before each epoch's validation pass.</span>
 <span class="sd">    batch_size : int, optional</span>
-<span class="sd">        The number of samples to use per batch.</span>
+<span class="sd">        The number of samples to use per batch, at most the number of</span>
+<span class="sd">        examples in ``dataset``.</span>
 <span class="sd">    vis_support : bool, optional</span>
 <span class="sd">        If True, calls ``update_support`` with the training tensors after the</span>
 <span class="sd">        last epoch. Requires a ``TensorDataset``.</span>
 <span class="sd">    support_size : int, optional</span>
 <span class="sd">        Maximum number of support examples per class that ``update_support``</span>
-<span class="sd">        keeps when ``vis_support`` is True.</span>
+<span class="sd">        keeps when ``vis_support`` is True; then a positive integer.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -5650,21 +5929,30 @@ inner module. The model is left in eval mode afterwards, ready to predict.</p>
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
 <span class="sd">    ValueError</span>
-<span class="sd">        If the feature or label names do not match the data or the number</span>
-<span class="sd">        of classes, or the labels of ``dataset`` are not 1-D, not whole</span>
-<span class="sd">        numbers or not class indices (0 to ``num_classes - 1``). The model</span>
-<span class="sd">        is then unchanged.</span>
+<span class="sd">        If ``vis_support`` is True and ``support_size`` is not a positive</span>
+<span class="sd">        integer; the feature or label names do not match the data or the</span>
+<span class="sd">        number of classes; the labels of ``dataset`` are not 1-D, not whole</span>
+<span class="sd">        numbers or not class indices (0 to ``num_classes - 1``); or</span>
+<span class="sd">        ``batch_size`` is larger than the number of examples in ``dataset``.</span>
+<span class="sd">        The model is then unchanged.</span>
 
 <span class="sd">    Notes</span>
 <span class="sd">    -----</span>
 <span class="sd">    Training and eval mode are toggled on this wrapper, which propagates to the</span>
 <span class="sd">    inner module. The model is left in eval mode afterwards, ready to predict.</span>
 <span class="sd">    """</span>
-
+    <span class="k">if</span> <span class="n">vis_support</span><span class="p">:</span>
+        <span class="n">_positive_int</span><span class="p">(</span><span class="n">support_size</span><span class="p">,</span> <span class="s2">"support_size"</span><span class="p">)</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">validate_feature_label_names</span><span class="p">(</span><span class="n">dataset</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">num_outputs</span><span class="p">)</span>
     <span class="n">train_y</span> <span class="o">=</span> <span class="n">dataset</span><span class="p">[:][</span><span class="mi">1</span><span class="p">]</span>
     <span class="n">_require_whole_number_labels</span><span class="p">(</span><span class="n">train_y</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="s2">"dataset labels"</span><span class="p">)</span>
     <span class="n">_require_class_indices</span><span class="p">(</span><span class="n">train_y</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">num_outputs</span><span class="p">,</span> <span class="s2">"dataset labels"</span><span class="p">)</span>
+    <span class="n">num_data</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">cast</span><span class="p">(</span><span class="n">Sized</span><span class="p">,</span> <span class="n">dataset</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">batch_size</span> <span class="o">&gt;</span> <span class="n">num_data</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"batch_size (</span><span class="si">{</span><span class="n">batch_size</span><span class="si">}</span><span class="s2">) is larger than the dataset (</span><span class="si">{</span><span class="n">num_data</span><span class="si">}</span><span class="s2"> "</span>
+            <span class="sa">f</span><span class="s2">"rows); pass a batch_size of at most </span><span class="si">{</span><span class="n">num_data</span><span class="si">}</span><span class="s2">."</span>
+        <span class="p">)</span>
 
     <span class="n">train_loader</span> <span class="o">=</span> <span class="n">_batch_loader</span><span class="p">(</span><span class="n">dataset</span><span class="p">,</span> <span class="n">batch_size</span><span class="p">,</span> <span class="n">shuffle</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
@@ -5672,7 +5960,7 @@ inner module. The model is left in eval mode afterwards, ready to predict.</p>
     <span class="k">if</span> <span class="n">validation_dataset</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">val_loader</span> <span class="o">=</span> <span class="n">_batch_loader</span><span class="p">(</span><span class="n">validation_dataset</span><span class="p">,</span> <span class="n">batch_size</span><span class="p">,</span> <span class="n">shuffle</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 
-    <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">set_training_params</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">cast</span><span class="p">(</span><span class="n">Sized</span><span class="p">,</span> <span class="n">dataset</span><span class="p">)),</span> <span class="n">batch_size</span><span class="p">)</span>
+    <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">set_training_params</span><span class="p">(</span><span class="n">num_data</span><span class="p">,</span> <span class="n">batch_size</span><span class="p">)</span>
     <span class="n">val_metrics_outputs</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="n">Any</span><span class="p">]]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="k">if</span> <span class="n">validation_dataset</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">val_metrics</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
@@ -5812,8 +6100,8 @@ and store their embeddings and the class prototypes.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Deprecated: <code>support_size</code> passed by position. Emits a
-<code>DeprecationWarning</code> and is then handled as the keyword.</p>
+                <p>Options passed by position are refused with a <code>TypeError</code>; pass them
+by keyword.</p>
               </div>
             </td>
             <td>
@@ -5829,7 +6117,8 @@ and store their embeddings and the class prototypes.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Maximum number of support examples to keep per class. Required,
+                <p>Maximum number of support examples to keep per class, a positive
+integer; a class with fewer examples keeps all of them. Required,
 keyword-only.</p>
               </div>
             </td>
@@ -5879,8 +6168,7 @@ keyword-only.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>If <code>support_size</code> is missing, is passed both by position and by
-keyword, or more than one option is passed by position.</p>
+                <p>If <code>support_size</code> is missing or an option is passed by position.</p>
               </div>
             </td>
           </tr>
@@ -5890,9 +6178,11 @@ keyword, or more than one option is passed by position.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>If <code>support_x</code> and <code>support_y</code> hold different numbers of examples,
-or <code>support_y</code> is not 1-D or holds a label that is not a whole number
-or not a class index (0 to <code>num_classes - 1</code>).</p>
+                <p>If <code>support_size</code> is not a positive integer; <code>support_x</code> and
+<code>support_y</code> hold different numbers of examples, or none; or
+<code>support_y</code> is not 1-D or holds a label that is not a whole number
+or not a class index (0 to <code>num_classes - 1</code>). The model is then
+unchanged.</p>
               </div>
             </td>
           </tr>
@@ -5902,7 +6192,12 @@ or not a class index (0 to <code>num_classes - 1</code>).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_gp.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 945</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 940</span>
+<span class="normal"> 941</span>
+<span class="normal"> 942</span>
+<span class="normal"> 943</span>
+<span class="normal"> 944</span>
+<span class="normal"> 945</span>
 <span class="normal"> 946</span>
 <span class="normal"> 947</span>
 <span class="normal"> 948</span>
@@ -5988,25 +6283,7 @@ or not a class index (0 to <code>num_classes - 1</code>).</p>
 <span class="normal">1028</span>
 <span class="normal">1029</span>
 <span class="normal">1030</span>
-<span class="normal">1031</span>
-<span class="normal">1032</span>
-<span class="normal">1033</span>
-<span class="normal">1034</span>
-<span class="normal">1035</span>
-<span class="normal">1036</span>
-<span class="normal">1037</span>
-<span class="normal">1038</span>
-<span class="normal">1039</span>
-<span class="normal">1040</span>
-<span class="normal">1041</span>
-<span class="normal">1042</span>
-<span class="normal">1043</span>
-<span class="normal">1044</span>
-<span class="normal">1045</span>
-<span class="normal">1046</span>
-<span class="normal">1047</span>
-<span class="normal">1048</span>
-<span class="normal">1049</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update_support</span><span class="p">(</span>
+<span class="normal">1031</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update_support</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">support_x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">support_y</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
@@ -6026,10 +6303,11 @@ or not a class index (0 to <code>num_classes - 1</code>).</p>
 <span class="sd">    support_y : torch.Tensor</span>
 <span class="sd">        Tensor containing the label of each example in ``support_x``.</span>
 <span class="sd">    *args : Any</span>
-<span class="sd">        Deprecated: ``support_size`` passed by position. Emits a</span>
-<span class="sd">        ``DeprecationWarning`` and is then handled as the keyword.</span>
+<span class="sd">        Options passed by position are refused with a ``TypeError``; pass them</span>
+<span class="sd">        by keyword.</span>
 <span class="sd">    support_size : int</span>
-<span class="sd">        Maximum number of support examples to keep per class. Required,</span>
+<span class="sd">        Maximum number of support examples to keep per class, a positive</span>
+<span class="sd">        integer; a class with fewer examples keeps all of them. Required,</span>
 <span class="sd">        keyword-only.</span>
 
 <span class="sd">    Returns</span>
@@ -6039,59 +6317,45 @@ or not a class index (0 to <code>num_classes - 1</code>).</p>
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
 <span class="sd">    TypeError</span>
-<span class="sd">        If ``support_size`` is missing, is passed both by position and by</span>
-<span class="sd">        keyword, or more than one option is passed by position.</span>
+<span class="sd">        If ``support_size`` is missing or an option is passed by position.</span>
 <span class="sd">    ValueError</span>
-<span class="sd">        If ``support_x`` and ``support_y`` hold different numbers of examples,</span>
-<span class="sd">        or ``support_y`` is not 1-D or holds a label that is not a whole number</span>
-<span class="sd">        or not a class index (0 to ``num_classes - 1``).</span>
+<span class="sd">        If ``support_size`` is not a positive integer; ``support_x`` and</span>
+<span class="sd">        ``support_y`` hold different numbers of examples, or none; or</span>
+<span class="sd">        ``support_y`` is not 1-D or holds a label that is not a whole number</span>
+<span class="sd">        or not a class index (0 to ``num_classes - 1``). The model is then</span>
+<span class="sd">        unchanged.</span>
 <span class="sd">    """</span>
-    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">args</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-            <span class="s2">"EquineGP.update_support() takes at most 1 option by position "</span>
-            <span class="sa">f</span><span class="s2">"(support_size) but </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">args</span><span class="p">)</span><span class="si">}</span><span class="s2"> were given"</span>
-        <span class="p">)</span>
     <span class="k">if</span> <span class="n">args</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">support_size</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-                <span class="s2">"EquineGP.update_support() got multiple values for argument "</span>
-                <span class="s2">"'support_size'"</span>
-            <span class="p">)</span>
-        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-            <span class="s2">"Passing support_size to EquineGP.update_support by position is "</span>
-            <span class="s2">"deprecated and will stop working in the next release: pass "</span>
-            <span class="s2">"support_size=... by keyword."</span><span class="p">,</span>
-            <span class="ne">DeprecationWarning</span><span class="p">,</span>
-            <span class="c1"># Past the beartype wrapper (none under -O), to the caller's line.</span>
-            <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span> <span class="o">+</span> <span class="p">(</span><span class="mi">0</span> <span class="k">if</span> <span class="n">sys</span><span class="o">.</span><span class="n">flags</span><span class="o">.</span><span class="n">optimize</span> <span class="k">else</span> <span class="mi">1</span><span class="p">),</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+            <span class="s2">"EquineGP.update_support() takes support_size by keyword only, but "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">args</span><span class="p">)</span><span class="si">}</span><span class="s2"> option(s) were given by position: call "</span>
+            <span class="s2">"update_support(support_x, support_y, support_size=...)."</span>
         <span class="p">)</span>
-        <span class="n">EquineGP</span><span class="o">.</span><span class="n">update_support</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">support_x</span><span class="p">,</span> <span class="n">support_y</span><span class="p">,</span> <span class="n">support_size</span><span class="o">=</span><span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
-        <span class="k">return</span>
     <span class="k">if</span> <span class="n">support_size</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
             <span class="s2">"EquineGP.update_support() missing required keyword argument: "</span>
             <span class="s2">"'support_size'"</span>
         <span class="p">)</span>
+    <span class="n">_positive_int</span><span class="p">(</span><span class="n">support_size</span><span class="p">,</span> <span class="s2">"support_size"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">support_x</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="n">support_y</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"support_x has </span><span class="si">{</span><span class="n">support_x</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2"> examples but support_y has "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">support_y</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2"> labels; they must match."</span>
+        <span class="p">)</span>
+    <span class="k">if</span> <span class="n">support_y</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"support_x and support_y hold no examples; give at least one example "</span>
+            <span class="s2">"and its label."</span>
+        <span class="p">)</span>
     <span class="k">with</span> <span class="n">_eval_mode</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="k">if</span> <span class="n">support_x</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="n">support_y</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"support_x has </span><span class="si">{</span><span class="n">support_x</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2"> examples but support_y has "</span>
-                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">support_y</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2"> labels; they must match."</span>
-            <span class="p">)</span>
-        <span class="n">labels</span><span class="p">,</span> <span class="n">counts</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">support_y</span><span class="p">,</span> <span class="n">return_counts</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="n">labels</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">support_y</span><span class="p">)</span>
         <span class="n">_require_whole_number_labels</span><span class="p">(</span><span class="n">support_y</span><span class="p">,</span> <span class="n">labels</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span> <span class="s2">"support_y"</span><span class="p">)</span>
         <span class="n">_require_class_indices</span><span class="p">(</span><span class="n">support_y</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">num_outputs</span><span class="p">,</span> <span class="s2">"support_y"</span><span class="p">)</span>
         <span class="n">shuffled_idxs</span> <span class="o">=</span> <span class="n">_get_shuffle_idxs_by_class</span><span class="p">(</span><span class="n">support_y</span><span class="p">,</span> <span class="n">labels</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
-        <span class="n">support</span> <span class="o">=</span> <span class="n">OrderedDict</span><span class="p">()</span>
-        <span class="k">for</span> <span class="n">label</span><span class="p">,</span> <span class="n">count</span> <span class="ow">in</span> <span class="nb">list</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="n">labels</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span> <span class="n">counts</span><span class="o">.</span><span class="n">tolist</span><span class="p">())):</span>
-            <span class="n">class_support</span> <span class="o">=</span> <span class="n">generate_support</span><span class="p">(</span>
-                <span class="n">support_x</span><span class="p">,</span>
-                <span class="n">support_y</span><span class="p">,</span>
-                <span class="n">support_size</span><span class="o">=</span><span class="nb">min</span><span class="p">(</span><span class="n">count</span><span class="p">,</span> <span class="n">support_size</span><span class="p">),</span>
-                <span class="n">selected_labels</span><span class="o">=</span><span class="p">[</span><span class="n">label</span><span class="p">],</span>
-                <span class="n">shuffled_indexes</span><span class="o">=</span><span class="p">{</span><span class="n">label</span><span class="p">:</span> <span class="n">shuffled_idxs</span><span class="p">[</span><span class="n">label</span><span class="p">]},</span>
-            <span class="p">)</span>
-            <span class="n">support</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">class_support</span><span class="p">)</span>
+        <span class="n">support</span> <span class="o">=</span> <span class="n">OrderedDict</span><span class="p">(</span>
+            <span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">label</span><span class="p">),</span> <span class="n">support_x</span><span class="p">[</span><span class="n">idxs</span><span class="p">[:</span><span class="n">support_size</span><span class="p">]])</span>
+            <span class="k">for</span> <span class="n">label</span><span class="p">,</span> <span class="n">idxs</span> <span class="ow">in</span> <span class="n">shuffled_idxs</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+        <span class="p">)</span>
 
         <span class="c1"># Through the model boundary: on the device and, for floating support, in</span>
         <span class="c1"># the model's dtype.</span>

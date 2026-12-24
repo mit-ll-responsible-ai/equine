@@ -352,7 +352,7 @@ def test_train_episodes(random_dataset, num_episodes, num_deep_features, kwargs)
 
 # The calibrated temperature of ``_float64_protonet_with_temperature(2)``,
 # pinned on the CPU with torch 2.14.1.
-_BASE_CALIBRATED_TEMPERATURE = 0.8800012210563724
+_BASE_CALIBRATED_TEMPERATURE = 0.8800012564399844
 
 
 def _float64_protonet_with_temperature(
@@ -1452,8 +1452,8 @@ def test_save_refuses_shared_set_on_a_model_whose_covariance_types_are_unit(
     "owner, name, value, options, refit",
     [
         ("", "relative_mahal", False, {}, "update_support"),
-        ("", "ood_distance", "rmd_sqrt", {}, "update_support"),
-        ("", "ood_distance", "rmd_sqrt", {"use_temperature": True}, "train_model"),
+        ("", "ood_distance", "rmd_sq", {}, "update_support"),
+        ("", "ood_distance", "rmd_sq", {"use_temperature": True}, "train_model"),
         ("", "cov_reg_type", "shared", {}, "update_support"),
         (
             "",
@@ -1516,12 +1516,12 @@ def test_a_setting_assigned_after_the_fit_is_refused_until_refit(
 @pytest.mark.parametrize(
     "name, value, options",
     [
-        ("ood_distance", "rmd_sqrt", {"relative_mahal": False}),
+        ("ood_distance", "rmd_sq", {"relative_mahal": False}),
         (
             "ood_distance",
-            "rmd_sq",
+            "rmd_sqrt",
             {
-                "ood_distance": "rmd_sqrt",
+                "ood_distance": "rmd_sq",
                 "use_temperature": True,
                 "relative_mahal": False,
             },
@@ -2509,6 +2509,7 @@ _ZERO_COVARIANCE = [
 _SUBNORMAL = [k * 1e-157 for k in range(1, 7)]
 _ABSOLUTE = {"relative_mahal": False, "epsilon": 0.0}
 _POOLED = {"min_kde_samples": 2}
+_SQUARED = {"ood_distance": "rmd_sq"}
 _SPREAD_TOO_FAR = (
     r"^The OOD distances of {} \([^)]+\) spread too far for float64 to hold their "
     r"variance; give calibration examples whose OOD distances spread less "
@@ -2540,18 +2541,21 @@ _NARROW_REPAIRS = [({**_ABSOLUTE, **_POOLED}, None), (_ABSOLUTE, _APART)]
 # same rows) with which the fit succeeds.
 _UNSCORABLE = {
     "overflow": (
-        {},
+        _SQUARED,
         _OVERFLOW,
         [9.5, 10.7],
         _SPREAD_TOO_FAR.format("class 0"),
-        [({"ood_distance": "rmd_sqrt"}, None), ({}, [0.1, 0.3])],
+        [({"ood_distance": "rmd_sqrt"}, None), (_SQUARED, [0.1, 0.3])],
     ),
     "pooled-overflow": (
-        _POOLED,
+        {**_SQUARED, **_POOLED},
         _OVERFLOW,
         [9.5, 10.7],
         _shared_by(_SPREAD_TOO_FAR.format("the calibration examples"), "0"),
-        [({**_POOLED, "ood_distance": "rmd_sqrt"}, None), (_POOLED, [0.1, 0.3])],
+        [
+            ({**_POOLED, "ood_distance": "rmd_sqrt"}, None),
+            ({**_SQUARED, **_POOLED}, [0.1, 0.3]),
+        ],
     ),
     "underflow": (
         _ABSOLUTE,
@@ -2713,7 +2717,7 @@ def test_train_model_warns_at_its_caller_for_a_refused_class_kde(monkeypatch) ->
 
 @pytest.mark.parametrize(
     "setting",
-    [dict(), dict(ood_distance="rmd_sqrt"), dict(relative_mahal=False)],
+    [dict(ood_distance="rmd_sq"), dict(), dict(relative_mahal=False)],
     ids=["rmd_sq", "rmd_sqrt", "plain"],
 )
 def test_ood_magnitudes_are_the_distances_each_ood_distance_subtracts(setting) -> None:
@@ -2731,9 +2735,9 @@ def test_ood_magnitudes_are_the_distances_each_ood_distance_subtracts(setting) -
     if "relative_mahal" in setting:
         expected = class_distance
     elif "ood_distance" in setting:
-        expected = torch.maximum(class_distance, null_distance)
-    else:
         expected = torch.maximum(class_distance**2, null_distance**2)
+    else:
+        expected = torch.maximum(class_distance, null_distance)
     assert torch.equal(magnitudes, expected)
 
 
@@ -3135,22 +3139,27 @@ def _distance(squared: float) -> float:
 @pytest.mark.parametrize(
     "kwargs, expected",
     [
-        pytest.param({}, [16.0, -16.0], id="default"),
         pytest.param({"ood_distance": "rmd_sq"}, [16.0, -16.0], id="rmd_sq"),
-        pytest.param(
-            {"ood_distance": "rmd_sqrt"},
-            [_distance(25) - _distance(9), _distance(100) - _distance(116)],
-            id="rmd_sqrt",
-        ),
+        *[
+            pytest.param(
+                options,
+                [_distance(25) - _distance(9), _distance(100) - _distance(116)],
+                id=name,
+            )
+            for name, options in (
+                ("default", {}),
+                ("rmd_sqrt", {"ood_distance": "rmd_sqrt"}),
+            )
+        ],
         pytest.param(
             {"relative_mahal": False},
             [_distance(25), _distance(100)],
             id="absolute",
         ),
         pytest.param(
-            {"relative_mahal": False, "ood_distance": "rmd_sqrt"},
+            {"relative_mahal": False, "ood_distance": "rmd_sq"},
             [_distance(25), _distance(100)],
-            id="absolute-rmd_sqrt",
+            id="absolute-rmd_sq",
         ),
     ],
 )
@@ -3162,12 +3171,12 @@ def test_ood_distance_of_hand_computed_queries(kwargs, expected) -> None:
 @pytest.mark.parametrize(
     "kwargs",
     [
-        pytest.param({}, id="rmd_sq"),
-        pytest.param({"ood_distance": "rmd_sqrt"}, id="rmd_sqrt"),
+        pytest.param({"ood_distance": "rmd_sq"}, id="rmd_sq"),
+        pytest.param({}, id="rmd_sqrt"),
         pytest.param({"relative_mahal": False}, id="absolute"),
         pytest.param(
-            {"relative_mahal": False, "ood_distance": "rmd_sqrt"},
-            id="absolute-rmd_sqrt",
+            {"relative_mahal": False, "ood_distance": "rmd_sq"},
+            id="absolute-rmd_sq",
         ),
     ],
 )
@@ -3205,7 +3214,7 @@ def test_ood_distance_is_checked_at_construction_and_assignment() -> None:
     model = eq.EquineProtonet(BasicEmbeddingModel(2, 2), 2)
     with pytest.raises(ValueError, match=message):
         model.ood_distance = "rmd"
-    assert model.ood_distance == "rmd_sq"
+    assert model.ood_distance == "rmd_sqrt"
 
 
 @pytest.mark.contracts

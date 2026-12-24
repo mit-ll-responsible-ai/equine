@@ -3,9 +3,11 @@
 # SPDX-License-Identifier: MIT
 """EquineProtonet's model head: a ``Linear(emb_out_dim, emb_out_dim)`` built as the
 identity without drawing random numbers, computing in the dtype of its input, trained
-by ``train_model``, and saved and loaded with its weights."""
+by ``train_model`` when nothing else in the model is trainable or the caller unfroze
+it, and saved and loaded with its weights."""
 
 import copy
+from contextlib import nullcontext
 
 import pytest
 import torch
@@ -14,6 +16,7 @@ from golden_data import CLASSES, FEATURES, separable_dataset
 
 import equine as eq
 from equine import _model_file
+from equine.equine_protonet import Protonet
 
 
 class _FirstFeatures(torch.nn.Module):
@@ -145,10 +148,12 @@ def test_untrained_head_predicts_as_an_identity_head(case, device) -> None:
     assert torch.equal(out.ood_scores, ref.ood_scores)
 
 
+@pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize("embedding", ["frozen", "no-parameters"])
-def test_train_model_trains_the_head_of_a_frozen_embedding(embedding) -> None:
+def test_train_model_trains_the_head_of_a_frozen_embedding(embedding, fails) -> None:
     """``train_model`` on a frozen embedding model, or one without parameters, trains
-    the head and leaves the embedding model's weights as they were."""
+    the head, leaves the embedding model's weights as they were, and freezes the head
+    again, also when it raises after some episodes."""
     torch.manual_seed(0)
     X, Y = torch.randn(400, 16), torch.arange(400) % 4
     if embedding == "frozen":
@@ -157,15 +162,76 @@ def test_train_model_trains_the_head_of_a_frozen_embedding(embedding) -> None:
         backbone = _FirstFeatures(8)
     before = [p.detach().clone() for p in backbone.parameters()]
     model = eq.EquineProtonet(backbone, emb_out_dim=8)
-    model.train_model(
-        torch.utils.data.TensorDataset(X, Y),
-        num_episodes=10,
-        way=4,
-        support_size=10,
-        episode_size=40,
-    )
-    assert not torch.equal(model.model.model_head.weight, torch.eye(8))
+    episodes = iter(range(5))
+
+    def loss(dists, labels):
+        if fails and next(episodes, None) is None:
+            raise RuntimeError("injected")
+        return torch.nn.functional.cross_entropy(dists, labels)
+
+    with pytest.raises(RuntimeError, match="injected") if fails else nullcontext():
+        model.train_model(
+            torch.utils.data.TensorDataset(X, Y),
+            num_episodes=10,
+            way=4,
+            support_size=10,
+            episode_size=40,
+            loss_fn=loss,
+        )
+    head = model.model.model_head
+    assert not torch.equal(head.weight, torch.eye(8))
+    assert not any(p.requires_grad for p in head.parameters())
     assert all(torch.equal(a, b) for a, b in zip(before, backbone.parameters()))
+
+
+class _ProtonetWithItsOwnHead(Protonet):
+    """A ``Protonet`` whose ``create_model_head`` returns a head of its own."""
+
+    def create_model_head(self, emb_out_dim: int) -> torch.nn.Module:
+        return torch.nn.Linear(emb_out_dim, emb_out_dim)
+
+
+@pytest.mark.parametrize(
+    "head, embedding",
+    [
+        ("default", "trainable"),
+        ("default", "partly-frozen"),
+        ("unfrozen", "trainable"),
+        ("unfrozen", "frozen"),
+        ("own", "trainable"),
+        ("own", "frozen"),
+    ],
+)
+def test_train_model_keeps_the_heads_requires_grad(
+    monkeypatch, head, embedding
+) -> None:
+    """``train_model`` leaves the head ``create_model_head`` builds as the identity
+    when a parameter of the embedding model is trainable, and trains one that the
+    caller unfroze or that a subclass builds, whatever the embedding model; the head
+    stays frozen or unfrozen."""
+    if head == "own":
+        monkeypatch.setattr(eq.equine_protonet, "Protonet", _ProtonetWithItsOwnHead)
+    dataset, _, _ = separable_dataset()
+    model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
+    if embedding == "frozen":
+        model.embedding_model.requires_grad_(False)
+    elif embedding == "partly-frozen":
+        next(model.embedding_model.parameters()).requires_grad_(False)
+    if head == "unfrozen":
+        model.model.model_head.requires_grad_(True)
+    before = copy.deepcopy(model.state_dict())
+    model.train_model(dataset, num_episodes=3, support_size=10, way=3, episode_size=30)
+    after = model.state_dict()
+    changed = {k for k in before if not torch.equal(before[k], after[k])}
+    assert any("embedding_model" in name for name in changed) == (embedding != "frozen")
+    trained = {name for name in changed if "model_head" in name}
+    assert trained == (
+        set()
+        if head == "default"
+        else {"model.model_head.weight", "model.model_head.bias"}
+    )
+    for parameter in model.model.model_head.parameters():
+        assert parameter.requires_grad == (head != "default")
 
 
 # Device type -> the dtype autocast computes in on it.
@@ -315,6 +381,7 @@ def test_head_weights_round_trip_exactly(tmp_path, case) -> None:
     _, x, y = separable_dataset()
     x, y = x.to(device=device, dtype=dtype), y.to(device).float()
     if train:
+        head.requires_grad_(True)
         model.train_model(
             torch.utils.data.TensorDataset(x, y),
             num_episodes=5,

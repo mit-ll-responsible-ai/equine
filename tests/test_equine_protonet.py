@@ -510,7 +510,12 @@ def test_full_covariance_training_keeps_the_weights_finite(
     embedding = torch.nn.Sequential(
         torch.nn.Linear(8, hidden), torch.nn.ReLU(), torch.nn.Linear(hidden, width)
     )
-    model = eq.EquineProtonet(embedding, emb_out_dim=width, cov_type=eq.CovType.FULL)
+    model = eq.EquineProtonet(
+        embedding,
+        emb_out_dim=width,
+        cov_type=eq.CovType.FULL,
+        cov_reg_type="epsilon",
+    )
     model.train_model(
         torch.utils.data.TensorDataset(x, y),
         num_episodes=num_episodes,
@@ -1074,12 +1079,13 @@ def test_a_full_covariance_no_jitter_factors_names_its_causes_and_repair(
 ) -> None:
     """A finite FULL covariance that no jitter lets factor raises LinAlgError naming
     its causes and the repair: a class of one repeated row (its covariance exactly 0
-    on every backend) with an epsilon of 0 is refused by update_support, and with
-    epsilon 1e-5 the model predicts finite values."""
+    on every backend) with ``"epsilon"`` and an epsilon of 0 is refused by
+    update_support, and with epsilon 1e-5 the model predicts finite values."""
     x, y = _spread_classes(1.0, 20, seed=1)
     x[:20] = torch.tensor([1.0, 0.5, -0.25, 2.0])
     calib = _spread_classes(1.0, 5, seed=3)
     model, fit = _fit_on(x, y, device, torch.float32, eq.CovType.FULL, calib)
+    model.cov_reg_type = "epsilon"
     model.epsilon = 0.0
     with pytest.raises(torch.linalg.LinAlgError, match=_NOT_POSITIVE_DEFINITE):
         fit()
@@ -1347,6 +1353,65 @@ def test_shared_with_one_unit_covariance_type_trains_without_a_warning(
     assert_valid_prediction(model.predict(x), len(x), CLASSES)
 
 
+@pytest.mark.parametrize("cov_type", list(eq.CovType))
+def test_without_a_cov_reg_type_only_full_covariances_are_blended(cov_type) -> None:
+    """With ``cov_reg_type`` None, a FULL covariance is the ``"shared"`` one and
+    another the ``"epsilon"`` one, in training and in eval mode."""
+    torch.manual_seed(0)
+    support = OrderedDict({0: torch.randn(5, 3), 1: 3 * torch.randn(7, 3)})
+    expected = "shared" if cov_type is eq.CovType.FULL else "epsilon"
+    for training in (True, False):
+        types = {"cov_type": cov_type, "pred_cov_type": cov_type}
+        types["pred_cov_type" if training else "cov_type"] = eq.CovType.UNIT
+        covariances = []
+        for cov_reg_type in (None, expected):
+            proto = Protonet(
+                torch.nn.Identity(), 3, cov_reg_type=cov_reg_type, epsilon=1e-5, **types
+            )
+            proto.train(training).update_support(support)
+            covariances.append(proto.covariance)
+        assert torch.equal(*covariances)
+
+
+@pytest.mark.parametrize("cov_reg_type", [None, "epsilon"])
+@pytest.mark.parametrize(
+    "types",
+    [
+        {},
+        {"cov_type": eq.CovType.FULL},
+        {"cov_type": eq.CovType.FULL, "pred_cov_type": eq.CovType.FULL},
+    ],
+)
+def test_a_model_reloads_with_its_cov_reg_type(types, cov_reg_type) -> None:
+    """A model without a ``cov_reg_type``, and one with ``"epsilon"``, reload with it
+    and with their predictions."""
+    model, x, _ = quick_protonet(cov_reg_type=cov_reg_type, **types)
+    assert model.cov_reg_type == cov_reg_type
+    assert use_save_load_model_tests(model, x).cov_reg_type == cov_reg_type
+
+
+def test_full_covariances_work_with_as_many_support_examples_as_features() -> None:
+    """With 10 support examples per class in 10 dimensions, a FULL model's training
+    losses stay small and it classifies most examples."""
+    torch.manual_seed(0)
+    y = torch.arange(1000) % 5
+    x = torch.randn(1000, 10) + 4 * torch.nn.functional.one_hot(y, 10)
+    full = eq.CovType.FULL
+    model = eq.EquineProtonet(
+        torch.nn.Linear(10, 10), 10, cov_type=full, pred_cov_type=full
+    )
+    losses = model.train_model(
+        torch.utils.data.TensorDataset(x[:800], y[:800]),
+        num_episodes=20,
+        support_size=10,
+        way=5,
+        episode_size=100,
+    )["train_loss"]
+    assert max(losses) < 5
+    classes = model.predict(x[800:]).classes.argmax(1)
+    assert (classes == y[800:]).float().mean() > 0.75
+
+
 def _assert_same_predictions(loaded, out, x) -> None:
     """Fail unless ``loaded`` predicts ``out``'s classes and OOD scores for ``x``."""
     again = loaded.predict(x)
@@ -1390,6 +1455,13 @@ def test_save_refuses_shared_set_on_a_model_whose_covariance_types_are_unit(
         ("", "ood_distance", "rmd_sqrt", {}, "update_support"),
         ("", "ood_distance", "rmd_sqrt", {"use_temperature": True}, "train_model"),
         ("", "cov_reg_type", "shared", {}, "update_support"),
+        (
+            "",
+            "cov_reg_type",
+            "epsilon",
+            {"pred_cov_type": eq.CovType.FULL},
+            "update_support",
+        ),
         ("", "epsilon", 0.5, {}, "update_support"),
         ("model.model.", "epsilon", 0.5, {}, "update_support"),
     ],
@@ -1466,15 +1538,18 @@ def test_a_setting_assigned_after_the_fit_is_refused_until_refit(
             {"ood_distance": "rmd_sqrt", "use_temperature": True},
         ),
         ("cov_type", eq.CovType.FULL, {}),
+        ("cov_reg_type", "epsilon", {}),
+        ("cov_reg_type", "shared", {"pred_cov_type": eq.CovType.FULL}),
     ],
 )
 def test_a_setting_the_fit_does_not_depend_on_is_accepted_after_it(
     tmp_path, name, value, options
 ) -> None:
-    """``ood_distance`` without ``relative_mahal``, ``use_temperature`` and
-    ``cov_type`` (the training covariance) leave the fitted covariances and KDEs
-    valid: assigned after the fit, the model predicts the OOD scores it predicted
-    before and saves a file that holds the value and predicts as the model."""
+    """``ood_distance`` without ``relative_mahal``, ``use_temperature``,
+    ``cov_type`` (the training covariance) and the ``cov_reg_type`` that None used
+    leave the fitted covariances and KDEs valid: assigned after the fit, the model
+    predicts the OOD scores it predicted before and saves a file that holds the value
+    and predicts as the model."""
     model, x, _ = quick_protonet(**options)
     before = model.predict(x)
     setattr(model, name, value)
@@ -1653,26 +1728,33 @@ def test_cov_reg_type_is_checked_at_construction(
             ),
             id="int-python-O",
         ),
+        pytest.param(
+            None,
+            "a NoneType",
+            marks=pytest.mark.skipif(
+                __debug__, reason="beartype refuses the wrong type first"
+            ),
+            id="none-python-O",
+        ),
     ],
 )
 def test_protonet_refuses_an_unknown_cov_reg_type(
     cov_type, cov_reg_type, shown
 ) -> None:
-    """``regularize_covariance`` refuses an unknown ``cov_reg_type`` given to a
-    ``Protonet`` directly; ``"epsilon"`` regularizes the same support."""
+    """``regularize_covariance`` refuses a ``cov_reg_type`` other than ``"epsilon"``
+    and ``"shared"``; ``"epsilon"`` regularizes the same covariances."""
     torch.manual_seed(0)
-    support = OrderedDict({0: torch.randn(5, 3), 1: torch.randn(5, 3)})
-    proto = Protonet(torch.nn.Identity(), 3, cov_type, cov_reg_type, 1e-5)
+    proto = Protonet(torch.nn.Identity(), 3, cov_type, "epsilon", 1e-5)
     proto.train()
+    proto.update_support(
+        OrderedDict({0: torch.randn(5, 3), 1: torch.randn(5, 3)}),
+    )
+    covariances = OrderedDict(enumerate(proto.covariance))
     with pytest.raises(ValueError) as err:
-        proto.update_support(support)
+        proto.regularize_covariance(covariances, cov_type, cov_reg_type)
     assert str(err.value) == _unknown_cov_reg_type(shown)
-
-    repaired = Protonet(torch.nn.Identity(), 3, cov_type, "epsilon", 1e-5)
-    repaired.train()
-    repaired.update_support(support)
-    assert repaired.covariance.shape[0] == 2
-    assert torch.isfinite(repaired.covariance).all()
+    repaired = proto.regularize_covariance(covariances, cov_type, "epsilon")
+    assert all(torch.isfinite(covariance).all() for covariance in repaired.values())
 
 
 def _three_class_data(sizes: tuple[int, int, int]):

@@ -27,17 +27,25 @@
   class with one support example. Assigning `min_kde_samples` a value other
   than `None` or an int of at least 1 raises `ValueError` with the
   constructor's message, and `save` refuses an unpickled model holding one.
-- **`EquineProtonet(cov_reg_type=)`**: `"epsilon"` (the default) or
-  `"shared"`, which blends each DIAGONAL or FULL class covariance with the
-  covariance pooled over the classes and uses a UNIT covariance as is. Any
-  other string, or `"shared"` with a UNIT `cov_type` and `pred_cov_type`
-  (where it would never apply), raises `ValueError`; a value that is not a
-  string is a type error while contracts are on (beartype's
-  `BeartypeCallHintParamViolation`) and `ValueError` under `python -O`. In
-  0.1.8 it was not a parameter, and `"shared"` was reachable only by setting
-  the attribute on the model's `Protonet` (`model.model.cov_reg_type`); on a
-  default model (UNIT training) it applied at prediction, which used
-  DIAGONAL. That configuration is accepted. Saved only when not the default.
+- **`EquineProtonet(cov_reg_type=)`**: `"epsilon"` or `"shared"`, which blends
+  each DIAGONAL or FULL class covariance with the covariance pooled over the
+  classes and uses a UNIT covariance as is. `None` (the default) uses
+  `"shared"` for FULL covariances (#349) and `"epsilon"`, which 0.1.8 used for
+  every type, for the others. A FULL covariance of a class with at most
+  `emb_out_dim` support examples is singular, and with `"epsilon"` the
+  directions its examples do not span can dominate the distances: with 10
+  support examples per class and `emb_out_dim=10`, a FashionMNIST model trained
+  with FULL ended at a loss above 1,600, against 0.3 with `"shared"`. A model
+  file with a FULL `pred_cov_type` and without the setting loads with
+  `"epsilon"`, as it was fitted. Any other string, or `"shared"` with a UNIT
+  `cov_type` and `pred_cov_type` (where it would never apply), raises
+  `ValueError`; a value that is not `None` or a string is a type error while
+  contracts are on (beartype's `BeartypeCallHintParamViolation`) and
+  `ValueError` under `python -O`. In 0.1.8 it was not a parameter, and
+  `"shared"` was reachable only by setting the attribute on the model's
+  `Protonet` (`model.model.cov_reg_type`); on a default model (UNIT training)
+  it applied at prediction, which used DIAGONAL. That configuration is
+  accepted. Saved when it is not `None` or `pred_cov_type` is FULL.
 - **`SpectralResidualMLP`, SNGP's embedding** (registered as
   `equine.spectral_residual_mlp`). A linear projection and `num_blocks`
   residual blocks `h + coefficient * relu(W h + b)` whose weights are
@@ -397,7 +405,7 @@
   `equine.upgrade` writes from an EQUINE 0.1.x file, loads as `"rmd_sqrt"`.
   `load` builds the model from the file's settings and then sets
   `ood_distance`, so a subclass whose `__init__` does not take `ood_distance`
-  loads files without the setting; like every saved setting, a file that holds
+  loads files without the setting; a file that holds
   it needs a class whose `__init__` takes it. The outlier-score KDEs are fitted
   for the statistic in use: a fitted model refuses to predict or save after
   `ood_distance` changes (see below), and assigning a value other than

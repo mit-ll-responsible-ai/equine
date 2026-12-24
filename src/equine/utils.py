@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 import contextlib
+import functools
 import inspect
 import itertools
 import math
@@ -1351,12 +1352,15 @@ def _kde_from_state(state: Any) -> gaussian_kde:
             f"finite number; got {_shown(bw_factor)})."
         )
     try:
-        return gaussian_kde(dataset.detach().cpu().numpy(), bw_method=bandwidth)
+        kde = gaussian_kde(dataset.detach().cpu().numpy(), bw_method=bandwidth)
     except Exception as err:  # e.g. too few points for a covariance
         raise ValueError(
             "Model file's outlier_kde could not be rebuilt "
             f"({_truncate(_describe_error(err), 200)})."
         ) from err
+    # scipy's covariance_factor() returns the bandwidth, here from a picklable object.
+    kde.covariance_factor = functools.partial(float, bandwidth)
+    return kde
 
 
 def _outlier_kde_from_file(value: Any) -> OrderedDict[int, gaussian_kde]:

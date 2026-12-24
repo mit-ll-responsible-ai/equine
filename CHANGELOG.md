@@ -1179,6 +1179,10 @@
   `load` now compute them without autograd, `update_support` stores the
   support without the autograd history of `support_x`, and a deep copy's GP
   projection uses the copy's own random matrix (#250).
+- `pickle` and `torch.save` take an `EquineProtonet` loaded from a file, when
+  its embedding model can be pickled, and the copy predicts the same. In 0.1.8
+  both raised `RuntimeError` on the TorchScript embedding of a loaded model
+  (#439).
 - When an error or a `KeyboardInterrupt` stopped `EquineProtonet.train_model`
   after its argument checks, the model kept whatever had changed by then. After
   an error in an episode, or before the final support update replaced the last

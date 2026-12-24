@@ -59,6 +59,15 @@
   losses are kept as tensors during training, in float32 or (from the first
   float64 loss on) float64, and converted to floats once after the last
   episode. In 0.1.8 it returned no loss.
+- **`EquineOutput.variances`** (#175): `EquineGP.predict` also returns the
+  predictive variance of each example's logits, at least 0, before the
+  temperature. It is usually larger for examples unlike the training data,
+  while `ood_scores`, the normalized entropy of the probabilities, is also
+  high for a familiar example between two classes. Its scale depends on the
+  model and the training data. The `EquineOutput` documentation shows how to
+  turn it into a score from 0 to 1: its rank among familiar examples that
+  training did not see. It is `None` for `EquineProtonet`. `ood_scores`,
+  training and model files do not change.
 
 ### Changed
 - **Python 3.11–3.15.** EQUINE requires Python 3.11 or later and supports

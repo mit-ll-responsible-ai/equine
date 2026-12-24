@@ -9,7 +9,8 @@ from torch import Tensor
 @dataclass
 class EquineOutput:
     """
-    Output object containing prediction probabilities, OOD scores, and embeddings, which can be used for visualization.
+    Output object containing prediction probabilities, OOD scores, embeddings (which can
+    be used for visualization) and, from an ``EquineGP``, variances.
 
     Attributes
     ----------
@@ -19,8 +20,26 @@ class EquineOutput:
         Tensor of out-of-distribution (OOD) scores.
     embeddings : Tensor
         Tensor of embeddings produced by the model.
+    variances : Tensor | None
+        An ``EquineGP``'s predictive variance of each example's logits, before
+        ``temperature``: at least 0, and usually larger for examples unlike the
+        training data. Its scale depends on the model and the training data; the
+        example below turns it into a score from 0 to 1. It is float32 when the model
+        is cast to float16 or bfloat16. None for an ``EquineProtonet``.
+
+    Examples
+    --------
+    ``X_held_out`` holds familiar examples that ``train_model`` did not see. Each
+    score is the share of them whose variance is at most that of the example in
+    ``X``. When ``X_held_out`` holds a few hundred examples, about 5% of other
+    familiar examples score above 0.95.
+
+    >>> known = model.predict(X_held_out).variances.sort().values
+    >>> rank = torch.searchsorted(known, model.predict(X).variances, right=True)
+    >>> scores = rank / len(known)
     """
 
     classes: Tensor
     ood_scores: Tensor
     embeddings: Tensor
+    variances: Tensor | None = None

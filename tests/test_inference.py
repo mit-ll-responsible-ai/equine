@@ -57,7 +57,7 @@ def test_predict_outputs_are_plain_tensors_usable_in_autograd(build):
     """
     model, _, x, _ = build()
     out = model.predict(x[:5])
-    for t in (out.classes, out.ood_scores, out.embeddings):
+    for t in filter(torch.is_tensor, vars(out).values()):
         assert t.grad_fn is None and not t.requires_grad
         assert not t.is_inference()
         w = torch.ones((), requires_grad=True)

@@ -160,7 +160,9 @@ def fixture_gp() -> eq.EquineGP:
     10 examples per class. The stored file is checked as stored, against
     tests/fixtures/expected.json."""
     torch.manual_seed(0)
-    model = eq.EquineGP(BasicEmbeddingModel(6, 3), 3, 3, num_random_features=16)
+    model = eq.EquineGP(
+        BasicEmbeddingModel(6, 3), 3, 3, num_random_features=16, length_scale=1.0
+    )
     model.train_model(
         fixture_dataset(),
         torch.nn.CrossEntropyLoss(),
@@ -219,6 +221,7 @@ def fixture_gp_nondefault() -> eq.EquineGP:
         num_random_features=16,
         feature_names=FEATURE_NAMES,
         label_names=LABEL_NAMES,
+        length_scale=1.0,
     )
     dataset = fixture_dataset()
     model.train_model(

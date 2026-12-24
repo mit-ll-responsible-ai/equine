@@ -71,6 +71,18 @@
   losses are kept as tensors during training, in float32 or (from the first
   float64 loss on) float64, and converted to floats once after the last
   episode. In 0.1.8 it returned no loss.
+- **`EquineGP(length_scale=)`**: the length scale of the GP's Gaussian kernel.
+  `None` (the default) uses `sqrt(emb_out_dim) / 2`, half the norm that the
+  projected embeddings it compares have at first. EQUINE 0.1.8 used 1, at which
+  two examples more than a few units apart look unrelated: a GP could learn its
+  training data and guess on new examples (#433). On frozen 84-wide
+  FashionMNIST features its test accuracy was 0.21, and is 0.90 now. New models
+  give different predictions; `length_scale=1.0` builds 0.1.8's kernel, which
+  can separate OOD examples better on data with very few features, such as the
+  2-D toy data. A model file holds its kernel, so models saved before keep their
+  predictions, also when trained further. A value that is not `None` or a float
+  from 1e-6 to 1e6 raises `ValueError`; one of another type is a type error while
+  contracts are on (beartype's `BeartypeCallHintParamViolation`).
 - **`EquineOutput.variances`** (#175): `EquineGP.predict` also returns the
   predictive variance of each example's logits, at least 0, before the
   temperature. It is usually larger for examples unlike the training data,

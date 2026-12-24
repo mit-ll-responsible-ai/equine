@@ -2470,3 +2470,12 @@ def test_a_length_scale_that_is_not_a_float_from_1e_6_to_1e6_is_refused(value) -
     match = "" if typed else "^length_scale must be a float from 1e-6 to 1e6, such as"
     with pytest.raises(error, match=match):
         eq.EquineGP(torch.nn.Identity(), 4, 2, length_scale=value)
+
+
+@pytest.mark.parametrize("width", [3, 64])
+def test_the_projection_keeps_the_distances_between_embeddings(width) -> None:
+    torch.manual_seed(0)
+    model = eq.EquineGP(torch.nn.Identity(), width, 2, num_random_features=8)
+    embeddings = torch.randn(20, width)
+    projected = model.model.jl(embeddings)
+    torch.testing.assert_close(torch.pdist(projected), torch.pdist(embeddings))

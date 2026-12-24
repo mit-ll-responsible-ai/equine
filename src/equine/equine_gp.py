@@ -349,9 +349,7 @@ class _Laplace(torch.nn.Module):
         self.ridge_penalty = ridge_penalty
         self.train_batch_size = 0
 
-        random_matrix: torch.Tensor = torch.normal(
-            0, 0.05, (num_gp_features, num_deep_features), device="cpu"
-        )
+        random_matrix = _random_ortho(num_deep_features, num_gp_features).T
         self.register_buffer("random_matrix", random_matrix)
         self.normalize: torch.nn.LayerNorm = torch.nn.LayerNorm(
             num_gp_features, device="cpu"

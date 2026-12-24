@@ -1,4 +1,5 @@
 import copy
+import doctest
 import math
 import re
 import warnings
@@ -1143,7 +1144,7 @@ def test_a_bfloat16_gp_computes_ood_scores_in_float32() -> None:
     ).bfloat16()
     scores = model.predict(queries).ood_scores
     with torch.no_grad():
-        logits, _ = model._forward_with_embeddings(queries)
+        logits, _, _ = model._forward_with_embeddings(queries)
     entropy = torch.special.entr(torch.softmax(logits.float(), dim=1)).sum(1)
     uniform = torch.ones(classes, dtype=torch.float32) / classes
     expected = (entropy / torch.special.entr(uniform).sum()).clamp(0, 1).bfloat16()
@@ -1154,8 +1155,8 @@ def test_a_bfloat16_gp_computes_ood_scores_in_float32() -> None:
 
 def test_a_float16_gp_at_the_temperature_floor_predicts() -> None:
     """A float16 GP built with init_temperature 1e-3, whose logits divided by it
-    overflow float16, predicts valid float16 values; its forward returns float32
-    logits."""
+    overflow float16, predicts valid float16 values and float32 variances; its
+    forward returns float32 logits."""
     y = torch.arange(256) % 2
     x = 0.1 * torch.randn(256, 4) + 4.0 * y[:, None]
     model = eq.EquineGP(torch.nn.Linear(4, 4), 4, 2, init_temperature=1e-3).half()
@@ -1168,6 +1169,7 @@ def test_a_float16_gp_at_the_temperature_floor_predicts() -> None:
     )
     out = model.predict(x.half())
     assert out.classes.dtype == out.ood_scores.dtype == torch.float16
+    assert out.variances.dtype == torch.float32
     assert_valid_prediction(out, len(x), 2)
     assert model(x.half()).dtype == torch.float32
 
@@ -1181,7 +1183,7 @@ def test_a_float16_gp_with_a_float16_temperature_predicts_in_float32() -> None:
     model.temperature = torch.full((1,), 0.5, dtype=torch.float16)
     out = model.predict(x.half())
     with torch.no_grad():
-        logits, _ = model._forward_with_embeddings(x.half())
+        logits, _, _ = model._forward_with_embeddings(x.half())
     expected = torch.softmax(logits.float() / model.temperature.float(), dim=1)
     entropy = torch.special.entr(expected).sum(1)
     uniform = torch.special.entr(torch.ones(CLASSES) / CLASSES).sum()
@@ -2021,7 +2023,7 @@ def test_laplace_eval_logits_equal_the_full_covariance_formula(batch_size) -> No
     x = 2 * torch.randn(batch_size, FEATURES, dtype=torch.float64)
 
     with torch.no_grad():
-        logits, k = laplace._forward_with_features(x)
+        logits, k, variances = laplace._forward_with_features(x)
         mean = laplace.beta(k)
         identity = torch.eye(32, dtype=torch.float64)
         covariance = torch.linalg.inv(laplace.precision + 1e-7 * identity)
@@ -2031,6 +2033,54 @@ def test_laplace_eval_logits_equal_the_full_covariance_formula(batch_size) -> No
     assert logits.dtype == torch.float64
     assert not torch.allclose(logits, mean), "the variance must change the logits"
     torch.testing.assert_close(logits, expected, rtol=0, atol=1e-12)
+    torch.testing.assert_close(variances, torch.diag(pred_cov), rtol=0, atol=1e-12)
+
+
+def test_predict_returns_a_variance_that_tells_ambiguous_from_unfamiliar() -> None:
+    """Between two overlapping training classes the GP's variances are below those of
+    every example far from the training data, though the entropy scores are as high,
+    and they do not depend on the temperature. The ``EquineOutput`` example scores
+    each example with the share of held-out variances that are at most its own."""
+    torch.manual_seed(0)
+    y = torch.arange(400) % 2
+    x = 1.2 * torch.randn(400, 2) + torch.stack([2.0 * y - 1, 0.0 * y], dim=1)
+    model, _, _ = quick_gp(
+        lambda: torch.nn.Linear(2, 8),
+        data=(x, y),
+        emb_out_dim=8,
+        num_classes=2,
+        num_random_features=128,
+        num_epochs=20,
+    )
+    between = model.predict(0.1 * torch.randn(50, 2))
+    far = model.predict(50 + torch.randn(50, 2))
+    assert between.variances.shape == (50,)
+    assert between.ood_scores.median() > 0.9
+    assert between.variances.max() < 0.1 * far.variances.min()
+    before = model.predict(x).variances
+    model.temperature = torch.full((1,), 3.0)
+    assert torch.equal(model.predict(x).variances, before)
+
+    for queries in (x, torch.randn(50, 2)):
+        names = {"torch": torch, "model": model, "X_held_out": x, "X": queries}
+        for example in doctest.DocTestParser().get_examples(eq.EquineOutput.__doc__):
+            exec(example.source, names)
+        shares = (before <= model.predict(queries).variances[:, None]).float().mean(1)
+        torch.testing.assert_close(names["scores"], shares)
+
+
+def test_variances_are_not_negative_after_many_equal_rows() -> None:
+    """A float32 GP whose precision matrix holds a million copies of one row predicts
+    variances of at least 0 for it."""
+    model, x, _ = quick_gp(num_random_features=256)
+    laplace = model.model
+    with torch.no_grad():
+        k = laplace._forward_with_features(x)[1]
+        for row in k[:20]:
+            laplace.precision.copy_(torch.eye(256) + 1e6 * torch.outer(row, row))
+            laplace._wide = None
+            laplace.recompute_covariance = True
+            assert bool((model.predict(x).variances >= 0).all())
 
 
 def test_mean_field_logits_receives_one_variance_per_example(monkeypatch) -> None:

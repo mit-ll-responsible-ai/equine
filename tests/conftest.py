@@ -272,6 +272,9 @@ def assert_valid_prediction(
     atol = max(1e-5, 4 * torch.finfo(row_sums.dtype).eps)
     assert torch.allclose(row_sums, torch.ones_like(row_sums), atol=atol)
     assert torch.all(out.ood_scores >= 0) and torch.all(out.ood_scores <= 1)
+    if out.variances is not None:
+        assert out.variances.shape == (num_rows,)
+        assert torch.isfinite(out.variances).all() and torch.all(out.variances >= 0)
 
 
 def _detect_mps() -> tuple[str | None, bool, str]:
@@ -431,6 +434,11 @@ def assert_predictions_close(
         (actual.ood_scores, expected.ood_scores),
     ):
         torch.testing.assert_close(a.cpu(), e.cpu(), atol=1e-5, rtol=0)
+    assert (actual.variances is None) == (expected.variances is None)
+    if expected.variances is not None:
+        torch.testing.assert_close(
+            actual.variances.cpu(), expected.variances.cpu(), atol=1e-5, rtol=1e-4
+        )
 
 
 def use_save_load_model_tests(model, X):

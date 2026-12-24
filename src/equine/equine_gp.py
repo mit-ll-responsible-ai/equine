@@ -569,9 +569,10 @@ class _Laplace(torch.nn.Module):
         x: torch.Tensor,
         support: Mapping[Any, torch.Tensor] | None = None,
         name: str = "X",
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """
-        ``forward`` that also returns the random Fourier features it computed.
+        ``forward`` that also returns the random Fourier features and the predictive
+        variances it computed.
 
         The features are the output of ``rff`` (feature_extractor -> jl -> normalize ->
         rff), the same tensor ``EquineGP.compute_embeddings`` returns, except that a
@@ -583,8 +584,10 @@ class _Laplace(torch.nn.Module):
 
         Returns
         -------
-        tuple[torch.Tensor, torch.Tensor]
-            The logits ``forward(x)`` returns and the post-``rff`` features.
+        tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]
+            The logits ``forward(x)`` returns, the post-``rff`` features and, in eval
+            mode, the predictive variance of each example, clamped to at least 0
+            (None in training mode).
         """
         rows = x.shape[0] if x.dim() > 1 else 1
         if self.training and self._seen_count + rows > self.num_data:
@@ -604,6 +607,7 @@ class _Laplace(torch.nn.Module):
         k = self.rff(f_reduc)
 
         pred = self.beta(k)
+        pred_var = None
 
         if self.training:
             # Detached: the stored precision carries no autograd graph.
@@ -632,8 +636,9 @@ class _Laplace(torch.nn.Module):
                 kc = k.to(self.covariance.dtype)
                 pred_var = ((kc @ self.covariance) * kc).sum(-1) * self.ridge_penalty
             pred = self.mean_field_logits(pred, pred_var, self.mean_field_factor)
+            pred_var = pred_var.clamp(min=0)
 
-        return pred, k
+        return pred, k, pred_var
 
 
 _BATCH_DTYPES = frozenset(
@@ -1775,15 +1780,16 @@ class EquineGP(Equine):
         self._require_trained_for("forward")
         if self.training:
             _checked_temperature({"temperature": self.temperature}, "call forward")
-        logits, embeddings = self._forward_with_embeddings(X)
+        logits, embeddings, _ = self._forward_with_embeddings(X)
         _require_finite_embeddings(embeddings)
         return _divided_by_temperature(logits, self.temperature, "call forward")
 
     def _forward_with_embeddings(
         self, X: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """
-        The logits of ``X``, not divided by ``temperature``, and its embeddings.
+        The logits of ``X``, not divided by ``temperature``, its embeddings and its
+        predictive variances (None in training mode).
 
         The embeddings are ``compute_embeddings(X)``, with a single unbatched
         example given a batch dimension of one.
@@ -1811,10 +1817,10 @@ class EquineGP(Equine):
         Returns
         -------
         EquineOutput
-            Output object containing prediction probabilities, OOD scores and
-            embeddings. Computed under ``torch.no_grad()``: the tensors carry
-            no autograd graph but are ordinary tensors (not inference-mode
-            tensors), which a caller can use in autograd.
+            Output object containing prediction probabilities, OOD scores,
+            embeddings and variances. Computed under ``torch.no_grad()``: the
+            tensors carry no autograd graph but are ordinary tensors (not
+            inference-mode tensors), which a caller can use in autograd.
 
         Raises
         ------
@@ -1828,7 +1834,7 @@ class EquineGP(Equine):
         self._require_trained_for("predict")
         # One embedding pass, under no_grad.
         with _eval_mode(self), torch.no_grad():
-            logits, embeddings = self._forward_with_embeddings(X)
+            logits, embeddings, variances = self._forward_with_embeddings(X)
             _require_finite_embeddings(embeddings)
             scaled = _divided_by_temperature(logits, self.temperature, "predict")
             # The probabilities and the OOD score are computed in float32 or wider,
@@ -1843,7 +1849,10 @@ class EquineGP(Equine):
             entropy = torch.sum(torch.special.entr(probs), dim=1)
             ood_score = (entropy / max_entropy).clamp(0, 1).to(logits.dtype)
         eq_out = EquineOutput(
-            classes=probs.to(logits.dtype), ood_scores=ood_score, embeddings=embeddings
+            classes=probs.to(logits.dtype),
+            ood_scores=ood_score,
+            embeddings=embeddings,
+            variances=variances,
         )
 
         self.validate_feature_label_names(X.shape[-1], self.num_outputs)

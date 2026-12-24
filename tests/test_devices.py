@@ -571,7 +571,7 @@ def test_gp_predictive_variance_under_float16_autocast(device, monkeypatch):
     monkeypatch.setattr(eq.equine_gp._Laplace, "mean_field_logits", recording)
     with torch.no_grad():
         with torch.autocast(device, dtype=torch.float16):
-            logits, k = laplace._forward_with_features(x)
+            logits, k, _ = laplace._forward_with_features(x)
         variance = ((k @ laplace.covariance) * k).sum(-1) * laplace.ridge_penalty
     torch.testing.assert_close(received[0], variance, rtol=1e-6, atol=0)
     torch.testing.assert_close(logits, expected.half(), rtol=0, atol=0.05)

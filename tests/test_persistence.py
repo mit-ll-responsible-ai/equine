@@ -10,6 +10,7 @@ layer underneath (``load_checkpoint``) is tested in test_safe_loading.py.
 
 import copy
 import enum
+import io
 import json
 import os
 import pickle
@@ -4115,6 +4116,40 @@ def test_pickle_without_ood_distance_unpickles_as_rmd_sqrt() -> None:
     assert restored.ood_distance == "rmd_sqrt"
     model.ood_distance = "rmd_sqrt"
     assert_same(model, restored, X)
+
+
+def _pickled(model):
+    return pickle.loads(pickle.dumps(model))
+
+
+def _torch_saved(model):
+    buffer = io.BytesIO()
+    torch.save(model, buffer)
+    buffer.seek(0)
+    return torch.load(buffer, weights_only=False)
+
+
+@pytest.mark.parametrize("min_kde_samples", [None, 9], ids=["per-class", "pooled"])
+@pytest.mark.parametrize("copied", [_pickled, _torch_saved])
+def test_a_protonet_loaded_from_a_file_pickles(
+    tmp_path, copied, min_kde_samples
+) -> None:
+    """A copy of a loaded model made through ``pickle`` or ``torch.save``, and the
+    file that copy saves, predict as the loaded model, with a KDE per class or one
+    pooled over the 8 calibration examples of each class."""
+    model, X = train_protonet(
+        BasicEmbeddingModel(6, 3), min_kde_samples=min_kde_samples
+    )
+    model.save(tmp_path / "m.eq")
+    loaded = eq.load_equine_model(tmp_path / "m.eq")
+    expected = loaded.predict(X)
+    assert set(expected.classes.argmax(dim=1).tolist()) == {0, 1, 2}
+    restored = copied(loaded)
+    restored.save(tmp_path / "restored.eq")
+    for other in (restored, eq.load_equine_model(tmp_path / "restored.eq")):
+        out = other.predict(X)
+        assert torch.equal(out.classes, expected.classes)
+        assert torch.equal(out.ood_scores, expected.ood_scores)
 
 
 def _one_class_gp_checkpoint(model) -> dict:

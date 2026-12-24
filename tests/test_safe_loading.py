@@ -257,6 +257,7 @@ def test_protonet_save_writes_a_data_only_file(tmp_path) -> None:
     )
     for label, kde in model.outlier_score_kde.items():
         rebuilt = reloaded.outlier_score_kde[label]
+        rebuilt.set_bandwidth()  # recomputes the covariance with the KDE's bandwidth
         assert rebuilt.factor == pytest.approx(kde.factor)
         np.testing.assert_allclose(rebuilt.covariance, kde.covariance)
         np.testing.assert_array_equal(rebuilt.dataset, kde.dataset)

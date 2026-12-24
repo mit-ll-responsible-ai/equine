@@ -242,6 +242,84 @@ def test_subclass_requiring_ood_distance_receives_the_files_value(
     assert loaded.ood_distance == ood_distance
 
 
+class _ProtonetWithoutCovRegType(eq.EquineProtonet):
+    """An ``EquineProtonet`` subclass whose ``__init__`` does not take
+    ``cov_reg_type``."""
+
+    def __init__(
+        self,
+        embedding_model: torch.nn.Module,
+        emb_out_dim: int,
+        cov_type: eq.CovType,
+        relative_mahal: bool,
+        use_temperature: bool,
+        init_temperature: float,
+        device: str,
+        ood_distance: str,
+    ) -> None:
+        super().__init__(
+            embedding_model,
+            emb_out_dim,
+            cov_type=cov_type,
+            relative_mahal=relative_mahal,
+            use_temperature=use_temperature,
+            init_temperature=init_temperature,
+            device=device,
+            ood_distance=ood_distance,
+        )
+
+
+class _ProtonetNamingCovRegType(eq.EquineProtonet):
+    """An ``EquineProtonet`` subclass whose ``__init__`` takes ``cov_reg_type`` with a
+    default of its own and records the value it receives."""
+
+    def __init__(self, *args, cov_reg_type: str = "epsilon", **kwargs) -> None:
+        super().__init__(*args, cov_reg_type=cov_reg_type, **kwargs)
+        self.received = cov_reg_type
+
+
+class _ProtonetRequiringCovRegType(eq.EquineProtonet):
+    """An ``EquineProtonet`` subclass whose ``__init__`` requires ``cov_reg_type`` and
+    records the value it receives."""
+
+    def __init__(self, *args, cov_reg_type: str | None, **kwargs) -> None:
+        super().__init__(*args, cov_reg_type=cov_reg_type, **kwargs)
+        self.received = cov_reg_type
+
+
+@pytest.mark.parametrize("cov_reg_type", [None, "epsilon", "shared"])
+@pytest.mark.parametrize(
+    "cls",
+    [
+        _ProtonetWithoutCovRegType,
+        _ProtonetNamingCovRegType,
+        _ProtonetRequiringCovRegType,
+    ],
+)
+def test_subclass_loads_a_file_with_its_cov_reg_type(
+    tmp_path, cls, cov_reg_type
+) -> None:
+    """A subclass whose ``__init__`` does not take ``cov_reg_type``, one with a default
+    for it, which receives a value that is not None, and one that requires it, which
+    receives every value, load a file with its ``cov_reg_type``, None included, and
+    predict as the model that wrote it."""
+    model = eq.EquineProtonet.load(_fixture("protonet_v4.eq"))
+    model.cov_reg_type = cov_reg_type
+    model.update_support(*fixture_dataset().tensors, calib_frac=0.2)
+    path = str(tmp_path / "saved.eq")
+    model.save(path)
+    loaded = cls.load(path)
+    assert loaded.cov_reg_type == cov_reg_type
+    if cls is _ProtonetNamingCovRegType:
+        assert loaded.received == (cov_reg_type or "epsilon")
+    elif cls is _ProtonetRequiringCovRegType:
+        assert loaded.received == cov_reg_type
+    queries = fixture_query_batch()
+    output, expected = loaded.predict(queries), model.predict(queries)
+    assert torch.equal(output.classes, expected.classes)
+    assert torch.equal(output.ood_scores, expected.ood_scores)
+
+
 class _RequiringInitTemperature:
     """A base for a model subclass whose ``__init__`` requires ``init_temperature``
     and records the value it receives."""

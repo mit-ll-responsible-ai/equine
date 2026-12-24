@@ -186,6 +186,7 @@ def fixture_protonet_nondefault() -> eq.EquineProtonet:
         BasicEmbeddingModel(6, 3),
         3,
         cov_type=eq.CovType.FULL,
+        cov_reg_type="epsilon",
         relative_mahal=False,
         use_temperature=True,
         feature_names=FEATURE_NAMES,

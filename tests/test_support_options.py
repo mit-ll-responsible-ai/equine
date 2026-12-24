@@ -188,6 +188,23 @@ def test_load_refuses_a_cov_reg_type_and_says_how_to_repair(
     assert torch.equal(reloaded.ood_scores, out.ood_scores)
 
 
+def test_a_full_file_without_a_cov_reg_type_keeps_its_epsilon_fit(tmp_path) -> None:
+    """A file with a FULL ``pred_cov_type`` and no ``cov_reg_type`` loads with
+    ``"epsilon"`` and predicts as the ``"epsilon"`` model that wrote it."""
+    full = CovType.FULL
+    model, x, _ = quick_protonet(pred_cov_type=full, cov_reg_type="epsilon")
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    saved = _model_file.read(path)
+    del saved["settings"]["cov_reg_type"]
+    _model_file.write(path, saved)
+    loaded = eq.load_equine_model(path)
+    assert loaded.cov_reg_type == "epsilon"
+    out, reloaded = model.predict(x), loaded.predict(x)
+    assert torch.equal(reloaded.classes, out.classes)
+    assert torch.equal(reloaded.ood_scores, out.ood_scores)
+
+
 def _calibration_rows():
     """Rows 0-9, 40-49 and 80-89 of ``separable_dataset``: ten of each class."""
     return torch.cat([torch.arange(0, 10), torch.arange(40, 50), torch.arange(80, 90)])

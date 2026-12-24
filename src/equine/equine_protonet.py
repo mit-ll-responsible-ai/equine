@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import inspect
 import math
 import os
 import sys
@@ -488,7 +489,7 @@ class Protonet(torch.nn.Module):
         embedding_model: torch.nn.Module,
         emb_out_dim: int,
         cov_type: CovType,
-        cov_reg_type: str,
+        cov_reg_type: str | None,
         epsilon: float,
         device: str = "cpu",
         pred_cov_type: CovType | None = None,
@@ -505,8 +506,10 @@ class Protonet(torch.nn.Module):
             Dimension size of given embedding model's output.
         cov_type : CovType
             Covariance type of the class distances in training mode [unit, diag, full].
-        cov_reg_type : str
-            Type of regularization to use when generating the covariance matrix [epsilon, shared].
+        cov_reg_type : str | None
+            Type of regularization to use when generating the covariance matrix
+            [epsilon, shared]; None uses shared for a FULL covariance and epsilon
+            otherwise.
         epsilon : float
             Epsilon value to use for covariance regularization.
         device : str, optional
@@ -733,9 +736,16 @@ class Protonet(torch.nn.Module):
             for label, embeddings in self.support_embeddings.items()
         )
         reg_covariance_dict = self.regularize_covariance(
-            class_cov_dict, cov_type, self.cov_reg_type
+            class_cov_dict, cov_type, self._cov_reg_type_for(cov_type)
         )
         return torch.stack(list(reg_covariance_dict.values()))
+
+    def _cov_reg_type_for(self, cov_type: object) -> str:
+        """``cov_reg_type``, or for None ``"shared"`` for FULL and ``"epsilon"``
+        otherwise."""
+        if self.cov_reg_type is not None:
+            return self.cov_reg_type
+        return "shared" if cov_type == CovType.FULL else COV_REG_TYPE
 
     def compute_covariance_by_type(
         self, cov_type: CovType, embedding: torch.Tensor
@@ -1395,7 +1405,7 @@ class EquineProtonet(Equine):
         pred_cov_type: CovType | None = None,
         ood_cov_type: CovType | None = None,
         min_kde_samples: int | None = None,
-        cov_reg_type: str = COV_REG_TYPE,
+        cov_reg_type: str | None = None,
     ) -> None:
         """
         EquineProtonet class constructor
@@ -1475,12 +1485,17 @@ class EquineProtonet(Equine):
             KDE is refused when float64 cannot compute its covariance or the
             covariance is below float64's smallest normal number.
         cov_reg_type : str, optional
-            How the class covariances are regularized, by default ``"epsilon"``.
+            How the class covariances are regularized. None (the default) uses
+            ``"shared"`` for FULL covariances and ``"epsilon"`` for the others.
             ``"epsilon"`` adds ``DEFAULT_EPSILON`` to the variances of each
             DIAGONAL or FULL class covariance. ``"shared"`` also blends each
             DIAGONAL or FULL class covariance with the covariance pooled over the
             classes, and uses a UNIT covariance as is; it needs a DIAGONAL or FULL
-            ``cov_type`` or ``pred_cov_type``.
+            ``cov_type`` or ``pred_cov_type``. A FULL covariance of a class with at
+            most ``emb_out_dim`` support examples is singular: with ``"epsilon"``,
+            the directions its examples do not span can dominate the distances. The
+            pooled covariance spans every direction only when the support holds at
+            least ``emb_out_dim`` more examples than classes.
 
         Raises
         ------
@@ -1497,8 +1512,8 @@ class EquineProtonet(Equine):
             with ``-O``). If ``ood_distance`` is not ``"rmd_sq"`` or ``"rmd_sqrt"``, or
             ``min_kde_samples`` is not None or an int of at least 1 (a bool is
             refused), the rule ``load`` applies to a model file. If
-            ``cov_reg_type`` is not ``"epsilon"`` or ``"shared"`` (beartype
-            refuses a non-string first unless Python runs with ``-O``), or is
+            ``cov_reg_type`` is not None, ``"epsilon"`` or ``"shared"`` (beartype
+            refuses another type first unless Python runs with ``-O``), or is
             ``"shared"`` with a UNIT ``cov_type`` and ``pred_cov_type``; ``load``
             refuses a model file with such settings.
         """
@@ -1518,11 +1533,12 @@ class EquineProtonet(Equine):
         if min_kde_samples is not None:
             _positive_int(min_kde_samples, "min_kde_samples")
         _require_ood_distance(ood_distance)
-        _require_cov_reg_type(
-            cov_reg_type,
-            cov_type,
-            PRED_COV_TYPE if pred_cov_type is None else pred_cov_type,
-        )
+        if cov_reg_type is not None:
+            _require_cov_reg_type(
+                cov_reg_type,
+                cov_type,
+                PRED_COV_TYPE if pred_cov_type is None else pred_cov_type,
+            )
         super().__init__(
             embedding_model,
             device=device,
@@ -1580,17 +1596,17 @@ class EquineProtonet(Equine):
         self.model.cov_type = value
 
     @property
-    def cov_reg_type(self) -> str:
+    def cov_reg_type(self) -> str | None:
         """
-        How the class covariances are regularized, the model's ``Protonet``'s;
-        assigning one sets it there, and a fitted model then refuses to predict or
-        save until ``update_support`` or ``train_model`` refits it (see
-        ``__init__``).
+        How the class covariances are regularized, the model's ``Protonet``'s (None when
+        not chosen, see ``__init__``); assigning one sets it there, and a fitted model
+        then refuses to predict or save until ``update_support`` or ``train_model``
+        refits it (see ``__init__``).
         """
         return self.model.cov_reg_type
 
     @cov_reg_type.setter
-    def cov_reg_type(self, value: str) -> None:
+    def cov_reg_type(self, value: str | None) -> None:
         self.model.cov_reg_type = value
 
     @property
@@ -2060,7 +2076,7 @@ class EquineProtonet(Equine):
             "model.model.ood_cov_type": (model.ood_cov_type, model.ood_cov_type),
             "model.model.cov_reg_type": (
                 model.cov_reg_type,
-                "epsilon" if unit else model.cov_reg_type,
+                "epsilon" if unit else model._cov_reg_type_for(model.pred_cov_type),
             ),
             "model.model.epsilon": (model.epsilon, model.epsilon),
         }
@@ -2794,7 +2810,7 @@ class EquineProtonet(Equine):
         ------
         ValueError
             If the support holds one class; ``model.model.cov_reg_type``, set after
-            construction, is not ``"epsilon"`` or ``"shared"``, or is ``"shared"``
+            construction, is not None, ``"epsilon"`` or ``"shared"``, or is ``"shared"``
             while ``cov_type`` and ``pred_cov_type`` are both UNIT;
             ``relative_mahal`` or ``use_temperature`` is not True or False; a setting
             was assigned after the fit (see ``__init__``); the support holds a class
@@ -2830,15 +2846,17 @@ class EquineProtonet(Equine):
             )
         if len(self.model.support) == 1:
             raise ValueError(_ONE_CLASS)
-        _require_cov_reg_type(
-            self.model.cov_reg_type,
-            self.model.cov_type,
-            self.model.pred_cov_type,
-            name="model.model.cov_reg_type",
-            unknown_repair="set it to 'epsilon' or 'shared', then save.",
-            unknown_unit_repair="set model.model.cov_reg_type to 'epsilon', then save.",
-            unit_repair="set model.model.cov_reg_type to 'epsilon', then save.",
-        )
+        if self.model.cov_reg_type is not None:
+            repair = "set model.model.cov_reg_type to 'epsilon', then save."
+            _require_cov_reg_type(
+                self.model.cov_reg_type,
+                self.model.cov_type,
+                self.model.pred_cov_type,
+                name="model.model.cov_reg_type",
+                unknown_repair="set it to 'epsilon' or 'shared', then save.",
+                unknown_unit_repair=repair,
+                unit_repair=repair,
+            )
         for flag in ("relative_mahal", "use_temperature"):
             if not isinstance(getattr(self, flag), bool):
                 raise _model_file._cannot_save(
@@ -2910,13 +2928,14 @@ class EquineProtonet(Equine):
             "ood_distance": self.ood_distance,
             "device": self.device,
         }
-        # pred_cov_type, ood_cov_type, cov_reg_type and epsilon are written only
-        # when not the default.
+        # pred_cov_type, ood_cov_type and epsilon are written only when not the
+        # default, and cov_reg_type when it is not None or pred_cov_type is FULL.
         if self.model.pred_cov_type != PRED_COV_TYPE:
             model_settings["pred_cov_type"] = self.model.pred_cov_type.value
         if self.model.ood_cov_type != OOD_COV_TYPE:
             model_settings["ood_cov_type"] = self.model.ood_cov_type.value
-        if self.model.cov_reg_type != COV_REG_TYPE:
+        full = self.model.pred_cov_type == CovType.FULL
+        if self.model.cov_reg_type is not None or full:
             model_settings["cov_reg_type"] = self.model.cov_reg_type
         if self.model.epsilon != DEFAULT_EPSILON:
             model_settings["epsilon"] = float(self.model.epsilon)
@@ -2999,10 +3018,11 @@ class EquineProtonet(Equine):
             As ``EquineGP.load`` raises it for the file's format, TorchScript,
             architecture, ``device``, ``temperature`` and ``train_summary``, and
             for a subclass's ``__init__``. If the file's support holds one class.
-            If the file's ``cov_reg_type`` is not
+            If the file's ``cov_reg_type`` is not None,
             ``"epsilon"`` or ``"shared"``, or is ``"shared"`` with a UNIT
             ``cov_type`` and ``pred_cov_type`` (a file without ``cov_reg_type``
-            loads as ``"epsilon"``). If the file's ``settings['emb_out_dim']`` is
+            loads as ``"epsilon"`` when ``pred_cov_type`` is FULL and as None
+            otherwise). If the file's ``settings['emb_out_dim']`` is
             not the number of features its embedding model outputs, or its
             ``model_head_save`` differs from the model head's weights in names,
             shapes or dtype kinds, or holds an integer or bool value the head's dtype
@@ -3061,9 +3081,19 @@ class EquineProtonet(Equine):
                 "least 2. Save a model whose support holds 2 classes or more."
             )
         file_settings = model_save["settings"]
-        epsilon = DEFAULT_EPSILON
+        epsilon, cov_reg_type = DEFAULT_EPSILON, None
         if isinstance(file_settings, dict):
             file_settings = dict(file_settings)
+            # A file with a FULL pred_cov_type and no cov_reg_type holds a fit with
+            # "epsilon".
+            full = file_settings.get("pred_cov_type") == CovType.FULL.value
+            cov_reg_type = file_settings.pop(
+                "cov_reg_type", COV_REG_TYPE if full else None
+            )
+            # None is passed only to an __init__ that requires cov_reg_type.
+            taken = inspect.signature(cls.__init__).parameters.get("cov_reg_type")
+            if taken and (cov_reg_type is not None or taken.default is taken.empty):
+                file_settings["cov_reg_type"] = cov_reg_type
             epsilon = _require_epsilon(
                 file_settings.pop("epsilon", DEFAULT_EPSILON),
                 "Model file's settings['epsilon']",
@@ -3128,10 +3158,10 @@ class EquineProtonet(Equine):
                     f"{err} Save the model again, or upgrade the original file again "
                     "with `python -m equine.upgrade`."
                 ) from err
-        if "cov_reg_type" in settings:
+        if cov_reg_type is not None:
             file_repair = _model_file._FILE_CHANGED
             _require_cov_reg_type(
-                settings["cov_reg_type"],
+                cov_reg_type,
                 settings.get("cov_type", CovType.UNIT),
                 settings.get("pred_cov_type", PRED_COV_TYPE),
                 name="Model file's settings['cov_reg_type']",
@@ -3180,6 +3210,7 @@ class EquineProtonet(Equine):
         if init_temperature is not None:
             eq_model.init_temperature = init_temperature
         eq_model.ood_distance = ood_distance
+        eq_model.model.cov_reg_type = cov_reg_type
         eq_model.model.epsilon = epsilon
         eq_model.temperature = temperature.to(eq_model.device)
 

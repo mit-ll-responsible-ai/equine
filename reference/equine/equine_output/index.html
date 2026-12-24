@@ -1360,7 +1360,8 @@
 
 
 
-        <p>Output object containing prediction probabilities, OOD scores, and embeddings, which can be used for visualization.</p>
+        <p>Output object containing prediction probabilities, OOD scores, embeddings (which can
+be used for visualization) and, from an <code>EquineGP</code>, variances.</p>
 
 
 <p><span class="doc-section-title">Attributes:</span></p>
@@ -1406,8 +1407,34 @@
               </div>
             </td>
           </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="equine.equine_output.EquineOutput.variances">variances</span></code></td>
+            <td>
+                  <code><span title="torch.Tensor">Tensor</span> | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>An <code>EquineGP</code>'s predictive variance of each example's logits, before
+<code>temperature</code>: at least 0, and usually larger for examples unlike the
+training data. Its scale depends on the model and the training data; the
+example below turns it into a score from 0 to 1. It is float32 when the model
+is cast to float16 or bfloat16. None for an <code>EquineProtonet</code>.</p>
+              </div>
+            </td>
+          </tr>
       </tbody>
     </table>
+
+
+<p><span class="doc-section-title">Examples:</span></p>
+    <p><code>X_held_out</code> holds familiar examples that <code>train_model</code> did not see. Each
+score is the share of them whose variance is at most that of the example in
+<code>X</code>. When <code>X_held_out</code> holds a few hundred examples, about 5% of other
+familiar examples score above 0.95.</p>
+    <div class="language-pycon highlight"><pre><span></span><code><span class="gp">&gt;&gt;&gt; </span><span class="n">known</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">predict</span><span class="p">(</span><span class="n">X_held_out</span><span class="p">)</span><span class="o">.</span><span class="n">variances</span><span class="o">.</span><span class="n">sort</span><span class="p">()</span><span class="o">.</span><span class="n">values</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">rank</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">searchsorted</span><span class="p">(</span><span class="n">known</span><span class="p">,</span> <span class="n">model</span><span class="o">.</span><span class="n">predict</span><span class="p">(</span><span class="n">X</span><span class="p">)</span><span class="o">.</span><span class="n">variances</span><span class="p">,</span> <span class="n">right</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="n">scores</span> <span class="o">=</span> <span class="n">rank</span> <span class="o">/</span> <span class="nb">len</span><span class="p">(</span><span class="n">known</span><span class="p">)</span>
+</code></pre></div>
 
 
 
@@ -1435,10 +1462,30 @@
 <span class="normal">23</span>
 <span class="normal">24</span>
 <span class="normal">25</span>
-<span class="normal">26</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@dataclass</span>
+<span class="normal">26</span>
+<span class="normal">27</span>
+<span class="normal">28</span>
+<span class="normal">29</span>
+<span class="normal">30</span>
+<span class="normal">31</span>
+<span class="normal">32</span>
+<span class="normal">33</span>
+<span class="normal">34</span>
+<span class="normal">35</span>
+<span class="normal">36</span>
+<span class="normal">37</span>
+<span class="normal">38</span>
+<span class="normal">39</span>
+<span class="normal">40</span>
+<span class="normal">41</span>
+<span class="normal">42</span>
+<span class="normal">43</span>
+<span class="normal">44</span>
+<span class="normal">45</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@dataclass</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">EquineOutput</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
-<span class="sd">    Output object containing prediction probabilities, OOD scores, and embeddings, which can be used for visualization.</span>
+<span class="sd">    Output object containing prediction probabilities, OOD scores, embeddings (which can</span>
+<span class="sd">    be used for visualization) and, from an ``EquineGP``, variances.</span>
 
 <span class="sd">    Attributes</span>
 <span class="sd">    ----------</span>
@@ -1448,11 +1495,29 @@
 <span class="sd">        Tensor of out-of-distribution (OOD) scores.</span>
 <span class="sd">    embeddings : Tensor</span>
 <span class="sd">        Tensor of embeddings produced by the model.</span>
+<span class="sd">    variances : Tensor | None</span>
+<span class="sd">        An ``EquineGP``'s predictive variance of each example's logits, before</span>
+<span class="sd">        ``temperature``: at least 0, and usually larger for examples unlike the</span>
+<span class="sd">        training data. Its scale depends on the model and the training data; the</span>
+<span class="sd">        example below turns it into a score from 0 to 1. It is float32 when the model</span>
+<span class="sd">        is cast to float16 or bfloat16. None for an ``EquineProtonet``.</span>
+
+<span class="sd">    Examples</span>
+<span class="sd">    --------</span>
+<span class="sd">    ``X_held_out`` holds familiar examples that ``train_model`` did not see. Each</span>
+<span class="sd">    score is the share of them whose variance is at most that of the example in</span>
+<span class="sd">    ``X``. When ``X_held_out`` holds a few hundred examples, about 5% of other</span>
+<span class="sd">    familiar examples score above 0.95.</span>
+
+<span class="sd">    &gt;&gt;&gt; known = model.predict(X_held_out).variances.sort().values</span>
+<span class="sd">    &gt;&gt;&gt; rank = torch.searchsorted(known, model.predict(X).variances, right=True)</span>
+<span class="sd">    &gt;&gt;&gt; scores = rank / len(known)</span>
 <span class="sd">    """</span>
 
     <span class="n">classes</span><span class="p">:</span> <span class="n">Tensor</span>
     <span class="n">ood_scores</span><span class="p">:</span> <span class="n">Tensor</span>
     <span class="n">embeddings</span><span class="p">:</span> <span class="n">Tensor</span>
+    <span class="n">variances</span><span class="p">:</span> <span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 </code></pre></div></td></tr></table></div>
               </details>
 

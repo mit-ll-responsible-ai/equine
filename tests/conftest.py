@@ -365,7 +365,8 @@ def model_state(model: eq.Equine) -> dict[str, object]:
     flag, the temperature's ``requires_grad``, the Laplace head's training
     parameters, ``_seen_count`` and its input example's shape and dtype, floating
     dtypes as one (EquineGP), the feature and label names, the training summary,
-    and the outlier-score KDE objects (EquineProtonet).
+    ``use_temperature`` (EquineProtonet), and the outlier-score KDE objects
+    (EquineProtonet).
     """
     state: dict[str, object] = {
         name: t.detach().clone() for name, t in stored_tensors(model).items()
@@ -384,6 +385,7 @@ def model_state(model: eq.Equine) -> dict[str, object]:
     state["feature_names"] = model.feature_names
     state["label_names"] = model.label_names
     state["train_summary"] = copy.deepcopy(getattr(model, "train_summary", None))
+    state["use_temperature"] = getattr(model, "use_temperature", None)
     state["outlier_score_kde"] = list(getattr(model, "outlier_score_kde", {}).items())
     return state
 
@@ -461,6 +463,15 @@ def use_save_load_model_tests(model, X):
     return new_model
 
 
+def mostly_predicted_labels(model: eq.Equine, x: torch.Tensor) -> torch.Tensor:
+    """The column of the class ``model`` finds most likely for each row of ``x``, and
+    for every tenth row that of the least likely class."""
+    p = model.predict(x).classes
+    labels = p.argmax(dim=1)
+    labels[::10] = p[::10].argmin(dim=1)
+    return labels
+
+
 LABEL_KINDS = ["fraction", "merged", "infinite", "nan", "column"]
 
 
@@ -489,19 +500,3 @@ def positive_int_message(name: str, shown: str) -> str:
 def calib_frac_message(value: object) -> str:
     """The refusal of a ``calib_frac`` of ``value``."""
     return f"calib_frac must be a number strictly between 0 and 1; got {value!r}."
-
-
-def epochs_message(shown: str) -> str:
-    """The refusal of a ``num_calibration_epochs`` that ``shown`` names."""
-    return (
-        "num_calibration_epochs must be a non-negative integer (an int >= 0, not a "
-        f"bool; 0 leaves the temperature unchanged); got {shown}."
-    )
-
-
-def lr_message(value: object) -> str:
-    """The refusal of a ``calibration_lr`` of ``value``."""
-    return (
-        "calibration_lr must be a finite float above 0 (not an int or a bool), such as "
-        f"0.01 or 1.0; got {value!r}."
-    )

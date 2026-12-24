@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 import torch
 import torchmetrics
-from beartype.roar import BeartypeCallHintParamViolation
 from builders import quick_gp
 from conftest import (
     LABEL_KINDS,
@@ -16,16 +15,21 @@ from conftest import (
     assert_model_unchanged,
     assert_on_device,
     assert_valid_prediction,
-    epochs_message,
     labels_of_kind,
-    lr_message,
     model_state,
+    mostly_predicted_labels,
     positive_int_message,
     random_dataset,
     use_basic_embedding_model,
     use_save_load_model_tests,
 )
-from golden_data import CLASSES, FEATURES, ROWS, separable_dataset
+from golden_data import (
+    CLASSES,
+    FEATURES,
+    ROWS,
+    overlapping_dataset,
+    separable_dataset,
+)
 from hypothesis import given, settings
 from torchmetrics.functional.classification import multiclass_accuracy
 
@@ -54,9 +58,9 @@ def test_equine_gp_train_from_scratch_with_temperature(random_dataset) -> None:
     train_dict = model.train_model(dataset, loss_fn, optimizer, num_epochs=2)
     assert "train_summary" in train_dict
 
-    model.calibrate_model(dataset, 1, 0.01)
+    model.calibrate_temperature(X, mostly_predicted_labels(model, X))
     after = model.temperature.item()
-    assert after != before, "calibrate_model must move the temperature"
+    assert after != before, "calibrate_temperature must move the temperature"
     assert after > 0
 
     batch = X[1:10]
@@ -633,7 +637,7 @@ def _fail_on_call(function, n: int, error: BaseException):
 def _assert_untrained(model: eq.EquineGP, dataset, x, tmp_path) -> None:
     """The training parameters are cleared, the precision matrix is the ridge
     identity with no rows seen, no module is in training mode, and forward, predict,
-    calibrate_model and save refuse the model."""
+    calibrate_temperature and save refuse the model."""
     laplace = model.model
     assert (laplace.num_data, laplace.train_batch_size) == (0, 0)
     assert laplace._seen_count == 0
@@ -644,7 +648,10 @@ def _assert_untrained(model: eq.EquineGP, dataset, x, tmp_path) -> None:
     for method, call in (
         ("forward", lambda: model(x)),
         ("predict", lambda: model.predict(x)),
-        ("calibrate_model", lambda: model.calibrate_model(dataset)),
+        (
+            "calibrate_temperature",
+            lambda: model.calibrate_temperature(*dataset.tensors),
+        ),
     ):
         with pytest.raises(
             ValueError,
@@ -1734,243 +1741,47 @@ def test_train_model_without_vis_support_does_not_read_support_size(
     assert model.predict(dataset.tensors[0][:5]).classes.shape == (5, CLASSES)
 
 
-@pytest.mark.parametrize(
-    ("trained", "changes", "message", "repair"),
-    [
-        *[
-            pytest.param(
-                True,
-                {"num_calibration_epochs": value},
-                epochs_message(shown),
-                {"num_calibration_epochs": 1},
-                id=f"num_calibration_epochs={value}",
-            )
-            for value, shown in ((-1, "int -1"), (True, "bool"))
-        ],
-        *[
-            pytest.param(
-                True,
-                {"calibration_lr": value},
-                lr_message(value),
-                {"calibration_lr": 0.01},
-                id=f"calibration_lr={value}",
-            )
-            for value in (0.0, -0.01, math.nan, math.inf)
-        ],
-        pytest.param(
-            False,
-            {},
-            "EquineGP.calibrate_model needs a trained model, and this model has not "
-            "been trained; call train_model first.",
-            {},
-            id="untrained",
-        ),
-    ],
-)
-def test_calibrate_model_refuses_bad_input(trained, changes, message, repair) -> None:
-    """Each refusal names the argument (or asks for training), draws no random
-    numbers and leaves the model as it was, the temperature and the Laplace buffers
-    included; the call its message asks for calibrates the temperature."""
-    torch.manual_seed(0)
-    dataset, _, _ = separable_dataset()
+def test_calibrate_temperature_refuses_an_untrained_model() -> None:
+    """The refusal asks for training, draws no random numbers and leaves the model as
+    it was, the temperature and the Laplace buffers included; once trained, the model
+    calibrates."""
+    x, y = overlapping_dataset(240, seed=0)
     model = eq.EquineGP(
         BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, CLASSES, num_random_features=16
     )
-    if trained:
-        model.train_model(
-            dataset,
-            torch.nn.CrossEntropyLoss(),
-            torch.optim.SGD(model.parameters(), lr=0.05),
-            num_epochs=1,
-            batch_size=32,
-        )
-    with torch.no_grad():
-        model.temperature.fill_(0.5)
-    args = {"num_calibration_epochs": 1, "calibration_lr": 0.01, **changes}
+    model.temperature.fill_(0.5)
     before = model_state(model)
     rng = torch.get_rng_state()
-    with pytest.raises(ValueError, match=re.escape(message)):
-        model.calibrate_model(dataset, **args)
+    with pytest.raises(
+        ValueError,
+        match=r"^EquineGP\.calibrate_temperature needs a trained model, and this model "
+        r"has not been trained; call train_model first\.$",
+    ):
+        model.calibrate_temperature(x, y)
     assert_model_unchanged(model, before)
     assert torch.equal(torch.get_rng_state(), rng), "the refusal drew random numbers"
 
-    if not trained:
-        model.train_model(
-            dataset,
-            torch.nn.CrossEntropyLoss(),
-            torch.optim.SGD(model.parameters(), lr=0.05),
-            num_epochs=1,
-            batch_size=32,
-        )
-    args.update(repair)
-    model.calibrate_model(dataset, **args)
+    model.train_model(
+        torch.utils.data.TensorDataset(x, y),
+        torch.nn.CrossEntropyLoss(),
+        torch.optim.SGD(model.parameters(), lr=0.05),
+        num_epochs=10,
+        batch_size=32,
+    )
+    model.calibrate_temperature(x, y)
     assert model.temperature.item() != 0.5
     assert not model.temperature.requires_grad
-
-
-@pytest.mark.parametrize(
-    ("changes", "error", "message"),
-    [
-        *[
-            pytest.param(
-                changes,
-                BeartypeCallHintParamViolation,
-                None,
-                marks=pytest.mark.contracts,
-                id=f"{name}-contracts-on",
-            )
-            for changes, name in (
-                ({"calibration_lr": 0}, "int-calibration_lr-0"),
-                ({"calibration_lr": 1}, "int-calibration_lr-1"),
-                ({"calibration_lr": True}, "bool-calibration_lr"),
-                ({"num_calibration_epochs": 1.0}, "float-num_calibration_epochs"),
-            )
-        ],
-        *[
-            pytest.param(
-                changes,
-                ValueError,
-                message,
-                marks=pytest.mark.skipif(
-                    __debug__, reason="beartype refuses the wrong type first"
-                ),
-                id=f"{name}-python-O",
-            )
-            for changes, name, message in (
-                ({"calibration_lr": 0}, "int-calibration_lr-0", lr_message(0)),
-                ({"calibration_lr": 1}, "int-calibration_lr-1", lr_message(1)),
-                (
-                    {"calibration_lr": True},
-                    "bool-calibration_lr",
-                    lr_message(True),
-                ),
-                (
-                    {"num_calibration_epochs": 1.0},
-                    "float-num_calibration_epochs",
-                    epochs_message("float"),
-                ),
-            )
-        ],
-    ],
-)
-def test_calibrate_model_refuses_a_wrong_number_type(changes, error, message) -> None:
-    """An int or bool ``calibration_lr`` or a float ``num_calibration_epochs`` is a
-    type error while contracts are on and a ``ValueError`` under python -O; the model
-    is left as it was, and the values the message asks for calibrate the
-    temperature."""
-    model, _, _ = quick_gp()
-    dataset = separable_dataset()[0]
-    with torch.no_grad():
-        model.temperature.fill_(0.5)
-    before = model_state(model)
-    rng = torch.get_rng_state()
-    with pytest.raises(error, match=None if message is None else re.escape(message)):
-        model.calibrate_model(dataset, **changes)
-    assert_model_unchanged(model, before)
-    assert torch.equal(torch.get_rng_state(), rng), "the refusal drew random numbers"
-
-    model.calibrate_model(dataset, num_calibration_epochs=1, calibration_lr=0.01)
-    assert model.temperature.item() != 0.5
-
-
-def test_calibrate_model_with_0_epochs_leaves_the_temperature_unchanged() -> None:
-    model, _, _ = quick_gp()
-    dataset = separable_dataset()[0]
-    with torch.no_grad():
-        model.temperature.fill_(0.5)
-    model.calibrate_model(dataset, num_calibration_epochs=0)
-    assert model.temperature.item() == 0.5
-    assert not model.temperature.requires_grad
-
-
-def test_calibrate_model_refuses_a_dataset_of_single_numbers() -> None:
-    """A model without a support refuses inputs of one number per example by name;
-    the temperature is left as it was."""
-    model, x, y = quick_gp()
-    before = model.temperature.clone()
-    with pytest.raises(ValueError, match="^dataset's examples are single numbers"):
-        model.calibrate_model(torch.utils.data.TensorDataset(x[:, 0], y.float()))
-    assert torch.equal(model.temperature, before)
-
-
-def test_calibrate_model_reads_the_dataset_only_through_its_batches() -> None:
-    """For a dataset whose items draw from the global generator, calibrate_model
-    draws from it what iterating its shuffled batches draws."""
-    model, x, y = quick_gp()
-
-    class Noisy(torch.utils.data.Dataset):
-        def __len__(self):
-            return len(x)
-
-        def __getitem__(self, i):
-            return x[i] + torch.rand(()), y[i]
-
-    torch.manual_seed(0)
-    model.calibrate_model(Noisy(), calibration_batch_size=16)
-    state = torch.get_rng_state()
-    torch.manual_seed(0)
-    for _ in torch.utils.data.DataLoader(Noisy(), batch_size=16, shuffle=True):
-        pass
-    assert torch.equal(torch.get_rng_state(), state)
 
 
 @pytest.mark.parametrize("labels", GP_LABEL_KINDS)
-def test_calibrate_model_refuses_labels_that_are_not_1d_whole_numbers(labels) -> None:
+def test_calibrate_temperature_refuses_labels_that_are_not_1d_whole_numbers(
+    labels,
+) -> None:
     model, x, y = quick_gp()
     y, message = _gp_labels_of_kind(y, labels)
-    with torch.no_grad():
-        model.temperature.fill_(0.5)
-    with pytest.raises(ValueError, match=f"dataset labels {message}"):
-        model.calibrate_model(
-            torch.utils.data.TensorDataset(x, y), calibration_batch_size=16
-        )
-    assert model.temperature.item() == 0.5
-    assert not model.temperature.requires_grad
-
-
-@pytest.mark.parametrize("error", ["label", "interrupt"])
-def test_calibrate_model_restores_the_temperature_when_a_later_batch_raises(
-    error,
-) -> None:
-    model, x, y = quick_gp()
-    y = y.float()
-    if error == "label":
-        y[-1] = 0.5
-    forward_calls = []
-
-    def count_and_interrupt(*_):
-        forward_calls.append(None)
-        if error == "interrupt" and len(forward_calls) == 3:
-            raise KeyboardInterrupt
-
-    model.model.register_forward_hook(count_and_interrupt)
-    with torch.no_grad():
-        model.temperature.fill_(0.5)
-    expected = ValueError if error == "label" else KeyboardInterrupt
-    with pytest.raises(expected):
-        model.calibrate_model(
-            torch.utils.data.TensorDataset(x, y),
-            calibration_lr=0.1,
-            calibration_batch_size=4,
-        )
-    assert len(forward_calls) > 0
-    assert model.temperature.item() == 0.5
-    assert not model.temperature.requires_grad
-
-
-def test_calibrate_model_leaves_the_temperature_as_it_was_when_the_optimizer_raises(
-    monkeypatch,
-) -> None:
-    model, x, y = quick_gp()
-
-    def refuse(*args, **kwargs):
-        raise ValueError("refused")
-
-    monkeypatch.setattr(torch.optim, "Adam", refuse)
-    with torch.no_grad():
-        model.temperature.fill_(0.5)
-    with pytest.raises(ValueError, match="refused"):
-        model.calibrate_model(torch.utils.data.TensorDataset(x, y.float()))
+    model.temperature.fill_(0.5)
+    with pytest.raises(ValueError, match=f"calib_y {message}"):
+        model.calibrate_temperature(x, y)
     assert model.temperature.item() == 0.5
     assert not model.temperature.requires_grad
 
@@ -2359,19 +2170,18 @@ def test_train_model_on_a_tensor_dataset_matches_a_subset_of_it() -> None:
             validation_dataset=data,
             val_metrics=[torchmetrics.Accuracy(task="multiclass", num_classes=CLASSES)],
         )
-        model.calibrate_model(data, num_calibration_epochs=2, calibration_batch_size=16)
         states.append(model.state_dict())
     assert states[0].keys() == states[1].keys()
     for key in states[0]:
         assert torch.equal(states[0][key], states[1][key]), key
 
 
-def test_training_and_calibration_batches_are_shuffled_and_validation_and_rebuild_batches_are_not(
+def test_training_batches_are_shuffled_and_validation_and_rebuild_batches_are_not(
     monkeypatch,
 ) -> None:
     """The loaders in order: training (shuffled), validation, the pass over the
     validation labels (its own generator), the precision rebuild over the training set
-    (its own generator), calibration (shuffled)."""
+    (its own generator)."""
     import equine.equine_gp as equine_gp
 
     calls = []
@@ -2384,7 +2194,6 @@ def test_training_and_calibration_batches_are_shuffled_and_validation_and_rebuil
     monkeypatch.setattr(equine_gp, "_batch_loader", recording_batch_loader)
     train, _, _ = separable_dataset()
     validation = torch.utils.data.TensorDataset(*train.tensors)
-    calibration = torch.utils.data.TensorDataset(*train.tensors)
     torch.manual_seed(0)
     model = eq.EquineGP(
         BasicEmbeddingModel(FEATURES, CLASSES),
@@ -2401,13 +2210,11 @@ def test_training_and_calibration_batches_are_shuffled_and_validation_and_rebuil
         validation_dataset=validation,
         val_metrics=[torchmetrics.Accuracy(task="multiclass", num_classes=CLASSES)],
     )
-    model.calibrate_model(calibration, calibration_batch_size=16)
     expected = [
         (train, True, True),
         (validation, False, True),
         (validation, False, False),
         (train, False, False),
-        (calibration, True, True),
     ]
     assert len(calls) == len(expected)
     for call, expected_call in zip(calls, expected):

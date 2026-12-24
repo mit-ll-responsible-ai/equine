@@ -12,8 +12,6 @@ import torch
 from beartype.roar import BeartypeCallHintParamViolation
 from conftest import (
     BasicEmbeddingModel,
-    epochs_message,
-    lr_message,
     positive_int_message,
 )
 from golden_data import golden_dtype
@@ -23,7 +21,6 @@ import equine as eq
 from equine.utils import (
     _cholesky_with_jitter,
     _EpisodeSampler,
-    _require_calibration_settings,
     _require_fraction,
 )
 
@@ -891,55 +888,6 @@ def test_require_fraction_refuses_what_is_not_a_number_between_0_and_1(
     ):
         _require_fraction(value, "calib_frac")
     assert _require_fraction(0.25, "calib_frac") is None
-
-
-@pytest.mark.parametrize(
-    ("epochs", "lr", "message"),
-    [
-        *[
-            pytest.param(value, 0.01, epochs_message(shown), id=f"epochs-{name}")
-            for value, shown, name in (
-                (-1, "int -1", "negative"),
-                (True, "bool", "bool"),
-                (1.0, "float", "float"),
-                ("1", "str", "str"),
-                (None, "NoneType", "None"),
-            )
-        ],
-        *[
-            pytest.param(1, value, lr_message(value), id=f"lr-{name}")
-            for value, name in (
-                (0, "int-0"),
-                (1, "int-1"),
-                (0.0, "zero"),
-                (-0.5, "negative"),
-                (math.nan, "nan"),
-                (math.inf, "inf"),
-                (True, "bool"),
-                ("0.01", "str"),
-                (None, "None"),
-                (torch.tensor(0.01), "tensor"),
-            )
-        ],
-    ],
-)
-def test_require_calibration_settings_refuses_what_is_not_a_count_and_a_rate(
-    epochs, lr, message
-) -> None:
-    with pytest.raises(ValueError, match=re.escape(message)):
-        _require_calibration_settings(epochs, lr, torch.float32)
-    assert _require_calibration_settings(0, 0.01, torch.float32) is None
-    assert _require_calibration_settings(2, 1.0, torch.float32) is None
-
-
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
-def test_require_calibration_settings_refuses_a_first_adam_step_past_the_dtype(dtype):
-    """calibration_lr is refused when Adam's first step size, calibration_lr / (1 -
-    0.9), exceeds the largest value of the temperature's dtype."""
-    bound = torch.finfo(dtype).max * (1 - 0.9)
-    assert _require_calibration_settings(1, bound * 0.99, dtype) is None
-    with pytest.raises(ValueError, match=r"^calibration_lr \(.*\) is too large for a"):
-        _require_calibration_settings(1, bound * 1.01, dtype)
 
 
 def test_stratified_split_imbalanced_classes():

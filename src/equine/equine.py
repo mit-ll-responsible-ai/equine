@@ -211,18 +211,17 @@ class Equine(torch.nn.Module, ABC):
     any two floating dtypes count as the same. Both models also refuse examples that
     their embedding model embeds to another number of rows than examples, and an
     ``EquineProtonet`` examples it embeds to rows with an extra dimension.
-    ``EquineGP.train_model`` and ``calibrate_model`` refuse a dataset whose examples
-    are single numbers. A model that has taken in no data (in its first
+    ``EquineGP.train_model`` and ``calibrate_temperature`` refuse examples that are
+    single numbers. A model that has taken in no data (in its first
     ``train_model`` or ``update_support``), and an ``EquineGP`` loaded from a file
     without ``input_example`` and without a support, pass on the embedding model's
     error as it is, and neither counts the rows that the ``X`` of ``predict``,
     ``forward`` or ``compute_embeddings`` embeds to.
 
-    ``train_model``, ``EquineProtonet.calibrate_temperature`` and
-    ``EquineGP.calibrate_model`` run with autograd on under the caller's
-    ``torch.no_grad()`` or ``torch.inference_mode()``, also on inputs created under
-    it. A model created or loaded under ``torch.inference_mode()`` holds inference
-    tensors, and on it these methods raise torch's ``RuntimeError``.
+    ``train_model`` runs with autograd on under the caller's ``torch.no_grad()`` or
+    ``torch.inference_mode()``, also on inputs created under it. A model created or
+    loaded under ``torch.inference_mode()`` holds inference tensors, and on it
+    ``train_model`` raises torch's ``RuntimeError``.
     """
 
     temperature: torch.Tensor
@@ -332,6 +331,32 @@ class Equine(torch.nn.Module, ABC):
         -------
         EquineOutput
             An EquineOutput object containing the class probabilities and OOD scores.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def calibrate_temperature(
+        self, calib_x: torch.Tensor, calib_y: torch.Tensor
+    ) -> None:
+        """
+        Set ``temperature`` to the one from ``MIN_TEMPERATURE`` (1e-3) up at which the
+        class probabilities of ``predict`` have the lowest NLL on the given examples,
+        which should not be training examples. Computes in eval mode and restores the
+        previous training modes.
+
+        Parameters
+        ----------
+        calib_x : torch.Tensor
+            The calibration examples.
+        calib_y : torch.Tensor
+            Their labels.
+
+        Warns
+        -----
+        UserWarning
+            If no temperature has the lowest NLL, because the model classifies every
+            example correctly or predicts them no better than equal probabilities do;
+            the model then stays as it was.
         """
         raise NotImplementedError
 

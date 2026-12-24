@@ -44,6 +44,7 @@ from golden_data import (
     ROWS,
     fixture_query_batch,
     golden_dtype,
+    overlapping_dataset,
     separable_dataset,
 )
 from torch.overrides import TorchFunctionMode
@@ -53,6 +54,7 @@ from torch.utils.data import TensorDataset
 import equine as eq
 import equine.utils
 from equine import _model_file
+from equine.equine import MIN_TEMPERATURE
 from equine.equine_gp import _inverse_via_cholesky
 from equine.upgrade import upgrade_model_file
 
@@ -67,10 +69,16 @@ def devices() -> list:
     ]
 
 
-def _protonet(device: str, use_temperature: bool = False):
+def _protonet(device: str, **options):
     """Short float32 training on ``device``."""
-    model, x, y = quick_protonet(device=device, use_temperature=use_temperature)
+    model, x, y = quick_protonet(device=device, **options)
     return model, x, y.long()
+
+
+def _calibrated_protonet(device: str):
+    """``_protonet`` with ``use_temperature``, on ``overlapping_dataset``."""
+    data = overlapping_dataset(240, seed=0)
+    return _protonet(device, use_temperature=True, data=data)
 
 
 def _gp(device: str, **train_kwargs):
@@ -83,7 +91,7 @@ _BUILDERS = pytest.mark.parametrize("build", [_protonet, _gp], ids=["protonet", 
 _WITH_SUPPORT = pytest.mark.parametrize(
     "build",
     [
-        lambda device: _protonet(device, use_temperature=True),
+        _calibrated_protonet,
         lambda device: _gp(device, vis_support=True, support_size=10),
     ],
     ids=["protonet", "gp"],
@@ -907,9 +915,9 @@ def test_gp_train_model_refuses_a_non_finite_precision_matrix(
     embedding on inputs offset by 6e4, whose eval-mode features overflow float16
     (batchnorm case). The precision matrix rebuilt after the epoch holds NaN, and
     train_model raises before the validation pass, leaving the model untrained:
-    predict, calibrate_model and save refuse it, its precision matrix is the ridge
-    penalty times the identity and its num_data is 0. Each repair the message names,
-    followed on a new model with the same data and seed, trains a model with a
+    predict, calibrate_temperature and save refuse it, its precision matrix is the
+    ridge penalty times the identity and its num_data is 0. Each repair the message
+    names, followed on a new model with the same data and seed, trains a model with a
     finite precision matrix that predicts: float32 for the float16 cases, the inputs
     divided by 100 for the batchnorm case and learning rate 0.05 for the lr cases."""
     dtype, lr, offset = _PRECISION_CASES[case]
@@ -958,8 +966,8 @@ def test_gp_train_model_refuses_a_non_finite_precision_matrix(
     )
     with pytest.raises(ValueError, match="EquineGP.predict needs a trained model"):
         model.predict(x[:5])
-    with pytest.raises(ValueError, match="calibrate_model needs a trained model"):
-        model.calibrate_model(TensorDataset(x, y), calibration_batch_size=32)
+    with pytest.raises(ValueError, match="calibrate_temperature needs a trained model"):
+        model.calibrate_temperature(x, y)
     with pytest.raises(RuntimeError, match="has not been trained"):
         model.save(str(tmp_path / "model.eq"))
     assert os.listdir(tmp_path) == []
@@ -1037,7 +1045,7 @@ def test_float64_input_on_mps_without_parameters_is_refused_naming_it(entry):
     """On MPS, an EquineProtonet whose embedding has no parameters refuses a float64
     argument with a ValueError naming it; the same call in float32 runs."""
     name, run = _FLOAT64_ON_MPS[entry]
-    _, x, y = separable_dataset()
+    x, y = overlapping_dataset(240, seed=0)
     model = eq.EquineProtonet(torch.nn.Flatten(), FEATURES, device="mps")
     model.update_support(x, y.float(), calib_frac=0.2)
     with pytest.raises(
@@ -1070,9 +1078,9 @@ def test_update_support_on_the_device(build, device, dtype):
 
 @pytest.mark.parametrize("device", devices())
 def test_gp_train_model_accepts_float64_dataset(device):
-    """The GP training, validation and calibration loops cast batches like predict does."""
+    """GP training, validation and calibration cast their inputs like predict does."""
     torch.manual_seed(0)
-    _, x, y = separable_dataset()
+    x, y = overlapping_dataset(240, seed=0)
     dataset = torch.utils.data.TensorDataset(x.double(), y)
     model = eq.EquineGP(
         BasicEmbeddingModel(FEATURES, CLASSES),
@@ -1085,13 +1093,14 @@ def test_gp_train_model_accepts_float64_dataset(device):
         dataset,
         torch.nn.CrossEntropyLoss(),
         torch.optim.SGD(model.parameters(), lr=0.05),
-        num_epochs=2,
+        num_epochs=10,
         batch_size=32,
         validation_dataset=dataset,
         # Created on the CPU: train_model moves it to the model's device.
         val_metrics=[torchmetrics.classification.MulticlassAccuracy(CLASSES)],
     )
-    model.calibrate_model(dataset)
+    model.calibrate_temperature(x.double(), y)
+    assert model.temperature.item() != 1.0
     assert_on_device(model, device)
     assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
 
@@ -1100,11 +1109,9 @@ def test_gp_train_model_accepts_float64_dataset(device):
 @pytest.mark.parametrize(
     "dtype", [torch.uint8, torch.uint16, torch.uint32, torch.uint64, torch.int64]
 )
-def test_gp_calibrate_model_accepts_integer_labels_on_the_device(device, dtype):
-    model, x, y = _gp(device)
-    model.calibrate_model(
-        torch.utils.data.TensorDataset(x.to(device), y.to(device=device, dtype=dtype))
-    )
+def test_gp_calibrate_temperature_accepts_integer_labels_on_the_device(device, dtype):
+    model, x, y = _gp(device, data=overlapping_dataset(240, seed=0))
+    model.calibrate_temperature(x.to(device), y.to(device=device, dtype=dtype))
     assert model.temperature.item() != 1.0
     assert not model.temperature.requires_grad
 
@@ -1416,11 +1423,50 @@ def test_full_covariance_protonet_trains_on_the_device(device):
 
 
 @pytest.mark.parametrize("device", devices())
+@pytest.mark.parametrize(
+    "build",
+    [quick_protonet, lambda **kwargs: quick_gp(num_epochs=10, **kwargs)],
+    ids=["protonet", "gp"],
+)
+@pytest.mark.parametrize("dtype", [None, torch.bfloat16], ids=["float32", "bfloat16"])
+def test_calibration_keeps_the_temperature_in_its_range(device, build, dtype) -> None:
+    """With the model's distances or logits divided by 100 the best temperature is a
+    hundredth of the one without. With them divided by 10,000 it is below
+    ``MIN_TEMPERATURE``, and with them multiplied by a million it is above the largest
+    float16 value: a float16 temperature is set to that limit."""
+    model, x, y = build(
+        device=device, dtype=dtype, data=overlapping_dataset(240, seed=0)
+    )
+    model.calibrate_temperature(x, y)
+    fitted, scale = model.temperature.clone(), 1.0
+    model.model.register_forward_hook(
+        lambda module, args, out: (
+            tuple(part / scale for part in out)
+            if isinstance(out, tuple)
+            else out / scale
+        )
+    )
+    scale = 100.0
+    model.calibrate_temperature(x, y)
+    torch.testing.assert_close(model.temperature, fitted / 100, rtol=0.05, atol=0)
+    assert model.temperature.item() >= MIN_TEMPERATURE
+    model.temperature = fitted.half()
+    for scale, limit in ((1e4, MIN_TEMPERATURE), (1e-6, 65504.0)):
+        model.calibrate_temperature(x, y)
+        assert torch.equal(model.temperature, torch.full_like(fitted.half(), limit))
+
+
+@pytest.mark.parametrize("device", devices())
 def test_protonet_calibrate_temperature_accepts_float64_labels(device):
-    """Labels are mapped to columns where they are, then moved as integers."""
-    model, x, y = _protonet(device, use_temperature=True)
-    model.calibrate_temperature(x[:30], y[:30].double(), num_calibration_epochs=1)
-    assert torch.isfinite(model.temperature).all()
+    """float64 labels on the CPU give the temperature that int64 ones on ``device``
+    give."""
+    model, x, y = _calibrated_protonet(device)
+    fitted = []
+    for labels in (y.to(device), y.double()):
+        model.temperature.fill_(1.0)
+        model.calibrate_temperature(x, labels)
+        fitted.append(model.temperature.item())
+    assert fitted[0] == fitted[1] != 1.0
 
 
 # --- under a non-CPU default device -------------------------------------------
@@ -1471,13 +1517,6 @@ def _train(kind, device, dtype, x, y):
     return model
 
 
-def _calibrate(model, x, y):
-    if isinstance(model, eq.EquineProtonet):
-        model.calibrate_temperature(x, y)
-    else:
-        model.calibrate_model(TensorDataset(x, y))
-
-
 def _update_support(model, x, y):
     if isinstance(model, eq.EquineProtonet):
         model.update_support(x, y, calib_frac=0.2)
@@ -1486,8 +1525,8 @@ def _update_support(model, x, y):
 
 
 def _data(device, dtype):
-    """``separable_dataset``'s examples in ``dtype`` and float labels, on ``device``."""
-    _, x, y = separable_dataset()
+    """240 overlapping examples in ``dtype`` and float labels, on ``device``."""
+    x, y = overlapping_dataset(240, seed=0)
     return x.to(device, dtype), y.float().to(device)
 
 
@@ -1557,7 +1596,7 @@ def test_each_method_runs_under_the_mps_default_device(
         model.save(path)
     with _default_device("mps"):
         if method == "calibrate":
-            _calibrate(model, x, y)
+            model.calibrate_temperature(x, y)
         elif method == "update_support":
             _update_support(model, x, y)
         elif method == "predict":
@@ -1594,7 +1633,7 @@ def test_every_method_runs_in_turn_under_the_mps_default_device(
     path = str(tmp_path / "m.eq")
     with _default_device("mps"):
         model = _train(kind, device, dtype, x, y)
-        _calibrate(model, x, y)
+        model.calibrate_temperature(x, y)
         _update_support(model, x, y)
         before = model.predict(x[:5])
         model.save(path)
@@ -1626,10 +1665,10 @@ def test_a_gp_trains_in_a_cpu_device_context_under_the_mps_default_device():
 @pytest.mark.accelerator
 @_NEEDS_MPS
 @pytest.mark.parametrize("device", ["cpu", "mps"])
-def test_a_gp_trains_and_calibrates_on_a_subset_under_the_mps_default_device(device):
+def test_a_gp_trains_on_a_subset_under_the_mps_default_device(device):
     """Under ``torch.set_default_device("mps")``, a GP on ``device`` trains on a
     ``Subset`` of a ``TensorDataset``, which it reads through ``DataLoader``, with it
-    as the validation set, and calibrates on it."""
+    as the validation set."""
     x, y = _data(device, torch.float32)
     dataset = torch.utils.data.Subset(TensorDataset(x, y), range(len(x)))
     with _default_device("mps"):
@@ -1650,7 +1689,6 @@ def test_a_gp_trains_and_calibrates_on_a_subset_under_the_mps_default_device(dev
             validation_dataset=dataset,
             val_metrics=[torchmetrics.classification.MulticlassAccuracy(CLASSES)],
         )
-        model.calibrate_model(dataset)
     assert_on_device(model, device)
     assert_valid_prediction(model.predict(x[:5]), 5, CLASSES)
 
@@ -1730,11 +1768,16 @@ def test_every_tensor_factory_equine_calls_names_its_device(tmp_path):
     path = str(tmp_path / "m.eq")
     with _ImplicitDevices() as calls:
         for build in (
-            lambda: _protonet("cpu", use_temperature=True),
-            lambda: _gp("cpu", vis_support=True, support_size=10),
+            _calibrated_protonet,
+            lambda device: _gp(
+                device,
+                vis_support=True,
+                support_size=10,
+                data=overlapping_dataset(240, seed=0),
+            ),
         ):
-            model, x, y = build()
-            _calibrate(model, x, y.float())
+            model, x, y = build("cpu")
+            model.calibrate_temperature(x, y.float())
             _update_support(model, x, y.float())
             model.predict(x.repeat(8, 1))
             model.save(path)
@@ -2017,7 +2060,7 @@ def test_protonet_fits_labels_on_another_device_than_the_model(
     """A model on the CPU fits examples and labels on ``device``, and a model on
     ``device`` fits float64 labels on the CPU, in ``update_support`` with
     ``calib_frac`` or ``calib_x`` and in ``train_model``."""
-    _, x, y = separable_dataset()
+    x, y = overlapping_dataset(240, seed=0)
     for model_device, data_device, labels in (
         ("cpu", device, y.float()),
         (device, "cpu", y.double()),

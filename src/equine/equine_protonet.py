@@ -8,8 +8,6 @@ import hashlib
 import inspect
 import math
 import os
-import sys
-import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -26,7 +24,6 @@ from tqdm import tqdm
 
 from . import _model_file
 from .equine import (
-    MIN_TEMPERATURE,
     Equine,
     EquineOutput,
     _apply_to_stored_tensors,
@@ -52,6 +49,7 @@ from .utils import (
     _embed_first_examples,
     _embedding_checkpoint,
     _EpisodeSampler,
+    _fit_temperature,
     _get_shuffle_idxs_by_class,
     _initial_temperature,
     _input_to_model,
@@ -64,7 +62,7 @@ from .utils import (
     _plain_names,
     _plain_train_summary,
     _rebuild_embedding,
-    _require_calibration_settings,
+    _require_calibration_examples,
     _require_device,
     _require_emb_out_dim,
     _require_embedded_support,
@@ -95,6 +93,7 @@ from .utils import (
     _train_summary_from_file,
     _unembedded_support,
     _unheld_label_hint,
+    _warn_at_caller,
     generate_support,
     generate_train_summary,
     stratified_train_test_split,
@@ -212,19 +211,6 @@ def _outlier_kde(
         "model.epsilon at or near 0; give calibration examples whose OOD distances "
         f"differ by more (calib_x and calib_y){pooled if share_hint else ''}.{shared}"
     )
-
-
-def _warn_at_caller(message: str) -> None:
-    """``warnings.warn(message, UserWarning)`` attributed to the innermost caller
-    outside EQUINE, beartype's wrappers and torch's function decorators."""
-    internal = (os.path.dirname(__file__) + os.sep, "<@beartype(")
-    frame, stacklevel = sys._getframe(1), 2
-    while frame.f_back is not None and (
-        frame.f_code.co_filename.startswith(internal)
-        or frame.f_globals.get("__name__") == "torch.utils._contextlib"
-    ):
-        frame, stacklevel = frame.f_back, stacklevel + 1
-    warnings.warn(message, UserWarning, stacklevel=stacklevel)
 
 
 def _same_rows(rows: torch.Tensor) -> bool:
@@ -1779,8 +1765,6 @@ class EquineProtonet(Equine):
         episode_size: int = 100,
         loss_fn: Callable = torch.nn.functional.cross_entropy,
         opt_class: Callable = torch.optim.Adam,
-        num_calibration_epochs: int = 2,
-        calibration_lr: float = 0.01,
     ) -> dict[str, Any]:
         """
         Train or fine-tune an EquineProtonet model: the parameters that require grad,
@@ -1809,12 +1793,6 @@ class EquineProtonet(Equine):
             A pytorch loss function, eg., torch.nn.CrossEntropyLoss(), by default torch.nn.functional.cross_entropy.
         opt_class : Callable, optional
             A pytorch optimizer, e.g., torch.optim.Adam, by default torch.optim.Adam.
-        num_calibration_epochs : int, optional
-            The desired number of epochs to use for temperature scaling, at least 0
-            (0 leaves the temperature at ``init_temperature``), by default 2.
-        calibration_lr : float, optional
-            Learning rate for temperature scaling, a finite float above 0, by
-            default 0.01.
 
         Returns
         -------
@@ -1835,10 +1813,7 @@ class EquineProtonet(Equine):
         ValueError
             If ``num_episodes`` is not an int (a bool is refused); ``support_size`` is
             not an int of at least 2; ``calib_frac`` is not strictly between 0 and 1;
-            ``num_calibration_epochs`` is not an int of at least 0 (a bool is refused)
-            or ``calibration_lr`` is not a finite float above 0 or is too large for the
-            temperature's dtype (see ``calibrate_temperature``), whether or not
-            ``use_temperature`` is set; ``loss_fn`` or ``opt_class`` is not callable
+            ``loss_fn`` or ``opt_class`` is not callable
             (beartype refuses it first unless Python runs with ``-O``); ``dataset`` is
             not a ``TensorDataset``; the inputs of ``dataset`` have fewer than 2
             dimensions or are complex while the model's parameters are real;
@@ -1852,8 +1827,8 @@ class EquineProtonet(Equine):
             ``support_size`` when ``num_episodes`` is positive, ``support_size``
             otherwise); or, with ``use_temperature``, if ``init_temperature`` is not
             one the constructor accepts (``model.init_temperature = 1.0`` is); the
-            model is then unchanged. An ``int`` ``calib_frac``, or an
-            ``int`` or bool ``calibration_lr``, raises it under ``python -O`` only.
+            model is then unchanged. An ``int`` ``calib_frac`` raises it under
+            ``python -O`` only.
             Also, if the inputs of ``dataset`` are input the model cannot use in
             another way (see ``Equine``), training made a parameter NaN or infinite,
             a covariance or a distance from an embedding to a prototype is NaN or
@@ -1873,13 +1848,15 @@ class EquineProtonet(Equine):
             If a FULL covariance does not factor (see ``Protonet.compute_distance``);
             the model is then untrained.
         beartype.roar.BeartypeCallHintParamViolation
-            If ``calib_frac`` or ``calibration_lr`` is not a float (an ``int``
-            included, and a bool ``calibration_lr``), or ``num_calibration_epochs``
-            is not an int, while contracts are on.
+            If ``calib_frac`` is not a float (an ``int`` included), while contracts
+            are on.
 
         Warns
         -----
         UserWarning
+            With ``use_temperature``, if no temperature fits the calibration examples
+            best (see ``calibrate_temperature``); it then stays at
+            ``init_temperature``.
             With ``min_kde_samples`` set, once the pooled KDE fits, once per class
             whose own outlier-score KDE is refused (see ``min_kde_samples``), naming
             the class and the refusal; the class shares the pooled KDE.
@@ -1907,9 +1884,6 @@ class EquineProtonet(Equine):
                 "diagonal covariance needs 2 examples per class."
             )
         _require_fraction(calib_frac, "calib_frac")
-        _require_calibration_settings(
-            num_calibration_epochs, calibration_lr, self.temperature.dtype
-        )
         restart = None
         if self.use_temperature:
             restart = _initial_temperature(
@@ -2048,9 +2022,7 @@ class EquineProtonet(Equine):
                 )
 
             if self.use_temperature:
-                self.calibrate_temperature(
-                    model_calib_x, model_calib_y, num_calibration_epochs, calibration_lr
-                )
+                self.calibrate_temperature(model_calib_x, model_calib_y)
 
             date_trained = datetime.now().strftime("%m/%d/%Y, %H:%M:%S")
             self.train_summary: dict[str, Any] = generate_train_summary(
@@ -2115,76 +2087,49 @@ class EquineProtonet(Equine):
                 "update_support or train_model, or assign the value each had then."
             )
 
-    @torch.inference_mode(False)
     def calibrate_temperature(
-        self,
-        calib_x: torch.Tensor,
-        calib_y: torch.Tensor,
-        num_calibration_epochs: int = 1,
-        calibration_lr: float = 0.01,
+        self, calib_x: torch.Tensor, calib_y: torch.Tensor
     ) -> None:
         """
-        Fine-tune the temperature on the given examples. After each optimizer step
-        the temperature is clamped to at least ``MIN_TEMPERATURE`` (1e-3). A call
-        that raises, ``KeyboardInterrupt`` included, leaves the temperature as it
-        was. ``train_model`` calls this method when ``use_temperature`` is True.
-        Runs with autograd on under the caller's grad or inference mode, also on
-        inputs created under it (see ``Equine``).
-
-        Calibration uses evaluation mode and restores the previous training modes.
+        Set ``temperature`` to the one from ``MIN_TEMPERATURE`` (1e-3) up at which the
+        class probabilities have the lowest NLL on the given examples, which should not
+        be training examples, and ``use_temperature`` to True. ``train_model`` calls it
+        when ``use_temperature`` is True. Computes in eval mode and restores the
+        previous training modes.
 
         Parameters
         ----------
         calib_x : torch.Tensor
-            Training data to be used for temperature calibration.
+            The calibration examples.
         calib_y : torch.Tensor
-            Class labels corresponding to `calib_x`, each one of the support's
-            labels.
-        num_calibration_epochs : int, optional
-            Number of epochs to tune temperature, at least 0 (0 leaves the
-            temperature unchanged), by default 1.
-        calibration_lr : float, optional
-            Learning rate for temperature optimization, a finite float above 0,
-            by default 0.01.
-
-        Returns
-        -------
-        None
+            Their labels, each one of the support's.
 
         Raises
         ------
         ValueError
-            If ``num_calibration_epochs`` is not an int of at least 0 (a bool is
-            refused) or ``calibration_lr`` is not a finite float above 0 (an
-            ``int`` or bool ``calibration_lr`` raises it under ``python -O``
-            only) or is too large for the temperature's dtype (see
-            ``utils._require_calibration_settings``), ``calib_x`` is not a tensor,
-            ``calib_y`` is not a real-valued one, they hold different numbers of
-            rows, the model has no support, or a setting was assigned after the fit
-            (see ``__init__``), before anything changes; or if ``calib_x`` is
-            otherwise input the model cannot use (see ``Equine``),
-            `calib_y` holds a label that is not in the support, the embeddings
-            of ``calib_x`` or their distances to the prototypes hold a NaN or
-            infinite value, or the ``pred_cov_type`` covariances hold one or, FULL,
-            are float16 or bfloat16, as after casting a fitted model, or were rounded
-            to either by a cast of the fitted model (see
-            ``Protonet.compute_distance``).
-            If ``calib_x`` is float64 on MPS and the embedding model has no
-            parameters.
-            If the temperature is not a floating-point tensor of shape (1,) holding a
-            finite value above 0 (see ``utils._checked_temperature``), before
-            anything changes; or an epoch made it NaN or infinite, and it is then
-            restored.
+            If ``calib_x`` is not a tensor or ``calib_y`` not a real-valued one, they
+            hold no example or different numbers of them, the model has no support, a
+            setting was assigned after the fit (see ``__init__``), ``calib_x`` is input
+            the model cannot use (see ``Equine``), ``calib_y`` is not 1-D or holds a
+            label that is not in the support, the embeddings of ``calib_x`` or their
+            distances to the prototypes hold a NaN or infinite value, or the
+            ``pred_cov_type`` covariances hold one or, FULL, are float16 or bfloat16, as
+            after casting a fitted model, or were rounded to either by a cast of the
+            fitted model (see ``Protonet.compute_distance``); if ``calib_x`` is float64
+            on MPS and the embedding model has no parameters; or if the temperature is
+            not a floating-point tensor of shape (1,) holding a finite value above 0
+            (see ``utils._checked_temperature``). The model stays as it was.
         torch.linalg.LinAlgError
             If a FULL covariance does not factor (see ``Protonet.compute_distance``).
-        beartype.roar.BeartypeCallHintParamViolation
-            If ``num_calibration_epochs`` is not an int, or ``calibration_lr`` is
-            not a float (an ``int`` or bool included), while contracts are on.
+
+        Warns
+        -----
+        UserWarning
+            If no temperature has the lowest NLL, because the model classifies every
+            example correctly or predicts them no better than equal probabilities do;
+            the model then stays as it was.
         """
-        _require_calibration_settings(
-            num_calibration_epochs, calibration_lr, self.temperature.dtype
-        )
-        _require_same_length(calib_x, calib_y, "calib_x", "calib_y")
+        _require_calibration_examples(calib_x, calib_y)
         if len(self.model.support) == 0:
             raise ValueError(
                 "No support examples found; call train_model or update_support "
@@ -2193,39 +2138,11 @@ class EquineProtonet(Equine):
         self._require_fitted_settings("calibrate_temperature")
         _checked_temperature({"temperature": self.temperature}, "calibrate")
         calib_x = _input_to_model(calib_x, self.embedding_model, self.device, "calib_x")
-        targets = _labels_to_columns(calib_y, self._label_order()).to(self.device)
-        # Restored if calibration raises.
-        initial_temperature = self.temperature.detach().clone()
-        with _eval_mode(self):
-            self.temperature.requires_grad = True
-            try:
-                optimizer = torch.optim.Adam([self.temperature], lr=calibration_lr)
-                for _ in range(num_calibration_epochs):
-                    optimizer.zero_grad()
-                    with torch.no_grad():
-                        _, dists = self.model(calib_x, _name="calib_x")
-                    dists = dists.to(self.device) / self.temperature.to(self.device)
-                    loss = torch.nn.functional.cross_entropy(
-                        torch.neg(dists).to(self.device), targets
-                    )
-                    loss.backward()
-                    optimizer.step()
-                    with torch.no_grad():
-                        self.temperature.clamp_(min=MIN_TEMPERATURE)
-                    if not bool(torch.isfinite(self.temperature).all()):
-                        raise ValueError(
-                            "The temperature became NaN or infinite: calibration_lr "
-                            f"({calibration_lr}) is too large, or the temperature is "
-                            "float16, in which Adam's eps of 1e-8 is 0. Pass a smaller "
-                            "calibration_lr, such as 0.01; a float16 temperature becomes "
-                            "float32 with model.temperature = model.temperature.float()."
-                        )
-            except BaseException:
-                with torch.no_grad():
-                    self.temperature.copy_(initial_temperature)
-                raise
-            finally:
-                self.temperature.requires_grad = False
+        columns = _labels_to_columns(calib_y, self._label_order())
+        with _eval_mode(self), torch.no_grad():
+            _, dists = self.model(calib_x, _name="calib_x")
+        if _fit_temperature(self, -dists, columns):
+            self.use_temperature = True
 
     def _fit_outlier_scores(
         self,

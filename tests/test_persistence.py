@@ -38,7 +38,12 @@ from conftest import (
     available_devices,
     gc_paused,
 )
-from golden_data import golden_dtype, separable_dataset, trained_protonet
+from golden_data import (
+    golden_dtype,
+    overlapping_dataset,
+    separable_dataset,
+    trained_protonet,
+)
 from safetensors import safe_open
 from safetensors.torch import save_file
 
@@ -499,10 +504,11 @@ def _dtypes(module: torch.nn.Module) -> dict[str, torch.dtype]:
 
 def _trained(cls, dtype, **kwargs):
     """A ``cls`` model built with ``kwargs``, cast to ``dtype`` as a whole and trained
-    on ``_dataset()`` in ``dtype``, and the inputs in ``dtype``."""
-    dataset, X = _dataset()
+    on ``overlapping_dataset`` in ``dtype``, and the inputs in ``dtype``."""
+    torch.manual_seed(0)
+    X, Y = overlapping_dataset(120, seed=0)
     X = X.to(dtype)
-    dataset = torch.utils.data.TensorDataset(X, dataset.tensors[1])
+    dataset = torch.utils.data.TensorDataset(X, Y)
     if cls is eq.EquineProtonet:
         model = eq.EquineProtonet(BasicEmbeddingModel(6, 3), 3, **kwargs).to(dtype)
         model.train_model(

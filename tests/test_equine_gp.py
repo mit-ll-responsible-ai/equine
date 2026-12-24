@@ -2413,3 +2413,60 @@ def test_training_and_calibration_batches_are_shuffled_and_validation_and_rebuil
     for call, expected_call in zip(calls, expected):
         assert call[0] is expected_call[0]
         assert call[1:] == expected_call[1:]
+
+
+@pytest.mark.parametrize("width", [16, 64, 256])
+def test_a_gp_classifies_unseen_examples_at_any_embedding_width(width) -> None:
+    """With the default length scale, a GP trained on 40 examples of each of 10
+    classes classifies at least 90% of 400 other examples."""
+    gen = torch.Generator().manual_seed(0)
+    y = torch.arange(10).repeat(80)
+    centers = 8 * torch.nn.functional.normalize(torch.randn(10, 64, generator=gen))
+    x = centers[y] + 1.5 * torch.randn(len(y), 64, generator=gen)
+    model, _, _ = quick_gp(
+        lambda: torch.nn.Linear(64, width),
+        data=(x[:400], y[:400]),
+        emb_out_dim=width,
+        num_classes=10,
+        num_random_features=512,
+        num_epochs=10,
+    )
+    predicted = model.predict(x[400:]).classes.argmax(1)
+    assert (predicted == y[400:]).float().mean() >= 0.9
+
+
+@pytest.mark.parametrize("width", [4, 64])
+def test_the_length_scale_divides_the_random_frequencies(width) -> None:
+    """A GP's frequencies are those of length scale 1 divided by ``length_scale``, by
+    default half the square root of ``emb_out_dim``."""
+
+    def frequencies(**options):
+        torch.manual_seed(0)
+        return eq.EquineGP(torch.nn.Identity(), width, 2, 8, **options).model.rff.W
+
+    unit = frequencies(length_scale=1.0)
+    torch.testing.assert_close(frequencies(length_scale=2.5), unit / 2.5)
+    torch.testing.assert_close(frequencies(), unit / (width**0.5 / 2))
+
+
+def test_a_model_file_keeps_its_length_scale(tmp_path) -> None:
+    """A GP built with ``length_scale`` predicts the same once loaded, and keeps its
+    frequencies when the loaded model is trained further."""
+    model, x, y = quick_gp(length_scale=1.0)
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    loaded = eq.EquineGP.load(path)
+    assert torch.equal(loaded.predict(x).classes, model.predict(x).classes)
+    dataset = torch.utils.data.TensorDataset(x, y)
+    loaded.train_model(dataset, *_sgd(loaded), num_epochs=1)
+    assert torch.equal(loaded.model.rff.W, model.model.rff.W)
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, math.nan, 1e-50, 1e40, 4, True, "4"])
+def test_a_length_scale_that_is_not_a_float_from_1e_6_to_1e6_is_refused(value) -> None:
+    """beartype refuses another type first while contracts are on."""
+    typed = __debug__ and not isinstance(value, float)
+    error = BeartypeCallHintParamViolation if typed else ValueError
+    match = "" if typed else "^length_scale must be a float from 1e-6 to 1e6, such as"
+    with pytest.raises(error, match=match):
+        eq.EquineGP(torch.nn.Identity(), 4, 2, length_scale=value)

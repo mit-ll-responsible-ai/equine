@@ -1462,7 +1462,12 @@ class EquineProtonet(Equine):
         ood_cov_type : CovType, optional
             Covariance of the distance to the global mean in the relative
             Mahalanobis OOD score; None selects the module default ``OOD_COV_TYPE``
-            (DIAGONAL).
+            (DIAGONAL). The score subtracts this distance from the class distance, so
+            along a direction in which this one grows faster, examples score as less
+            unusual the farther they are. A UNIT ``pred_cov_type``, or a DIAGONAL one
+            with a FULL ``ood_cov_type``, is the most prone to it. The best pair
+            depends on the data: compare them on examples known to be OOD, or on a
+            class left out of training. ``relative_mahal=False`` subtracts nothing.
         min_kde_samples : int, optional
             None (the default) fits one outlier-score KDE per class and refuses a
             class with fewer than 2 calibration examples or with OOD distances that

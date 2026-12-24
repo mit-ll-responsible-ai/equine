@@ -6,7 +6,11 @@
 - **`EquineProtonet(pred_cov_type=, ood_cov_type=)`**: the covariance type
   of the class distances at prediction and of the distance to the support
   mean in the relative-Mahalanobis OOD score, which 0.1.8 fixed at DIAGONAL
-  (`None` keeps DIAGONAL). Saved only when not the default.
+  (`None` keeps DIAGONAL). Saved only when not the default. The best pair
+  depends on the data, and some can score OOD examples as less unusual than the
+  test set: of 124 models trained on the toy and VNAT data, the OOD AUROC fell
+  below 0.5 on 90 with DIAGONAL and FULL, on 70 or more with a UNIT
+  `pred_cov_type`, and on at most 4 with any other pair (#349).
 - **`update_support(calib_x=, calib_y=)`**: an explicit calibration set for
   the outlier scores, so the whole support is kept and the split is
   reproducible. Keyword-only; both or neither. Each class takes the rows of

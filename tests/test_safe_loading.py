@@ -34,6 +34,7 @@ from conftest import (
     assert_on_device,
     assert_predictions_close,
 )
+from golden_data import overlapping_dataset
 from safetensors.torch import save_file
 from scipy.stats import gaussian_kde
 
@@ -68,12 +69,11 @@ def _tiny_dataset(seed: int = 0):
 def _trained_protonet(
     cov_type=eq.CovType.UNIT, use_temperature=False, labels=(0, 1, 2)
 ):
-    """A Protonet trained on ``_tiny_dataset`` with ``ood_distance="rmd_sqrt"``, and
-    class ``k`` of the dataset labelled ``labels[k]``."""
-    dataset, X = _tiny_dataset()
-    dataset = torch.utils.data.TensorDataset(
-        X, torch.tensor(labels)[dataset.tensors[1]]
-    )
+    """A Protonet trained on ``overlapping_dataset`` with ``ood_distance="rmd_sqrt"``,
+    and class ``k`` of the dataset labelled ``labels[k]``."""
+    torch.manual_seed(0)
+    X, Y = overlapping_dataset(120, seed=0)
+    dataset = torch.utils.data.TensorDataset(X, torch.tensor(labels)[Y])
     model = eq.EquineProtonet(
         BasicEmbeddingModel(6, 3),
         3,

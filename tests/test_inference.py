@@ -18,7 +18,7 @@ import pytest
 import torch
 from builders import quick_gp, quick_protonet
 from conftest import CountingEmbedding, assert_model_unchanged, model_state
-from golden_data import CLASSES, FEATURES, separable_dataset
+from golden_data import CLASSES, FEATURES, overlapping_dataset, separable_dataset
 
 import equine as eq
 
@@ -28,7 +28,8 @@ def _counting():
 
 
 def _protonet():
-    model, x, y = quick_protonet(_counting, use_temperature=True)
+    data = overlapping_dataset(240, seed=0)
+    model, x, y = quick_protonet(_counting, use_temperature=True, data=data)
     return model, model.embedding_model, x, y.long()
 
 

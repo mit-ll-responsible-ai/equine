@@ -24,7 +24,7 @@ from torchmetrics.metric import Metric
 from tqdm import tqdm
 
 from . import _model_file
-from .equine import MIN_TEMPERATURE, Equine, EquineOutput, _eval_mode, _keep_dtypes
+from .equine import Equine, EquineOutput, _eval_mode, _keep_dtypes
 from .registry import _describe_error, _positive_int, _truncate
 from .utils import (
     _FILE_REPAIR,
@@ -39,6 +39,7 @@ from .utils import (
     _divided_by_temperature,
     _embed,
     _embedding_checkpoint,
+    _fit_temperature,
     _get_shuffle_idxs_by_class,
     _initial_temperature,
     _input_to_model,
@@ -47,7 +48,7 @@ from .utils import (
     _plain_names,
     _plain_train_summary,
     _rebuild_embedding,
-    _require_calibration_settings,
+    _require_calibration_examples,
     _require_class_indices,
     _require_device,
     _require_emb_out_dim,
@@ -63,6 +64,7 @@ from .utils import (
     _require_names,
     _require_one_device,
     _require_path,
+    _require_rows,
     _require_same_length,
     _require_size_copy,
     _require_stored_support,
@@ -578,7 +580,7 @@ class _Laplace(torch.nn.Module):
         rff), the same tensor ``EquineGP.compute_embeddings`` returns, except that a
         single unbatched example gets a batch dimension of one here. Requires
         ``set_training_params`` to have been called; ``EquineGP.forward``,
-        ``predict`` and ``calibrate_model`` check that before they call it. In
+        ``predict`` and ``calibrate_temperature`` check that before they call it. In
         training mode the rows of ``x`` (one for a 0-d or 1-D ``x``) are checked
         against ``num_data`` before the feature extractor runs.
 
@@ -1123,7 +1125,7 @@ class EquineGP(Equine):
         ``KeyboardInterrupt`` included, the error propagates and the model counts as
         untrained: its training parameters are cleared, its precision matrix is
         reset and every module is in eval mode. ``forward``, ``predict``,
-        ``calibrate_model`` and ``save`` then refuse it until ``train_model``
+        ``calibrate_temperature`` and ``save`` then refuse it until ``train_model``
         returns. The weights keep the optimizer steps taken before the error.
         """
         _positive_int(num_epochs, "num_epochs")
@@ -1330,7 +1332,7 @@ class EquineGP(Equine):
     def _mark_untrained(self) -> None:
         """
         Clear the training parameters, put every module in eval mode and reset the
-        precision matrix. ``forward``, ``predict``, ``calibrate_model`` and ``save``
+        precision matrix. ``forward``, ``predict``, ``calibrate_temperature`` and ``save``
         then refuse the model until ``train_model`` returns.
         """
         self.model.clear_training_params()
@@ -1624,112 +1626,59 @@ class EquineGP(Equine):
                 "been trained; call train_model first."
             )
 
-    @torch.inference_mode(False)
-    def calibrate_model(
-        self,
-        dataset: Dataset[Any],
-        num_calibration_epochs: int = 1,
-        calibration_lr: float = 0.01,
-        calibration_batch_size: int = 256,
+    def calibrate_temperature(
+        self, calib_x: torch.Tensor, calib_y: torch.Tensor
     ) -> None:
         """
-        Fine-tune the temperature on ``dataset``. After each optimizer step the
-        temperature is clamped to at least ``MIN_TEMPERATURE`` (1e-3).
-
-        ``train_model`` does not call this method; ``temperature`` stays at
-        ``init_temperature`` until it is called.
-        Runs with autograd on under the caller's grad or inference mode, also on
-        inputs created under it (see ``Equine``).
-
-        Calibration uses evaluation mode and restores the previous training modes.
+        Set ``temperature`` to the one from ``MIN_TEMPERATURE`` (1e-3) up at which the
+        class probabilities of ``predict`` have the lowest NLL on the given examples,
+        which should not be training examples. ``train_model`` does not call it;
+        ``temperature`` stays at ``init_temperature`` until it is called. Computes in
+        eval mode, in batches of 256 examples, and restores the previous training
+        modes.
 
         Parameters
         ----------
-        dataset : Dataset
-            A map-style pytorch ``Dataset`` (with ``__len__``) of
-            ``(input, label)`` pairs.
-        num_calibration_epochs : int, optional
-            Number of epochs to tune temperature, at least 0; 0 leaves the
-            temperature unchanged.
-        calibration_lr : float, optional
-            Learning rate for temperature optimization, a finite float above 0.
-        calibration_batch_size : int, optional
-            Batch size of the calibration data loader, a positive integer.
+        calib_x : torch.Tensor
+            The calibration examples.
+        calib_y : torch.Tensor
+            Their labels, class indices from 0 to ``num_classes - 1``.
 
         Raises
         ------
         ValueError
-            If ``num_calibration_epochs`` is not an int of at least 0 (a bool is
-            refused), ``calibration_lr`` is not a finite float above 0 or is too large
-            for the temperature's dtype (see ``utils._require_calibration_settings``),
-            ``calibration_batch_size`` is not a positive integer, ``dataset`` holds no
-            example, or the model has not been trained, before anything changes; or if
-            the labels of a batch are not 1-D or hold a label that is not a whole number
-            or not a class index (0 to ``num_classes - 1``), a batch of inputs is
-            input the model cannot use (see ``Equine``) or of one number per example,
-            or embeds to another number of rows than examples, or an epoch made the
-            temperature NaN or infinite, and the temperature is
-            then restored. If the temperature is not a floating-point tensor of shape
-            (1,) holding a finite value above 0 (see ``utils._checked_temperature``),
-            before anything changes. An ``int`` or bool ``calibration_lr`` raises it
-            under ``python -O`` only.
-        beartype.roar.BeartypeCallHintParamViolation
-            If ``num_calibration_epochs`` is not an int, or ``calibration_lr`` is
-            not a float (an ``int`` or bool included), while contracts are on.
+            If ``calib_x`` is not a tensor or ``calib_y`` not a real-valued one, they
+            hold no example or different numbers of them, the model has not been
+            trained, ``calib_y`` is not 1-D or holds a label that is not a class
+            index, ``calib_x`` is input the model cannot use (see ``Equine``) or of one
+            number per example, or its logits hold a NaN or infinite value; or if the
+            temperature is not a floating-point tensor of shape (1,) holding a finite
+            value above 0 (see ``utils._checked_temperature``). The temperature stays
+            as it was.
+
+        Warns
+        -----
+        UserWarning
+            If no temperature has the lowest NLL, because the model classifies every
+            example correctly or predicts them no better than equal probabilities do;
+            the temperature stays as it was.
         """
-        _require_calibration_settings(
-            num_calibration_epochs, calibration_lr, self.temperature.dtype
-        )
-        _positive_int(calibration_batch_size, "calibration_batch_size")
-        _require_examples_in(dataset)
-        self._require_trained_for("calibrate_model")
+        _require_calibration_examples(calib_x, calib_y)
+        self._require_trained_for("calibrate_temperature")
         _checked_temperature({"temperature": self.temperature}, "calibrate")
-
-        calibration_loader = _batch_loader(
-            dataset, calibration_batch_size, shuffle=True
-        )
-
-        temperature = self.temperature
-        # Restored if calibration raises.
-        initial_temperature = temperature.detach().clone()
-        loss_fn = torch.nn.functional.cross_entropy
-        with _eval_mode(self):
-            try:
-                temperature.requires_grad = True
-                optimizer = torch.optim.Adam([temperature], lr=calibration_lr)
-                for _ in range(num_calibration_epochs):
-                    for xs, labels in calibration_loader:
-                        _require_whole_number_labels(labels, None, "dataset labels")
-                        _require_class_indices(
-                            labels, self.num_outputs, "dataset labels"
-                        )
-                        optimizer.zero_grad()
-                        xs = self._input_to_model(xs)
-                        if xs.dim() < 2:
-                            raise ValueError(_SINGLE_NUMBERS)
-                        labels = labels.to(self.device)
-                        with torch.no_grad():
-                            logits = self.model(xs, self.support, "dataset")
-                        logits = logits / temperature
-                        loss = loss_fn(logits, labels.to(torch.long))
-                        loss.backward()
-                        optimizer.step()
-                        with torch.no_grad():
-                            temperature.clamp_(min=MIN_TEMPERATURE)
-                    if not bool(torch.isfinite(temperature).all()):
-                        raise ValueError(
-                            "The temperature became NaN or infinite: the logits of a "
-                            "batch of dataset hold NaN or infinite values, or "
-                            f"calibration_lr ({calibration_lr}) is too large. Pass "
-                            "inputs without NaN or infinite values, scaled to a "
-                            "smaller range, or a smaller calibration_lr, such as 0.01."
-                        )
-            except BaseException:
-                with torch.no_grad():
-                    temperature.copy_(initial_temperature)
-                raise
-            finally:
-                temperature.requires_grad = False
+        _require_rows(calib_x, "calib_x")
+        _require_class_indices(calib_y, self.num_outputs, "calib_y")
+        calib_x = self._input_to_model(calib_x)
+        with _eval_mode(self), torch.no_grad():
+            batches = calib_x.split(256)
+            logits = [self.model(x, self.support, "calib_x") for x in batches]
+        logits = torch.cat(logits)
+        if not bool(torch.isfinite(logits).all()):
+            raise ValueError(
+                "The logits of calib_x hold NaN or infinite values: pass calib_x "
+                "without NaN or infinite values, scaled to a smaller range."
+            )
+        _fit_temperature(self, logits, calib_y.to(torch.long))
 
     def _input_to_model(self, X: torch.Tensor) -> torch.Tensor:
         """

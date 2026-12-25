@@ -82,6 +82,21 @@
   training and model files do not change.
 
 ### Changed
+- **Temperature calibration.** Both models have
+  `calibrate_temperature(calib_x, calib_y)`, which `Equine` declares (#215).
+  One call sets the temperature at which the examples have the lowest NLL. In
+  EQUINE 0.1.8 the methods took a fixed number of small steps, so a call with
+  the default settings barely moved the temperature (from 1.00 to 1.01 on an
+  `EquineProtonet` whose best temperature was 2.5 to 3, #435), and
+  `EquineProtonet.train_model` with `use_temperature` moved it to 1.02. When the
+  model classifies every example correctly, as is common with few examples, or
+  predicts them no better than by guessing, there is no such temperature: it
+  stays as it was, with a `UserWarning`. Otherwise
+  `EquineProtonet.calibrate_temperature` also sets `use_temperature` to True;
+  without it, `predict` ignored the temperature it had fitted. Models calibrated
+  anew give different probabilities, and an `EquineGP` also different
+  `ood_scores`, which are the entropy of its probabilities; saved models keep
+  theirs.
 - **Python 3.11–3.15.** EQUINE requires Python 3.11 or later and supports
   Python 3.15 (EQUINE 0.1.8 supported 3.9 and later; 3.9 and 3.10 are end of
   life). On Python 3.15 it requires torch `>= 2.15`.
@@ -99,11 +114,10 @@
   and classifier that setuptools deprecates; building needs setuptools >= 77
   (#203).
 - **Inference entry points compute in eval mode and restore the caller's
-  mode** (#209, #179). `predict` and `update_support` on both classes,
-  `EquineGP.calibrate_model` and `EquineProtonet.calibrate_temperature` call
-  `eval()` on the model for the duration of the call and then restore the
-  mode every submodule had before it: each submodule whose class overrides
-  `train()` gets `train()` with its previous mode, which undoes what its
+  mode** (#209, #179). `predict`, `update_support` and `calibrate_temperature`
+  on both classes call `eval()` on the model for the duration of the call and
+  then restore the mode every submodule had before it: each submodule whose class
+  overrides `train()` gets `train()` with its previous mode, which undoes what its
   `train(False)` did (loralib layers with `merge_weights=True` unmerge their
   LoRA weights again and keep receiving gradients), and then every
   submodule's `training` flag is set back directly, also when a `train()` call
@@ -111,7 +125,7 @@
   in either mode and a hand-written fine-tune loop can call `predict` between
   epochs; `EquineGP.predict` after `model.train()` no longer accumulates into
   the Laplace precision matrix (which used to raise `Did not reset precision
-  matrix at start of epoch`), `EquineGP.calibrate_model` after `model.train()`
+  matrix at start of epoch`), calibrating an `EquineGP` after `model.train()`
   no longer adds the calibration batches to that matrix (EQUINE 0.1.8 added
   the first batch and raised the same error, or under `python -O` ran to the
   end with every batch added), `EquineProtonet.calibrate_temperature` after
@@ -159,8 +173,8 @@
   support set, the GP's Laplace `seen_data` counter and the covariances it
   allocates. Inputs cross to the model in one place: the arguments of
   `predict`, `forward` and `compute_embeddings`, the support stored by
-  `update_support`, and every batch of `train_model` and
-  `EquineGP.calibrate_model` are moved to the model device and, when floating
+  `update_support` and the examples of `train_model` and
+  `calibrate_temperature` are moved to the model device and, when floating
   point, cast to the model's parameter dtype (the embedding model's; for an
   `EquineGP` whose embedding has no parameters, such as `nn.Identity`, the
   Laplace head's). A float64 input to a float32 model used to raise; integer
@@ -472,14 +486,13 @@
   (#196, #213).
 - `EquineProtonet.train_model` finds the labels and each class's training
   examples once per call instead of once per episode. `EquineGP.train_model`
-  (training and validation) and `calibrate_model` read a `TensorDataset` of
-  dense tensors with at most 4 dimensions and of dtype uint8, int8 to int64,
-  float16, bfloat16, float32, float64, complex64 or complex128 one batch at
-  a time instead of one example at a time; subclasses of `TensorDataset`,
-  other tensors and other datasets keep the `DataLoader`.
-  The random draws are the same, so a seed selects the same batches, and the
-  same episodes until one draws from a large class, as described below
-  (#284).
+  (training and validation) reads a `TensorDataset` of dense tensors with at
+  most 4 dimensions and of dtype uint8, int8 to int64, float16, bfloat16,
+  float32, float64, complex64 or complex128 one batch at a time instead of one
+  example at a time; subclasses of `TensorDataset`, other tensors and other
+  datasets keep the `DataLoader`. The random draws are the same, so a seed
+  selects the same batches, and the same episodes until one draws from a large
+  class, as described below (#284).
 - With more than 16 classes, `EquineProtonet.train_model`, `update_support`
   on both classes, `generate_support` and `stratified_train_test_split` take
   each class's examples from one stable sort of the labels instead of one
@@ -567,26 +580,23 @@
   `EquineProtonet.load(path)` as an `EquineProtonet` and `EquineGP.load(path)`
   as an `EquineGP` (EQUINE 0.1.8 annotated both as returning `Equine`).
   `EquineProtonet.model` is declared as a `Protonet` instead of a
-  `torch.nn.Module`. The datasets that `EquineGP.train_model` and
-  `EquineGP.calibrate_model` take are declared as `Dataset[Any]` instead of
-  `Dataset`; they accept the same values. `Equine` declares `temperature` as a
-  `torch.Tensor`, so a type checker accepts `model.temperature.item()` on any
-  model, including one that `load_equine_model` returns (with EQUINE 0.1.8
-  pyright reported it as an error for `EquineGP` and `load_equine_model`).
-  pyright reports no errors in `src/`
-  and a 100% type-completeness score for the public API, and CI runs both
-  checks (`tox -e pyright`) (#172, #208, #233).
+  `torch.nn.Module`. The datasets that `EquineGP.train_model` takes are declared
+  as `Dataset[Any]` instead of `Dataset`; they accept the same values. `Equine`
+  declares `temperature` as a `torch.Tensor`, so a type checker accepts
+  `model.temperature.item()` on any model, including one that
+  `load_equine_model` returns (with EQUINE 0.1.8 pyright reported it as an error
+  for `EquineGP` and `load_equine_model`). pyright reports no errors in `src/`
+  and a 100% type-completeness score for the public API, and CI runs both checks
+  (`tox -e pyright`) (#172, #208, #233).
 - `generate_episode` accepts `support_size=1` (a one-shot episode;
   `EquineProtonet.train_model` still needs at least 2), and `generate_support`
   a support that takes every row of `train_x`: a `support_size` equal to the
   number of rows, or as many selected labels as rows with `support_size=1`.
   With contracts on, an icontract precondition refused both; under
   `python -O` they ran, as in EQUINE 0.1.8.
-- `EquineGP.calibrate_model(num_calibration_epochs=0)` leaves the temperature
-  unchanged, as `EquineProtonet.calibrate_temperature` does, and
-  `EquineGP.update_support` keeps every example of a class when that class is
+- `EquineGP.update_support` keeps every example of a class when that class is
   the only one in `support_y` and `support_size` is at least its count. With
-  contracts on, an icontract precondition refused both; under `python -O` they
+  contracts on, an icontract precondition refused it; under `python -O` it
   ran, as in EQUINE 0.1.8.
 - `cov_reg_type="shared"` with a UNIT covariance no longer warns
   ("reverting to epsilon regularization") at each covariance computation,
@@ -666,6 +676,10 @@
   command line prints it).
 
 ### Removed
+- `EquineGP.calibrate_model`, and the `num_calibration_epochs` and
+  `calibration_lr` parameters of `EquineProtonet.calibrate_temperature` and
+  `EquineProtonet.train_model`: call `calibrate_temperature(calib_x, calib_y)`
+  (see Changed).
 - TorchScript in model files: `save(..., allow_executable=True)`,
   `load(..., trust_executable=True)` and the `trust_executable` argument of
   `load_equine_model`. A file saved by EQUINE 0.1.x, which stores its
@@ -688,7 +702,7 @@
   the embedding model that named no argument; it now raises `ValueError` naming
   the argument and the repair. In EQUINE 0.1.8:
   - complex labels or inputs;
-  - a `batch_size` or `calibration_batch_size` of 0, or an empty `dataset`;
+  - a `batch_size` of 0, or an empty `dataset`;
   - a `device` of `"bogus"`;
   - an `EquineGP` `emb_out_dim` other than the embedding's width;
   - `calib_x` and `calib_y` of different lengths;
@@ -719,16 +733,9 @@
   - examples without a shape, such as lists or Python numbers, in
     `EquineGP.train_model` (`AttributeError`);
   - inputs of one number per example in `EquineGP.train_model` (`IndexError`)
-    and `calibrate_model` (`RuntimeError`), and a 0-d `support_y` in
-    `EquineGP.update_support` (`TypeError`; under `python -O` it was taken);
-  - a `calibration_lr` too large for the temperature's dtype (Adam's first step
-    size, `calibration_lr / (1 - 0.9)`, above the dtype's largest value), such
-    as 1e38 for float32, in `EquineGP.calibrate_model`,
-    `EquineProtonet.calibrate_temperature` and `EquineProtonet.train_model` with
-    `use_temperature` (`RuntimeError: value cannot be converted to type float
-    without overflow`, in `train_model` after training); it is refused before
-    anything changes, by `train_model` also without `use_temperature`, which
-    EQUINE 0.1.8 ran.
+    and in the calibration of an `EquineGP` (`RuntimeError`), and a 0-d
+    `support_y` in `EquineGP.update_support` (`TypeError`; under `python -O` it
+    was taken).
 
   `EquineProtonet(emb_out_dim=-1)` built a model.
 - Labels on another device than the examples they index, and not on the CPU,
@@ -817,9 +824,8 @@
   256, not 257. `EquineProtonet.train_model` and `update_support` fit floating
   labels at or above 2**63, and the model saves, loads and predicts; EQUINE
   0.1.8's `train_model` raised `OverflowError: int too big to convert`.
-- `EquineGP.calibrate_model` on inputs with NaN or infinite logits made the
-  temperature NaN; it raises `ValueError` after that epoch, naming those
-  inputs or a too large `calibration_lr` as the cause, and keeps the
+- Calibrating an `EquineGP` on inputs with NaN or infinite logits made the
+  temperature NaN; it now raises `ValueError` naming those inputs, and keeps the
   temperature.
 - `EquineGP` can be built under a float16 or bfloat16 default dtype: its random
   projection is drawn and orthonormalized in float32 and cast to the default
@@ -901,7 +907,7 @@
   model whose learning rate made the weights that large, EQUINE 0.1.8 on the
   CPU returned the model, which `save` wrote, whose `predict` raised
   icontract's `ViolationError` (under `python -O` it returned NaN probabilities
-  and OOD scores), and whose temperature `calibrate_model` set to NaN.
+  and OOD scores), and whose temperature calibration set to NaN.
 - `EquineProtonet` raises `ValueError` when a distance from an embedding to a
   prototype is NaN or infinite, naming the input (`X`, `support_x`, `calib_x`
   or the training `dataset`) and the repair: inputs without NaN or infinite
@@ -944,12 +950,9 @@
   `equine.upgrade` writes the class name (`EquineProtonet`, or `EquineGP` for
   an `EquineGP` file) in place of an empty `modelType` in a 0.1.x file, so
   `load_equine_model` loads the upgraded file.
-- `EquineProtonet.calibrate_temperature` and `EquineGP.calibrate_model` could
-  drive the temperature to zero or below with more epochs or a larger
-  learning rate, which reverses every class ranking. Both now keep it at or
-  above 1e-3, in a bfloat16 model too, whose temperature is float32. A float16
-  model's `calibration_lr` is limited by float32's largest value, the dtype of
-  its temperature.
+- Calibration could drive the temperature to zero or below with more epochs or a
+  larger learning rate, which reverses every class ranking. It now stays at or
+  above 1e-3 (#317).
 - The temperature is float32, or float64 in a float64 or complex128 model,
   whatever the model's dtype: when the model is built (also under a float16 or
   bfloat16 default dtype), after a cast such as `half()` or
@@ -971,10 +974,7 @@
   probabilities for an infinite temperature, or reversed class rankings for a
   negative one. In training mode, `EquineGP.forward` refuses a temperature that
   is not such a tensor before it adds the batch to the precision matrix.
-  `calibrate_temperature` and
-  `calibrate_model` refuse such a temperature before they start, and
-  `EquineProtonet.calibrate_temperature` refuses an epoch that makes it NaN or
-  infinite and restores it, as `EquineGP.calibrate_model` does.
+  `calibrate_temperature` refuses such a temperature before it starts.
 - With a temperature, `EquineProtonet` scored OOD on the class distance
   divided by the temperature, of the class the scaled probabilities predict,
   against outlier-score KDEs fitted on unscaled distances, so changing the
@@ -1093,12 +1093,11 @@
 - `brier_score` and `brier_skill_score` summed a float16 or bfloat16 `y_hat` in
   its dtype, so 70,000 columns of ones gave `inf` and `-inf`. They now sum it in
   float32; float32 and float64 inputs give the same results as before.
-- `EquineProtonet.train_model` and `calibrate_temperature`, and
-  `EquineGP.train_model` and `calibrate_model`, raised torch's `RuntimeError`
-  (`element 0 of tensors does not require grad`) under `torch.no_grad()` or
-  `torch.inference_mode()`. They now run with autograd on under the caller's grad
-  or inference mode, also on inputs created under it, but not on a model created
-  or loaded under `torch.inference_mode()`.
+- `train_model` and the calibration methods of both classes raised torch's
+  `RuntimeError` (`element 0 of tensors does not require grad`) under
+  `torch.no_grad()` or `torch.inference_mode()`. They now run under the caller's
+  grad or inference mode, also on inputs created under it. `train_model` does not
+  run on a model created or loaded under `torch.inference_mode()`.
 - `EquineGP.train_model` reported each validation metric accumulated over all
   epochs so far instead of for that epoch, failed when a metric was not on the
   model's device, and computed nothing when `val_metrics` was a generator. Each
@@ -1195,8 +1194,7 @@
 - An `EquineProtonet.calibrate_temperature` call that raised, or that a
   `KeyboardInterrupt` stopped, left the temperature's `requires_grad` set and,
   in a later epoch, the temperature partly calibrated. It now leaves the
-  temperature as it was, without gradients enabled, as `EquineGP.calibrate_model`
-  does.
+  temperature as it was, without gradients enabled.
 - A forward pass of a trained `EquineGP` in training mode (`model.train();
   model(x)`) added the batch to the Laplace precision matrix and `seen_data`,
   then raised `AssertionError: Did not reset precision matrix at start of
@@ -1269,10 +1267,9 @@
   `generate_episode` describe their arguments and return values, and
   `EquineGP.train_model` documents `scheduler`, `vis_support` and
   `support_size` (#208).
-- The `EquineGP.calibrate_model` docstring said `train_model` also runs it; it
-  does not, and `temperature` stays at `init_temperature` until
-  `calibrate_model` is called. The `calibration_batch_size` parameter is now
-  documented (#192).
+- The docstring of `EquineGP`'s calibration method said `train_model` also runs
+  it; it does not, and `temperature` stays at `init_temperature` until
+  `calibrate_temperature` is called (#192).
 - The `EquineGP.train_model` docstring said it takes a `TensorDataset`.
   It needs a `dataset` whose `dataset[:]` returns the inputs and labels
   (a `TensorDataset`, a `Subset` of one or a `random_split` part) (#171).
@@ -1299,20 +1296,17 @@
   infinities included). Calls that could run before and now raise include
   those merges and, under `python -O`, `train_model` and `update_support` on
   labels holding NaN (#289).
-- `EquineGP.train_model`, `calibrate_model` and `update_support` truncated
+- `EquineGP`'s training, calibration and `update_support` truncated
   labels that are not whole numbers, so labels such as 0 and 0.5 trained,
   calibrated or entered the support as one class without an error. They now
   raise `ValueError` when the labels are not 1-D or not whole numbers (NaN
-  and infinities included): `train_model` and `update_support` before the
-  model changes, `calibrate_model` at the first batch holding such a label.
-  A `calibrate_model` call that raises now leaves the temperature as it was,
-  without gradients enabled. `train_model` reads `dataset[:]` before training
-  instead of after it, so a dataset that draws random numbers when indexed
-  trains differently from the same seed. Calls that could run before and now
-  raise include those merges, NaN labels on some platforms and, under
-  `python -O`, `train_model` on 2-D labels with a `loss_fn` that accepts them
-  (#290).
-- `EquineGP.train_model` and `calibrate_model` accepted labels outside
+  and infinities included), before the model changes. `train_model` reads
+  `dataset[:]` before training instead of after it, so a dataset that draws
+  random numbers when indexed trains differently from the same seed. Calls that
+  could run before and now raise include those merges, NaN labels on some
+  platforms and, under `python -O`, `train_model` on 2-D labels with a `loss_fn`
+  that accepts them (#290).
+- `EquineGP`'s training and calibration accepted labels outside
   `[0, num_classes)`. With the default loss, rows labelled -100 were left out
   of it without an error (the default `ignore_index` of `CrossEntropyLoss`
   and `cross_entropy`). Other such labels raised `IndexError` on the CPU at
@@ -1405,7 +1399,7 @@
   not the predicted classes. The last epoch's validation metrics are computed
   after the pass; those of earlier epochs use the precision matrix of their
   own training pass. If the pass raises, the model counts as untrained:
-  `forward`, `predict`, `calibrate_model` and `save` refuse it until
+  `forward`, `predict`, `calibrate_temperature` and `save` refuse it until
   `train_model` returns. A loaded model keeps the precision matrix stored in its
   file (#307).
 - When an error or a `KeyboardInterrupt` stopped `EquineGP.train_model` in an
@@ -1413,12 +1407,12 @@
   step), the model stayed marked as trained, with every module in training
   mode and a precision matrix summed over only the batches seen before the
   error. `predict` returned OOD scores computed from that matrix, or raised an
-  error that named no repair, and `calibrate_model` raised `AssertionError:
+  error that named no repair, and calibration raised `AssertionError:
   Did not reset precision matrix at start of epoch`. Now, if anything raises
   after `train_model` has checked its arguments and moved `val_metrics` to the
   device, the model counts as untrained: its training parameters are cleared,
   its precision matrix is reset and every module is in eval mode, so
-  `forward`, `predict`, `calibrate_model` and `save` refuse it with a message
+  `forward`, `predict`, `calibrate_temperature` and `save` refuse it with a message
   that says to call `train_model`, and a `train_model` that returns repairs
   it. The weights keep the optimizer steps taken before the error.
   `vis_support=True` takes the support from `dataset[:]`
@@ -1531,12 +1525,10 @@
   - `EquineGP.train_model` with a `batch_size` larger than the dataset, such as
     the default 64 on fewer than 64 rows, trained, and the check that refuses
     to predict before an epoch's data has been seen could no longer fire;
-  - `EquineGP.calibrate_model` with a negative `num_calibration_epochs` or a
-    `calibration_lr` of 0.0 left the temperature as it was;
-  - `EquineGP.forward`, `predict` and `calibrate_model` on a model that was
+  - `EquineGP.forward`, `predict` and calibration on a model that was
     not trained raised `RuntimeError: Not seen sufficient data for precision
     matrix`, or `Did not reset precision matrix at start of epoch` after
-    adding the batch to the Laplace precision matrix (`calibrate_model`, and
+    adding the batch to the Laplace precision matrix (calibration, and
     `forward` in training mode). They now say to call `train_model` first;
   - `EquineGP.compute_prototypes` on a model without a support raised
     `RuntimeError: stack expects a non-empty TensorList`, and `get_support` on
@@ -1561,27 +1553,15 @@
   support and its embeddings, which left the old prototypes;
   `EquineProtonet.update_support` with `calib_x` and a `support_x` shorter than
   `support_y` raised `IndexError`; `EquineProtonet.get_prototypes` on a model
-  without a support raised `AttributeError`;
-  `EquineProtonet.calibrate_temperature`, and `train_model` with
-  `use_temperature`, took a negative `num_calibration_epochs` or a
-  `calibration_lr` of 0.0 as a no-op, and raised torch's `ValueError: Invalid
-  learning rate` for a negative `calibration_lr` (in `train_model`, after
-  training), leaving the temperature's `requires_grad` set; an infinite
-  `calibration_lr` set `EquineGP`'s temperature to infinity (every prediction
-  uniform) and `EquineProtonet`'s to its 1e-3 floor; and
+  without a support raised `AttributeError`; and
   `EquineProtonet.train_model` trained on 1-D inputs with `num_episodes=0`.
-  These now raise the same `ValueError` before anything changes.
-  `num_calibration_epochs` is an int of at least 0 in both classes, and a bool
-  is refused (`True` ran one epoch); `EquineProtonet.train_model` checks its
-  calibration settings whether or not `use_temperature` is set. An `int`
-  `calib_frac`, an `int` or bool `calibration_lr`, or a float
-  `num_calibration_epochs`, is a type error while contracts are on (beartype's
+  These now raise the same `ValueError` before anything changes. An `int`
+  `calib_frac` is a type error while contracts are on (beartype's
   `BeartypeCallHintParamViolation`) and `ValueError` under `python -O`.
   EQUINE 0.1.8 behaved the same, except under `python -O`:
   `EquineGP.forward` and `predict` on a model that was not trained returned
   logits or predictions after adding the batch to the precision matrix, and
-  `calibrate_model` calibrated the temperature, and with a negative or NaN
-  `calibration_lr` left the temperature's `requires_grad` set;
+  calibration ran;
   `EquineProtonet.update_support` with a `calib_frac` of at least 1.0 raised
   `RuntimeError: stack expects a non-empty TensorList`, and with 0.0 scipy's
   `ValueError`, after replacing the support; and `EquineProtonet.train_model`
@@ -1595,7 +1575,7 @@
   dtype the result is unchanged.
 - Under a non-CPU default device (`torch.set_default_device("mps")`), both
   models on `device="cpu"` or `device="mps"` (on the CPU also in float64) train,
-  calibrate (`calibrate_temperature`, `calibrate_model`), update their support,
+  calibrate, update their support,
   predict, save and load with both loaders, and `upgrade_model_file` converts a
   0.1.8 file. EQUINE creates its own tensors on a named device whatever the
   default: random draws (episodes, supports, splits, `EquineGP`'s shuffled batch
@@ -1605,7 +1585,7 @@
   is built with the same weights; its training differs, as the `DataLoader`
   draws one number per epoch from the default device's generator. Under the CPU
   default the draws and results are unchanged. In 0.1.8 under the MPS default,
-  `EquineGP.train_model` and `calibrate_model` raised `RuntimeError: Expected a
+  `EquineGP`'s training and calibration raised `RuntimeError: Expected a
   'mps:0' generator device but found 'cpu'` on either device, and with
   `device="cpu"` `EquineProtonet.train_model`, both `update_support` methods and
   both `predict` methods raised `RuntimeError` (indices or tensors on two

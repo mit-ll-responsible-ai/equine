@@ -25,16 +25,21 @@ from conftest import (
     assert_valid_prediction,
     available_devices,
     calib_frac_message,
-    epochs_message,
     labels_of_kind,
-    lr_message,
     model_state,
+    mostly_predicted_labels,
     random_dataset,
     stored_tensors,
     use_basic_embedding_model,
     use_save_load_model_tests,
 )
-from golden_data import CLASSES, FEATURES, golden_dtype, separable_dataset
+from golden_data import (
+    CLASSES,
+    FEATURES,
+    golden_dtype,
+    overlapping_dataset,
+    separable_dataset,
+)
 from hypothesis import given, settings, strategies as st
 from scipy.stats import gaussian_kde
 
@@ -313,17 +318,23 @@ def test_train_episodes(random_dataset, num_episodes, num_deep_features, kwargs)
     model = eq.EquineProtonet(embed_model, num_deep_features, **kwargs)
     before = model.temperature.item()
     assert before == 1.0, "init_temperature defaults to 1.0"
-    train_dict = model.train_model(dataset, num_episodes=num_episodes, **train_kwargs)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        train_dict = model.train_model(
+            dataset, num_episodes=num_episodes, **train_kwargs
+        )
+    after_train = model.temperature.item()
+    stays = [w for w in caught if str(w.message).startswith("The temperature stays at")]
+    assert (after_train != before) == (model.use_temperature and not stays), (
+        "train_model must calibrate or warn with use_temperature only"
+    )
 
     if model.use_temperature:
         assert "calib_x" in train_dict
         assert "calib_y" in train_dict
-        after_train = model.temperature.item()
-        assert after_train != before, "train_model(use_temperature=True) must calibrate"
         assert after_train > 0
-        model.calibrate_temperature(
-            train_dict["calib_x"], train_dict["calib_y"], 1, 0.01
-        )
+        calib_x = train_dict["calib_x"]
+        model.calibrate_temperature(calib_x, mostly_predicted_labels(model, calib_x))
         after_calibration = model.temperature.item()
         assert after_calibration != after_train, "calibrate_temperature must move it"
         assert after_calibration > 0
@@ -350,82 +361,62 @@ def test_train_episodes(random_dataset, num_episodes, num_deep_features, kwargs)
     ), "Support set is correct size"
 
 
-# The calibrated temperature of ``_float64_protonet_with_temperature(2)``,
-# pinned on the CPU with torch 2.14.1.
-_BASE_CALIBRATED_TEMPERATURE = 0.8800012564399844
-
-
-def _float64_protonet_with_temperature(
-    num_calibration_epochs: int,
-) -> eq.EquineProtonet:
-    """A ``.double()`` Protonet trained on a float64 dataset under the float32 default dtype."""
-    torch.manual_seed(0)
-    _, x, y = separable_dataset()
-    model = eq.EquineProtonet(
-        BasicEmbeddingModel(FEATURES, CLASSES),
-        CLASSES,
-        use_temperature=True,
-        init_temperature=0.9,
-    ).double()
-    model.train_model(
-        torch.utils.data.TensorDataset(x.double(), y.double()),
-        num_episodes=5,
-        calib_frac=0.2,
-        support_size=10,
-        way=3,
-        episode_size=30,
-        num_calibration_epochs=num_calibration_epochs,
-    )
-    return model
-
-
 def test_temperature_restarts_rounded_through_the_default_dtype() -> None:
     """``train_model`` restarts the temperature at ``init_temperature``.
 
     The value is rounded to the default dtype (float32 here) and then widened to the
-    buffer's: a float64 model starts calibrating from float32(0.9), not from 0.9.
+    buffer's: a float64 model with a fitted temperature, trained on data that no
+    temperature fits best, is left at float32(0.9), not at 0.9.
     """
     assert torch.get_default_dtype() == torch.float32
-    start = _float64_protonet_with_temperature(num_calibration_epochs=0).temperature
-    assert start.dtype == torch.float64
-    assert start.item() == float(torch.tensor(0.9, dtype=torch.float32))
-
-    calibrated = _float64_protonet_with_temperature(num_calibration_epochs=2)
-    torch.testing.assert_close(
-        calibrated.temperature,
-        torch.tensor([_BASE_CALIBRATED_TEMPERATURE], dtype=torch.float64),
-        atol=0,
-        rtol=0,
+    model, _, _ = quick_protonet(
+        dtype=torch.float64,
+        data=overlapping_dataset(240, seed=0),
+        use_temperature=True,
+        init_temperature=0.9,
     )
+    assert model.temperature.item() != pytest.approx(0.9)
+    _, x, y = separable_dataset()
+    with pytest.warns(UserWarning, match=r"^The temperature stays at 0\.9: "):
+        model.train_model(torch.utils.data.TensorDataset(x.double(), y), 5)
+    assert model.temperature.dtype == torch.float64
+    assert model.temperature.item() == float(torch.tensor(0.9, dtype=torch.float32))
 
 
 @pytest.mark.parametrize("value", [math.nan, 1e-40, 5e-4, 1e300, 1, True], ids=str)
 def test_train_model_refuses_an_init_temperature_the_constructor_refuses(value):
     """With use_temperature, train_model refuses an init_temperature that is NaN,
     below 1e-3, infinite in float32, an int or a bool before anything changes,
-    naming it; after ``model.init_temperature = 1.0`` it trains."""
-    model, x, y = quick_protonet(use_temperature=True)
+    naming it; after ``model.init_temperature = 1.0`` it trains, and on data that no
+    temperature fits best its temperature is 1.0."""
+    model, x, _ = quick_protonet(
+        use_temperature=True, data=overlapping_dataset(240, seed=0)
+    )
     state, expected = model_state(model), model.predict(x)
     model.init_temperature = value
-    data = torch.utils.data.TensorDataset(x, y)
+    data, _, _ = separable_dataset()
     refusal = r"^model\.init_temperature must be a float from 0\.001 .* such as 1\.0"
     with pytest.raises(
         ValueError, match=rf"{refusal}, .*; got {re.escape(repr(value))}"
     ):
-        model.train_model(data, 1, num_calibration_epochs=0)
+        model.train_model(data, 5)
     assert_model_unchanged(model, state)
     assert torch.equal(model.predict(x).classes, expected.classes)
     model.init_temperature = 1.0
-    model.train_model(data, 1, num_calibration_epochs=0)
+    with pytest.warns(UserWarning, match="^The temperature stays at 1: "):
+        model.train_model(data, 5)
     assert model.temperature.item() == 1.0
 
 
 def test_train_model_restarts_a_float16_temperature_in_float32() -> None:
-    """train_model with use_temperature restarts a temperature assigned in float16
-    from init_temperature 1e-3 in float32."""
-    model, x, y = quick_protonet(use_temperature=True, init_temperature=1e-3)
+    """train_model with use_temperature, on data that no temperature fits best,
+    restarts a temperature assigned in float16 from init_temperature 1e-3 in
+    float32."""
+    data = overlapping_dataset(240, seed=0)
+    model, _, _ = quick_protonet(use_temperature=True, init_temperature=1e-3, data=data)
     model.temperature = model.temperature.half()
-    model.train_model(torch.utils.data.TensorDataset(x, y), 1, num_calibration_epochs=0)
+    with pytest.warns(UserWarning, match=r"^The temperature stays at 0\.001: "):
+        model.train_model(separable_dataset()[0], 5)
     assert model.temperature.dtype == torch.float32
     assert model.temperature.item() == float(torch.tensor(1e-3))
 
@@ -448,7 +439,9 @@ def test_forward_equals_predict_classes(use_temperature, single) -> None:
     """In eval mode, ``model(X)`` equals ``predict(X).classes`` on a model whose
     temperature is 2.5: both divide the distances by it when ``use_temperature``
     is True, and neither does when it is False. ``model(X)`` records autograd."""
-    model, x, _ = quick_protonet(use_temperature=use_temperature)
+    model, x, _ = quick_protonet(
+        use_temperature=use_temperature, data=overlapping_dataset(240, seed=0)
+    )
     model.eval()
     with torch.no_grad():
         model.temperature.fill_(2.5)
@@ -807,23 +800,17 @@ def test_a_float16_protonet_divides_by_its_temperature_in_float32(ood_distance):
     assert_valid_prediction(model.predict(query), 1, 3)
 
 
-def test_a_float16_protonet_calibrates_a_float32_temperature() -> None:
-    """A Protonet given its support in float32 and cast to float16 calibrates its
-    float32 temperature to a finite value and predicts. Given a float16 temperature,
-    in which Adam's eps is 0, calibration is refused and restored, naming the repair;
-    following it, the model calibrates."""
-    model, _ = _float16_after_fitting()
-    x, y = _spread_classes(0.5, 40, seed=1, spacing=20.0)
-    model.calibrate_temperature(x.half(), y, 2, 0.01)
-    assert bool(torch.isfinite(model.temperature).all())
-    assert_valid_prediction(model.predict(x.half()), len(x), 3)
+def test_a_float16_protonet_calibrates_a_float16_temperature() -> None:
+    """A Protonet cast to float16 and given a float16 temperature fits it, in
+    float16, to about the temperature that the float32 model fits, and predicts."""
+    model, x, y = quick_protonet(data=overlapping_dataset(240, seed=0))
+    model.calibrate_temperature(x, y)
+    expected = model.temperature.half()
+    model.half()
     model.temperature = torch.ones(1, dtype=torch.float16)
-    with pytest.raises(ValueError, match=r"model\.temperature\.float\(\)\.$"):
-        model.calibrate_temperature(x.half(), y, 2, 0.01)
-    assert torch.equal(model.temperature, torch.ones(1, dtype=torch.float16))
-    model.temperature = model.temperature.float()
-    model.calibrate_temperature(x.half(), y, 2, 0.01)
-    assert bool(torch.isfinite(model.temperature).all())
+    model.calibrate_temperature(x.half(), y)
+    torch.testing.assert_close(model.temperature, expected, rtol=0.05, atol=0)
+    assert_valid_prediction(model.predict(x.half()), len(x), CLASSES)
 
 
 @pytest.mark.parametrize("device", available_devices())
@@ -1474,7 +1461,7 @@ def test_a_setting_assigned_after_the_fit_is_refused_until_refit(
     naming it and no other setting, and write nothing; with the fitted value back the
     model predicts as it did after the fit, and refitted with the new value it saves a
     file that holds the value and predicts as it does."""
-    trained, x, y = quick_protonet(**options)
+    trained, x, y = quick_protonet(data=overlapping_dataset(240, seed=0), **options)
     trained.save(str(tmp_path / "fitted.eq"))
     model = eq.load_equine_model(str(tmp_path / "fitted.eq"))
     data = torch.utils.data.TensorDataset(x, y)
@@ -1550,7 +1537,7 @@ def test_a_setting_the_fit_does_not_depend_on_is_accepted_after_it(
     leave the fitted covariances and KDEs valid: assigned after the fit, the model
     predicts the OOD scores it predicted before and saves a file that holds the value
     and predicts as the model."""
-    model, x, _ = quick_protonet(**options)
+    model, x, _ = quick_protonet(data=overlapping_dataset(240, seed=0), **options)
     before = model.predict(x)
     setattr(model, name, value)
     assert torch.equal(model.predict(x).ood_scores, before.ood_scores)
@@ -2075,9 +2062,10 @@ class _FlatRows(torch.nn.Module):
 
 
 def _one_feature_dataset(rows: bool) -> torch.utils.data.TensorDataset:
-    """The first feature of ``separable_dataset``: 1-D, or one column per row."""
-    _, x, y = separable_dataset()
-    feature = x[:, 0] + 3 * y
+    """The first feature of ``overlapping_dataset`` plus the label: 1-D, or one
+    column per row."""
+    x, y = overlapping_dataset(120, seed=0)
+    feature = x[:, 0] + y
     return torch.utils.data.TensorDataset(
         feature.unsqueeze(1) if rows else feature, y.float()
     )
@@ -2094,16 +2082,14 @@ def _labels_on_meta(dataset):
     return torch.utils.data.TensorDataset(x, y.to("meta"))
 
 
+_OVERLAPPING = torch.utils.data.TensorDataset(*overlapping_dataset(240, seed=0))
+
+
 def _with_temperature() -> tuple[eq.EquineProtonet, torch.utils.data.TensorDataset]:
     model = eq.EquineProtonet(
         BasicEmbeddingModel(FEATURES, CLASSES), CLASSES, use_temperature=True
     )
-    return model, separable_dataset()[0]
-
-
-def _without_temperature() -> tuple[eq.EquineProtonet, torch.utils.data.TensorDataset]:
-    model = eq.EquineProtonet(BasicEmbeddingModel(FEATURES, CLASSES), CLASSES)
-    return model, separable_dataset()[0]
+    return model, _OVERLAPPING
 
 
 def _one_feature_model() -> tuple[eq.EquineProtonet, torch.utils.data.TensorDataset]:
@@ -2130,33 +2116,6 @@ _ONE_FEATURE_MESSAGE = (
             )
             for value in (1.5, 1.0, 0.0, -0.25, math.nan)
         ],
-        *[
-            pytest.param(
-                _with_temperature,
-                {"num_calibration_epochs": value},
-                epochs_message(shown),
-                {"num_calibration_epochs": 1},
-                id=f"num_calibration_epochs={value}",
-            )
-            for value, shown in ((-1, "int -1"), (True, "bool"))
-        ],
-        *[
-            pytest.param(
-                _with_temperature,
-                {"calibration_lr": value},
-                lr_message(value),
-                {"calibration_lr": 0.01},
-                id=f"calibration_lr={value}",
-            )
-            for value in (0.0, -0.01, math.nan, math.inf)
-        ],
-        pytest.param(
-            _without_temperature,
-            {"calibration_lr": -0.01},
-            lr_message(-0.01),
-            {"calibration_lr": 0.01},
-            id="calibration_lr=-0.01-without-use_temperature",
-        ),
         *[
             pytest.param(
                 _one_feature_model,
@@ -2192,19 +2151,19 @@ _ONE_FEATURE_MESSAGE = (
         *[
             pytest.param(
                 _with_temperature,
-                {"dataset": _one_class(separable_dataset()[0]), "num_episodes": n},
+                {"dataset": _one_class(_OVERLAPPING), "num_episodes": n},
                 "dataset must hold at least 2 classes, got 1",
-                {"dataset": separable_dataset()[0]},
+                {"dataset": _OVERLAPPING},
                 id=f"one-class-num_episodes={n}",
             )
             for n in (0, 1)
         ],
         pytest.param(
             _with_temperature,
-            {"dataset": _labels_on_meta(separable_dataset()[0])},
+            {"dataset": _labels_on_meta(_OVERLAPPING)},
             "dataset labels (meta) and dataset inputs (cpu) are on different devices; "
             "put dataset labels on cpu.",
-            {"dataset": separable_dataset()[0]},
+            {"dataset": _OVERLAPPING},
             id="dataset-labels-on-another-device",
         ),
     ],
@@ -2224,8 +2183,6 @@ def test_train_model_refuses_bad_input(build, changes, message, repair) -> None:
         "support_size": 5,
         "way": 3,
         "episode_size": 30,
-        "num_calibration_epochs": 1,
-        "calibration_lr": 0.01,
         **changes,
     }
     before = model_state(model)
@@ -2243,14 +2200,6 @@ def test_train_model_refuses_bad_input(build, changes, message, repair) -> None:
 _WRONG_NUMBER_TYPES = [
     ({"calib_frac": 0}, "int-calib_frac-0", calib_frac_message(0)),
     ({"calib_frac": 1}, "int-calib_frac-1", calib_frac_message(1)),
-    ({"calibration_lr": 0}, "int-calibration_lr-0", lr_message(0)),
-    ({"calibration_lr": 1}, "int-calibration_lr-1", lr_message(1)),
-    ({"calibration_lr": True}, "bool-calibration_lr", lr_message(True)),
-    (
-        {"num_calibration_epochs": 1.0},
-        "float-num_calibration_epochs",
-        epochs_message("float"),
-    ),
 ]
 
 
@@ -2282,10 +2231,9 @@ _WRONG_NUMBER_TYPES = [
     ],
 )
 def test_train_model_refuses_a_wrong_number_type(changes, error, message) -> None:
-    """An int ``calib_frac``, an int or bool ``calibration_lr``, or a float
-    ``num_calibration_epochs``, is a type error while contracts are on and a
-    ``ValueError`` under python -O; the model is left as it was, and the values the
-    message asks for train it."""
+    """An int ``calib_frac`` is a type error while contracts are on and a
+    ``ValueError`` under python -O; the model is left as it was, and the value the
+    message asks for trains it."""
     torch.manual_seed(0)
     model, dataset = _with_temperature()
     args = {
@@ -2295,8 +2243,6 @@ def test_train_model_refuses_a_wrong_number_type(changes, error, message) -> Non
         "support_size": 5,
         "way": 3,
         "episode_size": 30,
-        "num_calibration_epochs": 1,
-        "calibration_lr": 0.01,
     }
     before = model_state(model)
     rng = torch.get_rng_state()
@@ -2307,94 +2253,6 @@ def test_train_model_refuses_a_wrong_number_type(changes, error, message) -> Non
 
     model.train_model(**args)
     assert list(model.get_support()) == list(range(CLASSES))
-
-
-@pytest.mark.parametrize(
-    ("changes", "message", "repair"),
-    [
-        *[
-            pytest.param(
-                {"num_calibration_epochs": value},
-                epochs_message(shown),
-                {"num_calibration_epochs": 1},
-                id=f"num_calibration_epochs={value}",
-            )
-            for value, shown in ((-1, "int -1"), (True, "bool"))
-        ],
-        *[
-            pytest.param(
-                {"calibration_lr": value},
-                lr_message(value),
-                {"calibration_lr": 0.01},
-                id=f"calibration_lr={value}",
-            )
-            for value in (0.0, -0.01, math.nan, math.inf)
-        ],
-    ],
-)
-def test_calibrate_temperature_refuses_bad_input(changes, message, repair) -> None:
-    """Each refusal names the argument and leaves the model as it was, the
-    temperature and its ``requires_grad`` included; the call its message asks for
-    calibrates the temperature."""
-    model, x, y = quick_protonet()
-    with torch.no_grad():
-        model.temperature.fill_(0.5)
-    args = {"num_calibration_epochs": 1, "calibration_lr": 0.01, **changes}
-    before = model_state(model)
-    with pytest.raises(ValueError, match=re.escape(message)):
-        model.calibrate_temperature(x, y, **args)
-    assert_model_unchanged(model, before)
-
-    args.update(repair)
-    model.calibrate_temperature(x, y, **args)
-    assert model.temperature.item() != 0.5
-    assert not model.temperature.requires_grad
-
-
-@pytest.mark.parametrize(
-    ("changes", "error", "message"),
-    [
-        *[
-            pytest.param(
-                changes,
-                BeartypeCallHintParamViolation,
-                None,
-                marks=pytest.mark.contracts,
-                id=f"{name}-contracts-on",
-            )
-            for changes, name, _ in _WRONG_NUMBER_TYPES[2:]
-        ],
-        *[
-            pytest.param(
-                changes,
-                ValueError,
-                message,
-                marks=pytest.mark.skipif(
-                    __debug__, reason="beartype refuses the wrong type first"
-                ),
-                id=f"{name}-python-O",
-            )
-            for changes, name, message in _WRONG_NUMBER_TYPES[2:]
-        ],
-    ],
-)
-def test_calibrate_temperature_refuses_a_wrong_number_type(
-    changes, error, message
-) -> None:
-    """An int or bool ``calibration_lr`` or a float ``num_calibration_epochs`` is a
-    type error while contracts are on and a ``ValueError`` under python -O; the model
-    is left as it was, and the values the message asks for calibrate the
-    temperature."""
-    model, x, y = quick_protonet()
-    with torch.no_grad():
-        model.temperature.fill_(0.5)
-    before = model_state(model)
-    with pytest.raises(error, match=None if message is None else re.escape(message)):
-        model.calibrate_temperature(x, y, **changes)
-    assert_model_unchanged(model, before)
-
-    model.calibrate_temperature(x, y, num_calibration_epochs=1, calibration_lr=0.01)
-    assert model.temperature.item() != 0.5
 
 
 _REFUSED_CLASS_1 = (
@@ -2951,7 +2809,8 @@ def test_calibrate_temperature_rejects_a_label_outside_the_support() -> None:
 
 def test_calibrate_temperature_targets_the_column_of_a_float16_label_exactly() -> None:
     """A float16 ``calib_y`` of 2052 targets class 2052's column, as an int64 one
-    does, not that of class 2051, which float16 rounds to 2052."""
+    does, not that of class 2051, which float16 rounds to 2052: both fit the same
+    temperature on two rows near class 2052's and one nearer to class 2051's."""
     x = torch.tensor([[0.0], [1.0], [10.0], [11.0]])
     y = torch.tensor([2051, 2051, 2052, 2052])
     temperatures = []
@@ -2961,13 +2820,11 @@ def test_calibrate_temperature_targets_the_column_of_a_float16_label_exactly() -
         )
         model.update_support(x, y, calib_x=x + 0.2, calib_y=y)
         model.calibrate_temperature(
-            torch.tensor([[10.5], [10.4], [10.6]]),
+            torch.tensor([[10.5], [10.4], [4.0]]),
             torch.full((3,), 2052, dtype=dtype),
-            num_calibration_epochs=5,
-            calibration_lr=0.1,
         )
         temperatures.append(model.temperature.item())
-    assert temperatures[0] == temperatures[1]
+    assert temperatures[0] == temperatures[1] != 1.0
 
 
 @pytest.mark.parametrize("classes", [2, 20])
@@ -3056,8 +2913,9 @@ def test_generate_model_summary_of_labels_from_zero_matches_the_plain_metrics() 
 
 
 def test_a_reordered_support_maps_columns_in_the_summary_and_temperature() -> None:
-    reference, x, _ = quick_protonet(labels=(0, 1, 2), use_temperature=True)
-    model, _, y = quick_protonet(labels=(0, 1, 2), use_temperature=True)
+    options = {"use_temperature": True, "data": overlapping_dataset(240, seed=0)}
+    reference, x, _ = quick_protonet(labels=(0, 1, 2), **options)
+    model, _, y = quick_protonet(labels=(0, 1, 2), **options)
     support = model.get_support()
     with torch.no_grad():
         model.model.update_support(
@@ -3067,8 +2925,10 @@ def test_a_reordered_support_maps_columns_in_the_summary_and_temperature() -> No
     predicted_labels = torch.tensor([2, 0, 1])[out.classes.argmax(dim=1)]
     summary = eq.utils.generate_model_summary(model, out, predicted_labels)
     assert summary["accuracy"] == pytest.approx(1.0)
-    reference.calibrate_temperature(x, y, num_calibration_epochs=3)
-    model.calibrate_temperature(x, y, num_calibration_epochs=3)
+    fitted = model.temperature.item()
+    reference.calibrate_temperature(x, y)
+    model.calibrate_temperature(x, y)
+    assert model.temperature.item() != fitted
     torch.testing.assert_close(model.temperature, reference.temperature)
 
 
@@ -3091,24 +2951,6 @@ def test_calibrate_temperature_needs_a_support() -> None:
     )
     with pytest.raises(ValueError, match="No support examples found"):
         model.calibrate_temperature(x[:10], y[:10].float())
-
-
-def test_calibrate_temperature_restores_the_temperature_when_a_later_epoch_raises():
-    model, x, y = quick_protonet()
-    calls = []
-
-    def interrupt_the_second_epoch(*_):
-        calls.append(None)
-        if len(calls) == 2:
-            raise KeyboardInterrupt
-
-    model.model.register_forward_hook(interrupt_the_second_epoch)
-    with torch.no_grad():
-        model.temperature.fill_(0.5)
-    with pytest.raises(KeyboardInterrupt):
-        model.calibrate_temperature(x, y, num_calibration_epochs=2, calibration_lr=0.1)
-    assert model.temperature.item() == 0.5
-    assert not model.temperature.requires_grad
 
 
 def _hand_ood_distances(**kwargs) -> list[float]:
@@ -3188,7 +3030,9 @@ def test_the_temperature_scales_the_class_probabilities_and_not_the_ood_scores(
     temperature changes the class probabilities, and the OOD scores of either
     statistic, relative or not, are the same bits as at a temperature of 1 and
     without ``use_temperature``."""
-    model, x, _ = quick_protonet(use_temperature=True, **kwargs)
+    model, x, _ = quick_protonet(
+        use_temperature=True, data=overlapping_dataset(240, seed=0), **kwargs
+    )
     if temperature is not None:
         model.temperature.fill_(temperature)
     scaled = model.predict(x)

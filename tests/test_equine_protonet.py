@@ -566,7 +566,7 @@ def _spread_classes(
     return x, y.float()
 
 
-_FULL = dict.fromkeys(["cov_type", "pred_cov_type", "ood_cov_type"], eq.CovType.FULL)
+_FULL = dict.fromkeys(["cov_type", "pred_cov_type"], eq.CovType.FULL)
 
 
 @pytest.mark.parametrize("device", available_devices())
@@ -666,54 +666,42 @@ def _assert_refit_predicts_as_fitted_in(
 
 @pytest.mark.parametrize("device", available_devices())
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=str)
-@pytest.mark.parametrize(
-    "options",
-    [_FULL, {"ood_cov_type": eq.CovType.FULL}],
-    ids=["full", "full-ood-only"],
-)
-def test_a_full_protonet_cast_after_fitting_names_the_refit(
-    device, dtype, options
-) -> None:
-    """A Protonet with a FULL class or OOD covariance, given its support in float32
-    and cast to float16 or bfloat16, refuses to predict with a ValueError naming its
+def test_a_full_protonet_cast_after_fitting_names_the_refit(device, dtype) -> None:
+    """A Protonet with a FULL class covariance, given its support in float32 and cast
+    to float16 or bfloat16, refuses to predict with a ValueError naming its
     half-precision covariances and update_support after casting; given its own
     support again by update_support, it predicts as a model cast before it was given
     that support."""
-    model, calib_x, calib_y = _cast_after_fitting(device, dtype, 1.0, **options)
+    model, calib_x, calib_y = _cast_after_fitting(device, dtype, 1.0, **_FULL)
     queries, _ = _spread_classes(1.0, 5, seed=2)
     cause = re.escape(f"The covariances are {dtype}, as after casting a fitted model")
     with pytest.raises(ValueError, match=f"^{cause}.*{_REFIT_AFTER_CAST}\\.$"):
         model.predict(queries.to(dtype))
     _assert_refit_predicts_as_fitted_in(
-        dtype, model, calib_x, calib_y, queries, **options
+        dtype, model, calib_x, calib_y, queries, **_FULL
     )
-
-
-_FULL_OOD = {"ood_cov_type": eq.CovType.FULL}
 
 
 @pytest.mark.parametrize("device", available_devices())
 @pytest.mark.parametrize(
-    "dtype, std, options",
+    "dtype, std",
     [
-        pytest.param(torch.float16, 1.0, _FULL, id="float16-full"),
-        pytest.param(torch.bfloat16, 1.0, _FULL, id="bfloat16-full"),
-        pytest.param(torch.float16, 1.0, _FULL_OOD, id="float16-full-ood-only"),
-        pytest.param(torch.bfloat16, 1.0, _FULL_OOD, id="bfloat16-full-ood-only"),
-        pytest.param(torch.float16, 1000.0, _FULL, id="float16-full-overflow"),
+        pytest.param(torch.float16, 1.0, id="float16-full"),
+        pytest.param(torch.bfloat16, 1.0, id="bfloat16-full"),
+        pytest.param(torch.float16, 1000.0, id="float16-full-overflow"),
     ],
 )
 def test_a_full_protonet_cast_to_half_and_back_names_the_refit(
-    device, dtype, std, options
+    device, dtype, std
 ) -> None:
-    """A Protonet with a FULL class or OOD covariance, given its support in float32
-    and cast to float16 or bfloat16 and back to float32, holds float32 covariances
-    rounded to the half dtype (overflowed to infinity in float16 at standard deviation
-    1000). It refuses to predict with a ValueError naming the rounding and
+    """A Protonet with a FULL class covariance, given its support in float32 and cast
+    to float16 or bfloat16 and back to float32, holds float32 covariances rounded to
+    the half dtype (overflowed to infinity in float16 at standard deviation 1000).
+    It refuses to predict with a ValueError naming the rounding and
     update_support after casting, and so does a deep copy moved to the CPU and cast to
     float64; an update_support that raises leaves it refusing. Given its own support
     again by update_support, it predicts as a float32 model given that support."""
-    model, calib_x, calib_y = _cast_after_fitting(device, dtype, std, **options)
+    model, calib_x, calib_y = _cast_after_fitting(device, dtype, std, **_FULL)
     model.float()
     queries, _ = _spread_classes(std, 5, seed=2)
     cause = re.escape(
@@ -732,7 +720,7 @@ def test_a_full_protonet_cast_to_half_and_back_names_the_refit(
     with pytest.raises(ValueError, match=refused):
         model.predict(queries)
     _assert_refit_predicts_as_fitted_in(
-        torch.float32, model, calib_x, calib_y, queries, **options
+        torch.float32, model, calib_x, calib_y, queries, **_FULL
     )
 
 
@@ -900,11 +888,12 @@ _NOT_FINITE_COVARIANCE = (
 
 
 def _fit_on(x, y, device, dtype, cov_type, calib=None):
-    """A Protonet on an identity ``Linear(4, 4)`` with ``cov_type`` for prediction
-    and OOD, cast to ``dtype``, and a call that gives it ``x`` (or the examples
-    passed) as its support, calibrated on ``calib`` (default: the support)."""
-    options = {"pred_cov_type": cov_type, "ood_cov_type": cov_type}
-    model = eq.EquineProtonet(_identity_linear(), 4, device=device, **options)
+    """A Protonet on an identity ``Linear(4, 4)`` with ``cov_type`` for prediction,
+    cast to ``dtype``, and a call that gives it ``x`` (or the examples passed) as its
+    support, calibrated on ``calib`` (default: the support)."""
+    model = eq.EquineProtonet(
+        _identity_linear(), 4, device=device, pred_cov_type=cov_type
+    )
     model.to(dtype)
 
     def fit(support_x=x):
@@ -1171,27 +1160,24 @@ def test_a_nan_in_support_x_split_by_calib_frac_is_named_as_support_x() -> None:
     model.update_support(x, y, calib_frac=0.5)
 
 
-def _two_equal_features() -> tuple[torch.Tensor, torch.Tensor]:
-    """20 examples of each of 3 classes whose first two of 4 features are equal, and
-    their float labels."""
+def _eight_equal_features() -> tuple[torch.Tensor, torch.Tensor]:
+    """20 examples of each of 3 classes whose first eight of 9 features are equal,
+    and their float labels."""
     gen = torch.Generator().manual_seed(1)
     y = torch.arange(3).repeat_interleave(20).float()
-    a = torch.randn(60, 1, generator=gen) + 3 * y[:, None]
-    return torch.cat([a, a, torch.randn(60, 2, generator=gen)], dim=1), y
-
-
-_FAR_ALONG_EQUAL_FEATURES = torch.tensor([1e17, -1e17])
+    equal = torch.randn(60, 1, generator=gen).expand(-1, 8)
+    return torch.cat([equal, torch.randn(60, 1, generator=gen) + 3 * y[:, None]], 1), y
 
 
 def test_a_calib_x_row_whose_ood_distance_overflows_is_named_as_calib_x() -> None:
-    """A calib_x row 1e17 from the support along the direction in which two equal
-    support features leave the FULL global covariance only its epsilon: its class
-    distances are finite and its OOD distance overflows float32. update_support
+    """A calib_x row whose eight equal features are 1.2e19: its squared distances are
+    finite in the FULL class covariances, which hold the features' correlation, and
+    overflow float32 in the DIAGONAL covariance of the support. update_support
     refuses it naming calib_x, and accepts the calibration set without it."""
-    x, y = _two_equal_features()
+    x, y = _eight_equal_features()
     refused = x.clone()
-    refused[0, :2] = _FAR_ALONG_EQUAL_FEATURES
-    model = eq.EquineProtonet(torch.nn.Identity(), 4, ood_cov_type=eq.CovType.FULL)
+    refused[0, :8] = 1.2e19
+    model = eq.EquineProtonet(torch.nn.Identity(), 9, pred_cov_type=eq.CovType.FULL)
     with pytest.raises(ValueError, match="the embeddings of calib_x or of the support"):
         model.update_support(x, y, calib_x=refused, calib_y=y)
     model.update_support(x, y, calib_x=x, calib_y=y)
@@ -1205,15 +1191,15 @@ def test_a_dataset_calibration_row_whose_ood_distance_overflows_is_named_as_data
 ):
     """train_model under a seed takes the calibration split that
     stratified_train_test_split draws for the labels under that seed. A row of that
-    split 1e17 from the others along the direction of two equal features refuses
-    naming dataset; the dataset without it trains."""
-    x, y = _two_equal_features()
+    split whose eight equal features are 1.2e19 refuses naming dataset; the dataset
+    without it trains."""
+    x, y = _eight_equal_features()
     torch.manual_seed(0)
     rows = torch.arange(60.0)[:, None]
     calib_rows = eq.utils.stratified_train_test_split(rows, y, test_size=0.2)[1]
     refused = x.clone()
-    refused[int(calib_rows[0, 0]), :2] = _FAR_ALONG_EQUAL_FEATURES
-    model = eq.EquineProtonet(torch.nn.Identity(), 4, ood_cov_type=eq.CovType.FULL)
+    refused[int(calib_rows[0, 0]), :8] = 1.2e19
+    model = eq.EquineProtonet(torch.nn.Identity(), 9, pred_cov_type=eq.CovType.FULL)
 
     def train(rows):
         torch.manual_seed(0)
@@ -4097,7 +4083,7 @@ def test_a_query_of_another_rank_that_the_embedding_reads_predicts() -> None:
         linear.predict(x.unsqueeze(-1))
 
 
-@pytest.mark.parametrize("name", ["cov_type", "pred_cov_type", "ood_cov_type"])
+@pytest.mark.parametrize("name", ["cov_type", "pred_cov_type"])
 def test_a_cov_type_that_is_not_a_member_is_refused_naming_its_conversion(name) -> None:
     """The constructor, the cov_type setter and the two covariance helpers refuse a
     value that is not a CovType member: beartype while contracts are on, and under

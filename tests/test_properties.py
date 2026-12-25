@@ -315,7 +315,6 @@ def lists(elements, size, **options):
 LABELS = lists(st.integers(-9, 99), CLASSES, unique=True)
 COVARIANCES = {
     "pred_cov_type": st.sampled_from(eq.CovType),
-    "ood_cov_type": st.sampled_from(eq.CovType),
     "cov_reg_type": st.sampled_from(["epsilon", "shared"]),
     "ood_distance": st.sampled_from(["rmd_sq", "rmd_sqrt"]),
     "relative_mahal": st.booleans(),
@@ -340,7 +339,7 @@ OPTIONS = {
     **PROTONET_OPTIONS,
 }
 # Settings of the inner Protonet that a caller assigns after construction.
-ASSIGNED = [("pred_cov_type", UNIT), ("ood_cov_type", FULL), ("cov_reg_type", "shared")]
+ASSIGNED = [("pred_cov_type", UNIT), ("cov_reg_type", "shared")]
 ASSIGNED = st.none() | st.sampled_from([*ASSIGNED, ("epsilon", 0.5)])
 # A NaN or infinity and the index of the floating-point tensor it goes into (of
 # the GP's Laplace module, precision and the feature extractor's weights excluded,
@@ -529,7 +528,6 @@ def test_save_refuses_a_fault(kind, options, assigned, refit, untrained, fault):
 ROUND_TRIP = {
     "int8-buffer-at-128": ("protonet", {"steps": [128, 128]}, None, False, False, None),
     "unit-pred-cov-type": ("protonet", {}, ("pred_cov_type", UNIT), False, False, None),
-    "full-ood-cov-type": ("protonet", {}, ("ood_cov_type", FULL), False, False, None),
     "unit-pred-cov-type-pooled-kde": (
         "protonet",
         {"min_kde_samples": 5},
@@ -1295,7 +1293,7 @@ def test_reference(kind, options, seed, rows, dtype):
     dist = distances(emb, [g.mean(0) for g in groups], covs, inner.epsilon)
     close(out.classes, np.exp(-dist) / np.exp(-dist).sum(1, keepdims=True))
     pooled = [np.concatenate(groups)]
-    spread = covariances(pooled, inner.ood_cov_type, False, inner.epsilon)
+    spread = covariances(pooled, DIAGONAL, False, inner.epsilon)
     null = distances(emb, [pooled[0].mean(0)], spread, inner.epsilon)[:, 0]
     statistic = dist.min(1)
     if options["relative_mahal"]:

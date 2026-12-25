@@ -1,10 +1,9 @@
 # Copyright 2024, MASSACHUSETTS INSTITUTE OF TECHNOLOGY
 # Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
 # SPDX-License-Identifier: MIT
-"""EquineProtonet's pred_cov_type and ood_cov_type: prediction, OOD scores and
-save/load (UNIT accepts one-example classes); the loader's checks of cov_reg_type;
-an explicit calibration set for update_support; and pooled outlier-score KDEs for
-sparse classes (min_kde_samples)."""
+"""EquineProtonet's pred_cov_type: prediction and save/load (UNIT accepts one-example
+classes); the loader's checks of cov_reg_type; an explicit calibration set for
+update_support; and pooled outlier-score KDEs for sparse classes (min_kde_samples)."""
 
 import pickle
 
@@ -38,33 +37,24 @@ def _identity_embedding():
     return IdentityEmbedding()
 
 
-def _heads(trained, x, y, option):
-    """Heads on ``trained``'s embedding, one per covariance type for ``option``,
-    given the same support."""
-    heads = {}
-    for cov in (CovType.DIAGONAL, CovType.UNIT):
-        torch.manual_seed(0)
-        heads[cov] = eq.EquineProtonet(
-            trained.embedding_model, CLASSES, **{option: cov}
-        )
-        heads[cov].update_support(x, y, calib_frac=0.2)
-        heads[cov].eval()
-    return heads
-
-
-def test_a_default_model_saves_neither_covariance_type(tmp_path) -> None:
+def test_a_default_model_saves_no_covariance_setting(tmp_path) -> None:
     model, _, _ = quick_protonet()
     path = str(tmp_path / "m.eq")
     model.save(path)
     settings = _model_file.read(path)["settings"]
     assert "pred_cov_type" not in settings
-    assert "ood_cov_type" not in settings
     assert "cov_reg_type" not in settings
 
 
 def test_unit_covariance_changes_predictions() -> None:
     trained, x, y = quick_protonet()
-    heads = _heads(trained, x, y, "pred_cov_type")
+    heads = {}
+    for cov in (CovType.DIAGONAL, CovType.UNIT):
+        torch.manual_seed(0)
+        heads[cov] = eq.EquineProtonet(
+            trained.embedding_model, CLASSES, pred_cov_type=cov
+        )
+        heads[cov].update_support(x, y, calib_frac=0.2)
     diag, unit = (
         heads[CovType.DIAGONAL].model.covariance,
         heads[CovType.UNIT].model.covariance,
@@ -76,29 +66,15 @@ def test_unit_covariance_changes_predictions() -> None:
     assert not torch.allclose(probs[CovType.DIAGONAL], probs[CovType.UNIT], atol=1e-4)
 
 
-def test_ood_covariance_type_sets_the_global_moments() -> None:
-    trained, x, y = quick_protonet()
-    heads = _heads(trained, x, y, "ood_cov_type")
-    diag, unit = (
-        heads[CovType.DIAGONAL].model.global_covariance,
-        heads[CovType.UNIT].model.global_covariance,
-    )
-    assert torch.all(unit == unit.flatten()[0])
-    assert not torch.all(diag == diag.flatten()[0])
-    scores = {cov: head.predict(x).ood_scores for cov, head in heads.items()}
-    assert not torch.allclose(scores[CovType.DIAGONAL], scores[CovType.UNIT])
-
-
-def test_a_pickle_without_covariance_types_restores_the_defaults() -> None:
+def test_a_pickle_without_pred_cov_type_restores_the_default() -> None:
     model, x, y = quick_protonet()
-    del model.model.__dict__["pred_cov_type"], model.model.__dict__["ood_cov_type"]
+    del model.model.__dict__["pred_cov_type"]
     restored = pickle.loads(pickle.dumps(model))
     assert restored.pred_cov_type == CovType.DIAGONAL
-    assert restored.ood_cov_type == CovType.DIAGONAL
     restored.update_support(x, y, calib_frac=0.2)
 
 
-@pytest.mark.parametrize("key", ["cov_type", "pred_cov_type", "ood_cov_type"])
+@pytest.mark.parametrize("key", ["cov_type", "pred_cov_type"])
 def test_load_refuses_a_covariance_type_and_says_how_to_repair(tmp_path, key) -> None:
     model, _, _ = quick_protonet()
     path = str(tmp_path / "m.eq")
@@ -448,7 +424,6 @@ def test_unit_covariance_accepts_single_example_classes(tmp_path) -> None:
         _identity_embedding(),
         emb_out_dim=x.shape[1],
         pred_cov_type=CovType.UNIT,
-        ood_cov_type=CovType.UNIT,
         min_kde_samples=5,
     )
     model.update_support(x, y, calib_x=x, calib_y=y)
@@ -702,7 +677,7 @@ class _PositionShift(torch.nn.Module):
             torch.float64,
             13,
             lambda: BasicEmbeddingModel(FEATURES, CLASSES),
-            {"pred_cov_type": CovType.FULL, "ood_cov_type": CovType.FULL},
+            {"pred_cov_type": CovType.FULL},
         ),
         (torch.float32, 0, _PositionShift, {}),
     ],

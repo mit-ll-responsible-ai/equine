@@ -222,6 +222,11 @@ class Equine(torch.nn.Module, ABC):
     ``torch.inference_mode()``, also on inputs created under it. A model created or
     loaded under ``torch.inference_mode()`` holds inference tensors, and on it
     ``train_model`` raises torch's ``RuntimeError``.
+
+    ``train_model`` runs the embedding model in training mode, except each submodule
+    that has parameters, none of them with ``requires_grad``: it runs in eval mode
+    with everything in it, so that its BatchNorm statistics stay as they are and its
+    dropout is off.
     """
 
     temperature: torch.Tensor
@@ -247,6 +252,17 @@ class Equine(torch.nn.Module, ABC):
         self.embedding_model.to(device)
         self.feature_names = feature_names
         self.label_names = label_names
+
+    def _train_unfrozen(self) -> None:
+        """
+        Put the model in training mode, except each submodule of the embedding model
+        that has parameters and none with ``requires_grad``.
+        """
+        self.train()
+        for module in self.embedding_model.modules():
+            trainable = [p.requires_grad for p in module.parameters()]
+            if trainable and not any(trainable):
+                module.eval()
 
     def _apply(
         self, fn: Callable[[torch.Tensor], torch.Tensor], recurse: bool = True

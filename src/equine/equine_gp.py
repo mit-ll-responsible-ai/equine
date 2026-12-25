@@ -1102,7 +1102,8 @@ class EquineGP(Equine):
         Notes
         -----
         Training and eval mode are toggled on this wrapper, which propagates to the
-        inner module. The model is left in eval mode, ready to predict.
+        inner module; frozen submodules of the embedding model stay in eval mode (see
+        ``Equine``). The model is left in eval mode, ready to predict.
         Runs with autograd on under the caller's grad or inference mode, also on
         inputs created under it (see ``Equine``).
 
@@ -1241,7 +1242,7 @@ class EquineGP(Equine):
         try:
             train_loss: list[float] = []
             for epoch in tqdm(range(num_epochs)):
-                self.train()  # wrapper and inner module together
+                self._train_unfrozen()  # wrapper and inner module together
                 self.model.reset_precision_matrix()
                 epoch_loss = torch.zeros((), dtype=torch.float32, device=self.device)
                 num_batches = 0

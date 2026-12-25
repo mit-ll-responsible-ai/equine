@@ -1047,6 +1047,11 @@
   0.1.8 to the embedding's output width, with a note; 0.1.x predicted with
   diagonal covariances, which an `emb_out_dim` of 1 broadcast to the same
   values, so the predictions do not change.
+- `train_model` of both classes changed the frozen layers of an embedding model:
+  every layer ran in training mode, so BatchNorm statistics and the vectors of
+  spectral normalization were updated and dropout was applied (#447). A submodule
+  of the embedding model that has parameters, none of them with `requires_grad`,
+  now runs in eval mode during training, with everything in it.
 - Opening an untrusted `.eq` file could execute arbitrary code (#168).
 - Saved files could contain the training rows that the support examples were
   sliced from, not just the support examples themselves. Support tensors are

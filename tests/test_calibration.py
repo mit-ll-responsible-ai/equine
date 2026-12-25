@@ -91,6 +91,19 @@ def test_calibration_without_a_best_temperature_keeps_it_and_warns(
     assert_model_unchanged(model, before)
 
 
+def test_a_far_example_that_is_classified_correctly_does_not_move_the_fit() -> None:
+    """Its NLL is 0 at every temperature near the best one."""
+    model, _, _ = quick_protonet(data=overlapping_dataset(240, seed=0))
+    x, y = overlapping_dataset(300, seed=1)
+    model.calibrate_temperature(x, y)
+    fitted = model.temperature.item()
+    far = x[:1] * 1e16
+    label = model.predict(far).classes.argmax(1)
+    model.temperature.fill_(1.0)
+    model.calibrate_temperature(torch.cat([x, far]), torch.cat([y, label]))
+    assert model.temperature.item() == pytest.approx(fitted, rel=1e-6)
+
+
 @_BOTH
 def test_calibration_embeds_each_example_once(build) -> None:
     model, _, _ = build(data=overlapping_dataset(240, seed=0))

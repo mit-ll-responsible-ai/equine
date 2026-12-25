@@ -1548,7 +1548,7 @@ class EquineProtonet(Equine):
             int, tuple[tuple[bytes, bytes, float], _OutlierGrid]
         ] = {}
         self.model_summary: dict[str, Any] = dict()
-        self.use_temperature = use_temperature
+        self.use_temperature: bool = use_temperature
         self.init_temperature = init_temperature
         self.register_buffer("temperature", _initial_temperature(self.init_temperature))
 

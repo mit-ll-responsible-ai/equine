@@ -955,8 +955,10 @@ def _best_temperature(
     the logits predict the columns no better than equal probabilities do.
     """
     logits = logits.detach().cpu().to(torch.float64)
+    # Each row's largest logit is 0 from here on, which leaves its softmax as it was.
+    logits = logits - logits.amax(dim=1, keepdim=True)
     labelled = logits.gather(1, columns.cpu()[:, None]).mean()
-    if not logits.mean() < labelled < logits.amax(dim=1, keepdim=True).mean():
+    if not logits.mean() < labelled < 0:
         return None
 
     def expected(log_temperature: float) -> torch.Tensor:

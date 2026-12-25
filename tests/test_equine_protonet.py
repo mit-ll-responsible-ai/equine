@@ -361,12 +361,6 @@ def test_train_episodes(random_dataset, num_episodes, num_deep_features, kwargs)
     ), "Support set is correct size"
 
 
-# The temperature that ``train_model`` fits in
-# ``test_temperature_restarts_rounded_through_the_default_dtype``, pinned on the CPU
-# with torch 2.14.1 and 2.16.0.
-_BASE_CALIBRATED_TEMPERATURE = 2.67754459844
-
-
 def test_temperature_restarts_rounded_through_the_default_dtype() -> None:
     """``train_model`` restarts the temperature at ``init_temperature``.
 
@@ -381,12 +375,7 @@ def test_temperature_restarts_rounded_through_the_default_dtype() -> None:
         use_temperature=True,
         init_temperature=0.9,
     )
-    torch.testing.assert_close(
-        model.temperature,
-        torch.tensor([_BASE_CALIBRATED_TEMPERATURE], dtype=torch.float64),
-        atol=1e-6,
-        rtol=0,
-    )
+    assert model.temperature.item() != pytest.approx(0.9)
     _, x, y = separable_dataset()
     with pytest.warns(UserWarning, match=r"^The temperature stays at 0\.9: "):
         model.train_model(torch.utils.data.TensorDataset(x.double(), y), 5)

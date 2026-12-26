@@ -479,7 +479,6 @@ class Protonet(torch.nn.Module):
         epsilon: float,
         device: str = "cpu",
         pred_cov_type: CovType | None = None,
-        ood_cov_type: CovType | None = None,
     ) -> None:
         """
         Protonet class constructor.
@@ -503,10 +502,6 @@ class Protonet(torch.nn.Module):
         pred_cov_type : CovType, optional
             Covariance of the class distances in eval mode; None selects the module
             default ``PRED_COV_TYPE`` (DIAGONAL).
-        ood_cov_type : CovType, optional
-            Covariance of the distance to the global mean in the relative
-            Mahalanobis OOD score; None selects the module default ``OOD_COV_TYPE``
-            (DIAGONAL).
         """
         super().__init__()
         self.embedding_model = embedding_model
@@ -516,9 +511,6 @@ class Protonet(torch.nn.Module):
         self.emb_out_dim = emb_out_dim
         self.pred_cov_type: CovType = (
             PRED_COV_TYPE if pred_cov_type is None else pred_cov_type
-        )
-        self.ood_cov_type: CovType = (
-            OOD_COV_TYPE if ood_cov_type is None else ood_cov_type
         )
         self.to(device)
         self.device = device
@@ -542,12 +534,11 @@ class Protonet(torch.nn.Module):
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         """
-        Restore a pickled Protonet; a pickle without ``pred_cov_type`` or
-        ``ood_cov_type`` uses the module default for it. An ``epsilon`` the setter
-        takes is stored as the ``float`` it stores; any other is kept.
+        Restore a pickled Protonet; a pickle without ``pred_cov_type`` uses the
+        module default for it. An ``epsilon`` the setter takes is stored as the
+        ``float`` it stores; any other is kept.
         """
         state.setdefault("pred_cov_type", PRED_COV_TYPE)
-        state.setdefault("ood_cov_type", OOD_COV_TYPE)
         with contextlib.suppress(ValueError):
             state["epsilon"] = _require_epsilon(state.get("epsilon"), "epsilon", "")
         super().__setstate__(state)
@@ -560,22 +551,19 @@ class Protonet(torch.nn.Module):
 
         ``to``, ``cpu``, ``cuda`` and the dtype casts call it. Moving the model moves
         every tensor the Protonet keeps and updates its ``device`` (see
-        ``equine._apply_to_stored_tensors``). When a FULL ``covariance`` or
-        ``global_covariance`` is float16 or bfloat16 before or after ``fn``, the
-        Protonet records that dtype as ``_covariances_rounded_to`` unless it already
-        holds a record; ``compute_distance`` refuses FULL covariances while the record
-        is held, and ``update_support`` removes it. It casts in ``_cast_keeping_fit``.
+        ``equine._apply_to_stored_tensors``). When a FULL ``covariance`` is float16 or
+        bfloat16 before ``fn``, the Protonet records that dtype as
+        ``_covariances_rounded_to`` unless it already holds a record;
+        ``compute_distance`` refuses FULL covariances while the record is held, and
+        ``update_support`` removes it. It casts in ``_cast_keeping_fit``.
         """
-        stored = ("covariance", "global_covariance")
-        held = [self.__dict__.get(name) for name in stored]
+        cov = self.__dict__.get("covariance")
+        if isinstance(cov, torch.Tensor) and cov.dim() == 3:
+            if cov.dtype in (torch.float16, torch.bfloat16):
+                self.__dict__.setdefault("_covariances_rounded_to", cov.dtype)
         with self._cast_keeping_fit():
             super()._apply(fn, recurse)
             _apply_to_stored_tensors(self, fn, recurse)
-        held += [self.__dict__.get(name) for name in stored]
-        for cov in held:
-            if isinstance(cov, torch.Tensor) and cov.dim() == 3:
-                if cov.dtype in (torch.float16, torch.bfloat16):
-                    self.__dict__.setdefault("_covariances_rounded_to", cov.dtype)
         return self
 
     @contextlib.contextmanager
@@ -1288,10 +1276,10 @@ class Protonet(torch.nn.Module):
         """Method to calculate the global moments of the support embeddings for use in OOD score generation"""
         embeddings = torch.cat(list(self.support_embeddings.values()))
         self.global_covariance = torch.unsqueeze(
-            self.compute_covariance_by_type(self.ood_cov_type, embeddings), dim=0
+            self.compute_covariance_by_type(OOD_COV_TYPE, embeddings), dim=0
         )
         self.global_covariance: torch.Tensor = self.regularize_covariance(
-            OrderedDict({0: self.global_covariance}), self.ood_cov_type, "epsilon"
+            OrderedDict({0: self.global_covariance}), OOD_COV_TYPE, "epsilon"
         )[0]
         self.global_mean: torch.Tensor = torch.mean(embeddings, dim=0)
 
@@ -1391,7 +1379,6 @@ class EquineProtonet(Equine):
         label_names: list[str] | None = None,
         ood_distance: str = "rmd_sqrt",
         pred_cov_type: CovType | None = None,
-        ood_cov_type: CovType | None = None,
         min_kde_samples: int | None = None,
         cov_reg_type: str | None = None,
     ) -> None:
@@ -1400,12 +1387,12 @@ class EquineProtonet(Equine):
 
         After a fit (``train_model``, ``update_support`` or ``load``), assigning a new
         value to ``relative_mahal``, to ``ood_distance`` with ``relative_mahal``, or to
-        the ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` or (unless
-        ``pred_cov_type`` is UNIT) ``cov_reg_type`` of ``model.model`` (which
-        ``model.epsilon`` and ``model.cov_reg_type`` set) makes ``forward``,
-        ``predict``, ``calibrate_temperature`` and ``save`` raise ``ValueError``
-        naming the setting, until ``update_support`` or ``train_model`` refits the
-        covariances and outlier-score KDEs or the fitted value is assigned back.
+        the ``pred_cov_type``, ``epsilon`` or (unless ``pred_cov_type`` is UNIT)
+        ``cov_reg_type`` of ``model.model`` (which ``model.epsilon`` and
+        ``model.cov_reg_type`` set) makes ``forward``, ``predict``,
+        ``calibrate_temperature`` and ``save`` raise ``ValueError`` naming the
+        setting, until ``update_support`` or ``train_model`` refits the covariances
+        and outlier-score KDEs or the fitted value is assigned back.
 
         Parameters
         ----------
@@ -1420,6 +1407,13 @@ class EquineProtonet(Equine):
             The type of covariance to use when training the protonet [UNIT, DIAG, FULL], by default CovType.UNIT.
         relative_mahal : bool, optional
             Use relative mahalanobis distance for OOD calculations. If false, uses standard mahalanobis distance instead, by default True.
+            The relative distance subtracts the distance to the mean of the support
+            embeddings, in their DIAGONAL covariance, from the class distance, so
+            along a direction in which the subtracted distance grows faster, examples
+            score as less unusual the farther they are; a UNIT ``pred_cov_type`` is
+            the most prone to it. Whether True or False is better depends on the
+            data: compare them on examples known to be OOD, or on a class left out
+            of training.
         use_temperature : bool, optional
             Whether to use temperature scaling after training, by default False.
         init_temperature : float, optional
@@ -1447,15 +1441,6 @@ class EquineProtonet(Equine):
             Covariance of the class distances at prediction time; None selects the
             module default ``PRED_COV_TYPE`` (DIAGONAL). UNIT uses Euclidean
             distances and accepts classes with a single support example.
-        ood_cov_type : CovType, optional
-            Covariance of the distance to the global mean in the relative
-            Mahalanobis OOD score; None selects the module default ``OOD_COV_TYPE``
-            (DIAGONAL). The score subtracts this distance from the class distance, so
-            along a direction in which this one grows faster, examples score as less
-            unusual the farther they are. A UNIT ``pred_cov_type``, or a DIAGONAL one
-            with a FULL ``ood_cov_type``, is the most prone to it. The best pair
-            depends on the data: compare them on examples known to be OOD, or on a
-            class left out of training. ``relative_mahal=False`` subtracts nothing.
         min_kde_samples : int, optional
             None (the default) fits one outlier-score KDE per class and refuses a
             class with fewer than 2 calibration examples or with OOD distances that
@@ -1500,9 +1485,9 @@ class EquineProtonet(Equine):
             ``label_names`` is not None or a list of strings, ``emb_out_dim`` is not
             a positive integer, ``relative_mahal`` or ``use_temperature`` is not True
             or False,
-            or ``cov_type``, ``pred_cov_type`` or ``ood_cov_type`` is not a
-            ``CovType`` member (beartype refuses these first unless Python runs
-            with ``-O``). If ``ood_distance`` is not ``"rmd_sq"`` or ``"rmd_sqrt"``, or
+            or ``cov_type`` or ``pred_cov_type`` is not a ``CovType`` member
+            (beartype refuses these first unless Python runs with ``-O``). If
+            ``ood_distance`` is not ``"rmd_sq"`` or ``"rmd_sqrt"``, or
             ``min_kde_samples`` is not None or an int of at least 1 (a bool is
             refused), the rule ``load`` applies to a model file. If
             ``cov_reg_type`` is not None, ``"epsilon"`` or ``"shared"`` (beartype
@@ -1517,12 +1502,8 @@ class EquineProtonet(Equine):
         _require_instance(relative_mahal, bool, "relative_mahal", "True or False")
         _require_instance(use_temperature, bool, "use_temperature", "True or False")
         _require_cov_type(cov_type)
-        for value, name in (
-            (pred_cov_type, "pred_cov_type"),
-            (ood_cov_type, "ood_cov_type"),
-        ):
-            if value is not None:
-                _require_cov_type(value, name)
+        if pred_cov_type is not None:
+            _require_cov_type(pred_cov_type, "pred_cov_type")
         if min_kde_samples is not None:
             _positive_int(min_kde_samples, "min_kde_samples")
         _require_ood_distance(ood_distance)
@@ -1560,7 +1541,6 @@ class EquineProtonet(Equine):
             DEFAULT_EPSILON,
             device=device,
             pred_cov_type=pred_cov_type,
-            ood_cov_type=ood_cov_type,
         )
         # Moves the temperature buffer onto the model's device.
         self.to(self.device)
@@ -1569,11 +1549,6 @@ class EquineProtonet(Equine):
     def pred_cov_type(self) -> CovType:
         """The covariance of the class distances at prediction time. Read-only."""
         return self.model.pred_cov_type
-
-    @property
-    def ood_cov_type(self) -> CovType:
-        """The covariance of the distance to the global mean in the OOD score. Read-only."""
-        return self.model.ood_cov_type
 
     @property
     def cov_type(self) -> CovType:
@@ -2052,8 +2027,8 @@ class EquineProtonet(Equine):
         """
         Each setting the covariances and outlier-score KDEs depend on, by name, as its
         value and the part of it the fit uses: ``relative_mahal``, ``ood_distance``
-        with it, and the ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` and (unless
-        ``pred_cov_type`` is UNIT) ``cov_reg_type`` of the model's ``Protonet``.
+        with it, and the ``pred_cov_type``, ``epsilon`` and (unless ``pred_cov_type``
+        is UNIT) ``cov_reg_type`` of the model's ``Protonet``.
         """
         model, mahal = self.model, self.relative_mahal
         unit = model.pred_cov_type == CovType.UNIT
@@ -2061,7 +2036,6 @@ class EquineProtonet(Equine):
             "relative_mahal": (mahal, mahal),
             "ood_distance": (self.ood_distance, mahal and self.ood_distance),
             "model.model.pred_cov_type": (model.pred_cov_type, model.pred_cov_type),
-            "model.model.ood_cov_type": (model.ood_cov_type, model.ood_cov_type),
             "model.model.cov_reg_type": (
                 model.cov_reg_type,
                 "epsilon" if unit else model._cov_reg_type_for(model.pred_cov_type),
@@ -2478,7 +2452,7 @@ class EquineProtonet(Equine):
             setting was assigned after the fit (see ``__init__``), its embeddings or
             their distances to the prototypes hold a NaN or infinite value, a
             support label has no outlier-score KDE, or a covariance it reads (of
-            ``pred_cov_type``, and of ``ood_cov_type`` with ``relative_mahal``) holds a
+            ``pred_cov_type``, and of the support with ``relative_mahal``) holds a
             NaN or infinite value or is a float16 or bfloat16 FULL one, as after
             casting a fitted model, or a FULL one a cast of the fitted model rounded
             to float16 or bfloat16 (see ``Protonet.compute_distance``).
@@ -2861,12 +2835,10 @@ class EquineProtonet(Equine):
             "ood_distance": self.ood_distance,
             "device": self.device,
         }
-        # pred_cov_type, ood_cov_type and epsilon are written only when not the
-        # default, and cov_reg_type when it is not None or pred_cov_type is FULL.
+        # pred_cov_type and epsilon are written only when not the default, and
+        # cov_reg_type when it is not None or pred_cov_type is FULL.
         if self.model.pred_cov_type != PRED_COV_TYPE:
             model_settings["pred_cov_type"] = self.model.pred_cov_type.value
-        if self.model.ood_cov_type != OOD_COV_TYPE:
-            model_settings["ood_cov_type"] = self.model.ood_cov_type.value
         full = self.model.pred_cov_type == CovType.FULL
         if self.model.cov_reg_type is not None or full:
             model_settings["cov_reg_type"] = self.model.cov_reg_type
@@ -3068,7 +3040,7 @@ class EquineProtonet(Equine):
         _positive_int(
             settings.get("emb_out_dim"), "Model file's settings['emb_out_dim']"
         )
-        for key in ("cov_type", "pred_cov_type", "ood_cov_type"):
+        for key in ("cov_type", "pred_cov_type"):
             if key not in settings:
                 continue
             cov_type = settings[key]

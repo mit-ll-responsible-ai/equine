@@ -3,14 +3,12 @@
 ## Unreleased
 
 ### Added
-- **`EquineProtonet(pred_cov_type=, ood_cov_type=)`**: the covariance type
-  of the class distances at prediction and of the distance to the support
-  mean in the relative-Mahalanobis OOD score, which 0.1.8 fixed at DIAGONAL
-  (`None` keeps DIAGONAL). Saved only when not the default. The best pair
-  depends on the data, and some can score OOD examples as less unusual than the
-  test set: of 126 models trained on the toy and VNAT data, the OOD AUROC fell
-  below 0.5 on 85 with DIAGONAL and FULL, on 45 or more with a UNIT
-  `pred_cov_type`, and on at most 4 with any other pair (#349).
+- **`EquineProtonet(pred_cov_type=)`**: the covariance type of the class
+  distances at prediction, which 0.1.8 fixed at DIAGONAL (`None` keeps
+  DIAGONAL). Saved only when not the default. With `relative_mahal`, UNIT can
+  score OOD examples as less unusual than the test set: of 126 models trained on
+  the toy and VNAT data with the default model head and `ood_distance`, the OOD
+  AUROC fell below 0.5 on 54 with UNIT and on none with DIAGONAL or FULL (#349).
 - **`update_support(calib_x=, calib_y=)`**: an explicit calibration set for
   the outlier scores, so the whole support is kept and the split is
   reproducible. Keyword-only; both or neither. Each class takes the rows of
@@ -194,17 +192,16 @@
   from a CUDA host). A dtype cast of a fitted `EquineProtonet` casts its
   covariances too, so a model cast to float16 or bfloat16 computes its
   distances and returns its probabilities in that dtype. Its `predict` raises
-  `ValueError` when its `pred_cov_type`, or with `relative_mahal` its
-  `ood_cov_type`, is FULL (`forward` and `calibrate_temperature` when its
-  `pred_cov_type` is), also after a later cast back to float32 or a move to
+  `ValueError` when its `pred_cov_type` is FULL (as do `forward` and
+  `calibrate_temperature`), also after a later cast back to float32 or a move to
   another device, when a float16 squared distance overflows, or when the
   cast overflowed a covariance (a variance above a narrower dtype's largest
   value, 65504 in float16, also after casting back to float32), naming the
   repair: `update_support` after the cast, which rebuilds the covariances
   from the cast model's embeddings (`train_model` rebuilds them too). Over
   1,000 random models (a random `Linear` embedding) with a FULL
-  `pred_cov_type` per dtype and `ood_cov_type` (CPU and MPS), every model
-  cast to float16 or bfloat16 and back to float32 raises it; after
+  `pred_cov_type` per dtype (CPU and MPS), every model cast to float16 or
+  bfloat16 and back to float32 raises it; after
   `update_support` with its own support, its probabilities lie at most
   0.020 (float16) or 0.058 (bfloat16) from the float32 model's, and up to
   0.0033 or 0.014 at the 99th percentile, against at most 0.13 or 0.46, and
@@ -464,8 +461,8 @@
   (EQUINE 0.1.8 did not, so the loaded model used 1e-05).
 - After a fit (`train_model`, `update_support` or `load`), assigning a new
   value to `relative_mahal`, to `ood_distance` with `relative_mahal`, or to the
-  `pred_cov_type`, `ood_cov_type`, `epsilon` or (unless `pred_cov_type` is
-  UNIT) `cov_reg_type` of `model.model` (also through `model.epsilon` and
+  `pred_cov_type`, `epsilon` or (unless `pred_cov_type` is UNIT)
+  `cov_reg_type` of `model.model` (also through `model.epsilon` and
   `model.cov_reg_type`) makes `EquineProtonet.forward`, `predict`,
   `calibrate_temperature` and `save` raise `ValueError` naming the setting,
   until `update_support` or `train_model` refits the covariances and
@@ -747,7 +744,7 @@
   `update_support` methods. So do `x` and `cov` on two devices in
   `mahalanobis_distance_nosq`, and a full `cov` on another device than
   `X_embed` in `Protonet.compute_distance`, which `predict` calls with a FULL
-  `pred_cov_type` or `ood_cov_type`; with torch 2.14.1 on MPS, the triangular
+  `pred_cov_type`; with torch 2.14.1 on MPS, the triangular
   solve both use ends the process with a segmentation fault when given tensors
   on two devices. EQUINE 0.1.8 raised torch's `RuntimeError` for each
   (`EquineGP.train_model` after training). Labels
@@ -838,8 +835,8 @@
   own dtype. EQUINE 0.1.8 raised `RuntimeError: expected m1 and m2 to have the
   same dtype` at the first batch. A float64 embedding's output is rounded to a
   float32 head's dtype; `model.double()` computes in float64 throughout.
-- An `EquineProtonet` builds its covariances (each class's and the global
-  DIAGONAL or FULL covariance, the UNIT covariance, the epsilon regularization
+- An `EquineProtonet` builds its covariances (each class's UNIT, DIAGONAL or
+  FULL covariance, the global DIAGONAL covariance, the epsilon regularization
   and the pooled `"shared"` covariance) in the dtype that its support
   embeddings' dtype and float32 promote to, not in the default dtype, and
   computes its distances in the dtype that the embeddings and the covariance
@@ -854,8 +851,8 @@
   given its support in that dtype computes its distances in float32 and
   returns float32 probabilities and OOD scores under any default dtype, as
   under the float32 default.
-- A float16 or bfloat16 `EquineProtonet` with a FULL covariance (`cov_type`,
-  `pred_cov_type` or `ood_cov_type`) trains and predicts on the CPU and on
+- A float16 or bfloat16 `EquineProtonet` with a FULL covariance (`cov_type`
+  or `pred_cov_type`) trains and predicts on the CPU and on
   MPS. A float16 one trains and predicts where (n - 1) times a class's
   variance, a squared distance, or a prototype's difference from an example,
   exceeds 65504, float16's largest value (96 support examples of standard
@@ -1086,8 +1083,7 @@
   narrower dtype that rounded it) raises `torch.linalg.LinAlgError` naming
   those causes and the repairs: `model.epsilon` set to a positive value, and
   `update_support` after a cast. Predictions use the jitter with a FULL
-  `pred_cov_type` or `ood_cov_type`; with the default DIAGONAL ones they are
-  unchanged.
+  `pred_cov_type`; with the default DIAGONAL one they are unchanged.
 - `generate_model_metrics` and `generate_model_summary` passed the true labels
   and the predictions to torchmetrics in the wrong order, so `accuracy` was
   wrong and `confusionMatrix` was transposed. `confusionMatrix` has one row per
@@ -1440,8 +1436,8 @@
   probabilities' dtype, and the jitter takes the dtype the precision matrix is
   inverted in (float64 or wider, float32 on MPS), so `predict` gives the same
   results under every default (#296).
-- Under `python -O`, `EquineProtonet` accepted a `cov_type`, `pred_cov_type` or
-  `ood_cov_type` that is not a `CovType` member, such as the string `"full"`,
+- Under `python -O`, `EquineProtonet` accepted a `cov_type` or `pred_cov_type`
+  that is not a `CovType` member, such as the string `"full"`,
   and `train_model` then raised `ValueError` without a message. The
   constructor, the `cov_type` setter and the inner `Protonet`'s
   `compute_covariance_by_type` and `regularize_covariance` now raise

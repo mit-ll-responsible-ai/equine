@@ -1055,17 +1055,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#equine.equine_protonet.EquineProtonet.ood_cov_type" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        ood_cov_type
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#equine.equine_protonet.EquineProtonet.ood_distance" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1791,17 +1780,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#equine.equine_protonet.EquineProtonet.ood_cov_type" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        ood_cov_type
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#equine.equine_protonet.EquineProtonet.ood_distance" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2320,7 +2298,19 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1371</span>
+                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1359</span>
+<span class="normal">1360</span>
+<span class="normal">1361</span>
+<span class="normal">1362</span>
+<span class="normal">1363</span>
+<span class="normal">1364</span>
+<span class="normal">1365</span>
+<span class="normal">1366</span>
+<span class="normal">1367</span>
+<span class="normal">1368</span>
+<span class="normal">1369</span>
+<span class="normal">1370</span>
+<span class="normal">1371</span>
 <span class="normal">1372</span>
 <span class="normal">1373</span>
 <span class="normal">1374</span>
@@ -4088,35 +4078,7 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="normal">3136</span>
 <span class="normal">3137</span>
 <span class="normal">3138</span>
-<span class="normal">3139</span>
-<span class="normal">3140</span>
-<span class="normal">3141</span>
-<span class="normal">3142</span>
-<span class="normal">3143</span>
-<span class="normal">3144</span>
-<span class="normal">3145</span>
-<span class="normal">3146</span>
-<span class="normal">3147</span>
-<span class="normal">3148</span>
-<span class="normal">3149</span>
-<span class="normal">3150</span>
-<span class="normal">3151</span>
-<span class="normal">3152</span>
-<span class="normal">3153</span>
-<span class="normal">3154</span>
-<span class="normal">3155</span>
-<span class="normal">3156</span>
-<span class="normal">3157</span>
-<span class="normal">3158</span>
-<span class="normal">3159</span>
-<span class="normal">3160</span>
-<span class="normal">3161</span>
-<span class="normal">3162</span>
-<span class="normal">3163</span>
-<span class="normal">3164</span>
-<span class="normal">3165</span>
-<span class="normal">3166</span>
-<span class="normal">3167</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@beartype</span>
+<span class="normal">3139</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@beartype</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">EquineProtonet</span><span class="p">(</span><span class="n">Equine</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    A class representing an EQUINE model that utilizes protonets and (optionally) relative Mahalanobis distances</span>
@@ -4139,7 +4101,6 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
         <span class="n">label_names</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">ood_distance</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"rmd_sqrt"</span><span class="p">,</span>
         <span class="n">pred_cov_type</span><span class="p">:</span> <span class="n">CovType</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">ood_cov_type</span><span class="p">:</span> <span class="n">CovType</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">min_kde_samples</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">cov_reg_type</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -4148,12 +4109,12 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 
 <span class="sd">        After a fit (``train_model``, ``update_support`` or ``load``), assigning a new</span>
 <span class="sd">        value to ``relative_mahal``, to ``ood_distance`` with ``relative_mahal``, or to</span>
-<span class="sd">        the ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` or (unless</span>
-<span class="sd">        ``pred_cov_type`` is UNIT) ``cov_reg_type`` of ``model.model`` (which</span>
-<span class="sd">        ``model.epsilon`` and ``model.cov_reg_type`` set) makes ``forward``,</span>
-<span class="sd">        ``predict``, ``calibrate_temperature`` and ``save`` raise ``ValueError``</span>
-<span class="sd">        naming the setting, until ``update_support`` or ``train_model`` refits the</span>
-<span class="sd">        covariances and outlier-score KDEs or the fitted value is assigned back.</span>
+<span class="sd">        the ``pred_cov_type``, ``epsilon`` or (unless ``pred_cov_type`` is UNIT)</span>
+<span class="sd">        ``cov_reg_type`` of ``model.model`` (which ``model.epsilon`` and</span>
+<span class="sd">        ``model.cov_reg_type`` set) makes ``forward``, ``predict``,</span>
+<span class="sd">        ``calibrate_temperature`` and ``save`` raise ``ValueError`` naming the</span>
+<span class="sd">        setting, until ``update_support`` or ``train_model`` refits the covariances</span>
+<span class="sd">        and outlier-score KDEs or the fitted value is assigned back.</span>
 
 <span class="sd">        Parameters</span>
 <span class="sd">        ----------</span>
@@ -4168,6 +4129,13 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="sd">            The type of covariance to use when training the protonet [UNIT, DIAG, FULL], by default CovType.UNIT.</span>
 <span class="sd">        relative_mahal : bool, optional</span>
 <span class="sd">            Use relative mahalanobis distance for OOD calculations. If false, uses standard mahalanobis distance instead, by default True.</span>
+<span class="sd">            The relative distance subtracts the distance to the mean of the support</span>
+<span class="sd">            embeddings, in their DIAGONAL covariance, from the class distance, so</span>
+<span class="sd">            along a direction in which the subtracted distance grows faster, examples</span>
+<span class="sd">            score as less unusual the farther they are; a UNIT ``pred_cov_type`` is</span>
+<span class="sd">            the most prone to it. Whether True or False is better depends on the</span>
+<span class="sd">            data: compare them on examples known to be OOD, or on a class left out</span>
+<span class="sd">            of training.</span>
 <span class="sd">        use_temperature : bool, optional</span>
 <span class="sd">            Whether to use temperature scaling after training, by default False.</span>
 <span class="sd">        init_temperature : float, optional</span>
@@ -4195,15 +4163,6 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="sd">            Covariance of the class distances at prediction time; None selects the</span>
 <span class="sd">            module default ``PRED_COV_TYPE`` (DIAGONAL). UNIT uses Euclidean</span>
 <span class="sd">            distances and accepts classes with a single support example.</span>
-<span class="sd">        ood_cov_type : CovType, optional</span>
-<span class="sd">            Covariance of the distance to the global mean in the relative</span>
-<span class="sd">            Mahalanobis OOD score; None selects the module default ``OOD_COV_TYPE``</span>
-<span class="sd">            (DIAGONAL). The score subtracts this distance from the class distance, so</span>
-<span class="sd">            along a direction in which this one grows faster, examples score as less</span>
-<span class="sd">            unusual the farther they are. A UNIT ``pred_cov_type``, or a DIAGONAL one</span>
-<span class="sd">            with a FULL ``ood_cov_type``, is the most prone to it. The best pair</span>
-<span class="sd">            depends on the data: compare them on examples known to be OOD, or on a</span>
-<span class="sd">            class left out of training. ``relative_mahal=False`` subtracts nothing.</span>
 <span class="sd">        min_kde_samples : int, optional</span>
 <span class="sd">            None (the default) fits one outlier-score KDE per class and refuses a</span>
 <span class="sd">            class with fewer than 2 calibration examples or with OOD distances that</span>
@@ -4248,9 +4207,9 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="sd">            ``label_names`` is not None or a list of strings, ``emb_out_dim`` is not</span>
 <span class="sd">            a positive integer, ``relative_mahal`` or ``use_temperature`` is not True</span>
 <span class="sd">            or False,</span>
-<span class="sd">            or ``cov_type``, ``pred_cov_type`` or ``ood_cov_type`` is not a</span>
-<span class="sd">            ``CovType`` member (beartype refuses these first unless Python runs</span>
-<span class="sd">            with ``-O``). If ``ood_distance`` is not ``"rmd_sq"`` or ``"rmd_sqrt"``, or</span>
+<span class="sd">            or ``cov_type`` or ``pred_cov_type`` is not a ``CovType`` member</span>
+<span class="sd">            (beartype refuses these first unless Python runs with ``-O``). If</span>
+<span class="sd">            ``ood_distance`` is not ``"rmd_sq"`` or ``"rmd_sqrt"``, or</span>
 <span class="sd">            ``min_kde_samples`` is not None or an int of at least 1 (a bool is</span>
 <span class="sd">            refused), the rule ``load`` applies to a model file. If</span>
 <span class="sd">            ``cov_reg_type`` is not None, ``"epsilon"`` or ``"shared"`` (beartype</span>
@@ -4265,12 +4224,8 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
         <span class="n">_require_instance</span><span class="p">(</span><span class="n">relative_mahal</span><span class="p">,</span> <span class="nb">bool</span><span class="p">,</span> <span class="s2">"relative_mahal"</span><span class="p">,</span> <span class="s2">"True or False"</span><span class="p">)</span>
         <span class="n">_require_instance</span><span class="p">(</span><span class="n">use_temperature</span><span class="p">,</span> <span class="nb">bool</span><span class="p">,</span> <span class="s2">"use_temperature"</span><span class="p">,</span> <span class="s2">"True or False"</span><span class="p">)</span>
         <span class="n">_require_cov_type</span><span class="p">(</span><span class="n">cov_type</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">value</span><span class="p">,</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span>
-            <span class="p">(</span><span class="n">pred_cov_type</span><span class="p">,</span> <span class="s2">"pred_cov_type"</span><span class="p">),</span>
-            <span class="p">(</span><span class="n">ood_cov_type</span><span class="p">,</span> <span class="s2">"ood_cov_type"</span><span class="p">),</span>
-        <span class="p">):</span>
-            <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="n">_require_cov_type</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">pred_cov_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">_require_cov_type</span><span class="p">(</span><span class="n">pred_cov_type</span><span class="p">,</span> <span class="s2">"pred_cov_type"</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">min_kde_samples</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">_positive_int</span><span class="p">(</span><span class="n">min_kde_samples</span><span class="p">,</span> <span class="s2">"min_kde_samples"</span><span class="p">)</span>
         <span class="n">_require_ood_distance</span><span class="p">(</span><span class="n">ood_distance</span><span class="p">)</span>
@@ -4308,7 +4263,6 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
             <span class="n">DEFAULT_EPSILON</span><span class="p">,</span>
             <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
             <span class="n">pred_cov_type</span><span class="o">=</span><span class="n">pred_cov_type</span><span class="p">,</span>
-            <span class="n">ood_cov_type</span><span class="o">=</span><span class="n">ood_cov_type</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="c1"># Moves the temperature buffer onto the model's device.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
@@ -4317,11 +4271,6 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
     <span class="k">def</span><span class="w"> </span><span class="nf">pred_cov_type</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">CovType</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""The covariance of the class distances at prediction time. Read-only."""</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">pred_cov_type</span>
-
-    <span class="nd">@property</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">ood_cov_type</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">CovType</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""The covariance of the distance to the global mean in the OOD score. Read-only."""</span>
-        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">ood_cov_type</span>
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">cov_type</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">CovType</span><span class="p">:</span>
@@ -4800,8 +4749,8 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Each setting the covariances and outlier-score KDEs depend on, by name, as its</span>
 <span class="sd">        value and the part of it the fit uses: ``relative_mahal``, ``ood_distance``</span>
-<span class="sd">        with it, and the ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` and (unless</span>
-<span class="sd">        ``pred_cov_type`` is UNIT) ``cov_reg_type`` of the model's ``Protonet``.</span>
+<span class="sd">        with it, and the ``pred_cov_type``, ``epsilon`` and (unless ``pred_cov_type``</span>
+<span class="sd">        is UNIT) ``cov_reg_type`` of the model's ``Protonet``.</span>
 <span class="sd">        """</span>
         <span class="n">model</span><span class="p">,</span> <span class="n">mahal</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">relative_mahal</span>
         <span class="n">unit</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">pred_cov_type</span> <span class="o">==</span> <span class="n">CovType</span><span class="o">.</span><span class="n">UNIT</span>
@@ -4809,7 +4758,6 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
             <span class="s2">"relative_mahal"</span><span class="p">:</span> <span class="p">(</span><span class="n">mahal</span><span class="p">,</span> <span class="n">mahal</span><span class="p">),</span>
             <span class="s2">"ood_distance"</span><span class="p">:</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ood_distance</span><span class="p">,</span> <span class="n">mahal</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">ood_distance</span><span class="p">),</span>
             <span class="s2">"model.model.pred_cov_type"</span><span class="p">:</span> <span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">pred_cov_type</span><span class="p">,</span> <span class="n">model</span><span class="o">.</span><span class="n">pred_cov_type</span><span class="p">),</span>
-            <span class="s2">"model.model.ood_cov_type"</span><span class="p">:</span> <span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">ood_cov_type</span><span class="p">,</span> <span class="n">model</span><span class="o">.</span><span class="n">ood_cov_type</span><span class="p">),</span>
             <span class="s2">"model.model.cov_reg_type"</span><span class="p">:</span> <span class="p">(</span>
                 <span class="n">model</span><span class="o">.</span><span class="n">cov_reg_type</span><span class="p">,</span>
                 <span class="s2">"epsilon"</span> <span class="k">if</span> <span class="n">unit</span> <span class="k">else</span> <span class="n">model</span><span class="o">.</span><span class="n">_cov_reg_type_for</span><span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">pred_cov_type</span><span class="p">),</span>
@@ -5226,7 +5174,7 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="sd">            setting was assigned after the fit (see ``__init__``), its embeddings or</span>
 <span class="sd">            their distances to the prototypes hold a NaN or infinite value, a</span>
 <span class="sd">            support label has no outlier-score KDE, or a covariance it reads (of</span>
-<span class="sd">            ``pred_cov_type``, and of ``ood_cov_type`` with ``relative_mahal``) holds a</span>
+<span class="sd">            ``pred_cov_type``, and of the support with ``relative_mahal``) holds a</span>
 <span class="sd">            NaN or infinite value or is a float16 or bfloat16 FULL one, as after</span>
 <span class="sd">            casting a fitted model, or a FULL one a cast of the fitted model rounded</span>
 <span class="sd">            to float16 or bfloat16 (see ``Protonet.compute_distance``).</span>
@@ -5609,12 +5557,10 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
             <span class="s2">"ood_distance"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">ood_distance</span><span class="p">,</span>
             <span class="s2">"device"</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">,</span>
         <span class="p">}</span>
-        <span class="c1"># pred_cov_type, ood_cov_type and epsilon are written only when not the</span>
-        <span class="c1"># default, and cov_reg_type when it is not None or pred_cov_type is FULL.</span>
+        <span class="c1"># pred_cov_type and epsilon are written only when not the default, and</span>
+        <span class="c1"># cov_reg_type when it is not None or pred_cov_type is FULL.</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">pred_cov_type</span> <span class="o">!=</span> <span class="n">PRED_COV_TYPE</span><span class="p">:</span>
             <span class="n">model_settings</span><span class="p">[</span><span class="s2">"pred_cov_type"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">pred_cov_type</span><span class="o">.</span><span class="n">value</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">ood_cov_type</span> <span class="o">!=</span> <span class="n">OOD_COV_TYPE</span><span class="p">:</span>
-            <span class="n">model_settings</span><span class="p">[</span><span class="s2">"ood_cov_type"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">ood_cov_type</span><span class="o">.</span><span class="n">value</span>
         <span class="n">full</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">pred_cov_type</span> <span class="o">==</span> <span class="n">CovType</span><span class="o">.</span><span class="n">FULL</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">cov_reg_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">full</span><span class="p">:</span>
             <span class="n">model_settings</span><span class="p">[</span><span class="s2">"cov_reg_type"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">cov_reg_type</span>
@@ -5816,7 +5762,7 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
         <span class="n">_positive_int</span><span class="p">(</span>
             <span class="n">settings</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"emb_out_dim"</span><span class="p">),</span> <span class="s2">"Model file's settings['emb_out_dim']"</span>
         <span class="p">)</span>
-        <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"cov_type"</span><span class="p">,</span> <span class="s2">"pred_cov_type"</span><span class="p">,</span> <span class="s2">"ood_cov_type"</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"cov_type"</span><span class="p">,</span> <span class="s2">"pred_cov_type"</span><span class="p">):</span>
             <span class="k">if</span> <span class="n">key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">settings</span><span class="p">:</span>
                 <span class="k">continue</span>
             <span class="n">cov_type</span> <span class="o">=</span> <span class="n">settings</span><span class="p">[</span><span class="n">key</span><span class="p">]</span>
@@ -6031,28 +5977,6 @@ raises <code>ValueError</code>.</p>
 
 
 
-<h3 id="equine.equine_protonet.EquineProtonet.ood_cov_type" class="doc doc-heading">
-            <code class="highlight language-python"><span class="n">ood_cov_type</span></code>
-
-  <span class="doc doc-labels">
-      <small class="doc doc-label doc-label-property"><code>property</code></small>
-  </span>
-
-<a href="#equine.equine_protonet.EquineProtonet.ood_cov_type" class="headerlink" title="Permanent link">¤</a></h3>
-
-
-    <div class="doc doc-contents ">
-
-        <p>The covariance of the distance to the global mean in the OOD score. Read-only.</p>
-
-    </div>
-
-</div>
-
-<div class="doc doc-object doc-attribute">
-
-
-
 <h3 id="equine.equine_protonet.EquineProtonet.ood_distance" class="doc doc-heading">
             <code class="highlight language-python"><span class="n">ood_distance</span></code>
 
@@ -6185,14 +6109,14 @@ without the tabulated outlier scores.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1670</span>
-<span class="normal">1671</span>
-<span class="normal">1672</span>
-<span class="normal">1673</span>
-<span class="normal">1674</span>
-<span class="normal">1675</span>
-<span class="normal">1676</span>
-<span class="normal">1677</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__getstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1645</span>
+<span class="normal">1646</span>
+<span class="normal">1647</span>
+<span class="normal">1648</span>
+<span class="normal">1649</span>
+<span class="normal">1650</span>
+<span class="normal">1651</span>
+<span class="normal">1652</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__getstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    The state that pickling and ``copy.deepcopy`` copy: the instance dict</span>
 <span class="sd">    without the tabulated outlier scores.</span>
@@ -6210,7 +6134,7 @@ without the tabulated outlier scores.</p>
 
 
 <h3 id="equine.equine_protonet.EquineProtonet.__init__" class="doc doc-heading">
-            <code class="highlight language-python"><span class="fm">__init__</span><span class="p">(</span><span class="n">embedding_model</span><span class="p">,</span> <span class="n">emb_out_dim</span><span class="p">,</span> <span class="n">cov_type</span><span class="o">=</span><span class="n">CovType</span><span class="o">.</span><span class="n">UNIT</span><span class="p">,</span> <span class="n">relative_mahal</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">use_temperature</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">init_temperature</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s1">'cpu'</span><span class="p">,</span> <span class="n">feature_names</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">label_names</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">ood_distance</span><span class="o">=</span><span class="s1">'rmd_sqrt'</span><span class="p">,</span> <span class="n">pred_cov_type</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">ood_cov_type</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">min_kde_samples</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">cov_reg_type</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="fm">__init__</span><span class="p">(</span><span class="n">embedding_model</span><span class="p">,</span> <span class="n">emb_out_dim</span><span class="p">,</span> <span class="n">cov_type</span><span class="o">=</span><span class="n">CovType</span><span class="o">.</span><span class="n">UNIT</span><span class="p">,</span> <span class="n">relative_mahal</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">use_temperature</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">init_temperature</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s1">'cpu'</span><span class="p">,</span> <span class="n">feature_names</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">label_names</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">ood_distance</span><span class="o">=</span><span class="s1">'rmd_sqrt'</span><span class="p">,</span> <span class="n">pred_cov_type</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">min_kde_samples</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">cov_reg_type</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
 
 <a href="#equine.equine_protonet.EquineProtonet.__init__" class="headerlink" title="Permanent link">¤</a></h3>
 
@@ -6220,12 +6144,12 @@ without the tabulated outlier scores.</p>
         <p>EquineProtonet class constructor</p>
 <p>After a fit (<code>train_model</code>, <code>update_support</code> or <code>load</code>), assigning a new
 value to <code>relative_mahal</code>, to <code>ood_distance</code> with <code>relative_mahal</code>, or to
-the <code>pred_cov_type</code>, <code>ood_cov_type</code>, <code>epsilon</code> or (unless
-<code>pred_cov_type</code> is UNIT) <code>cov_reg_type</code> of <code>model.model</code> (which
-<code>model.epsilon</code> and <code>model.cov_reg_type</code> set) makes <code>forward</code>,
-<code>predict</code>, <code>calibrate_temperature</code> and <code>save</code> raise <code>ValueError</code>
-naming the setting, until <code>update_support</code> or <code>train_model</code> refits the
-covariances and outlier-score KDEs or the fitted value is assigned back.</p>
+the <code>pred_cov_type</code>, <code>epsilon</code> or (unless <code>pred_cov_type</code> is UNIT)
+<code>cov_reg_type</code> of <code>model.model</code> (which <code>model.epsilon</code> and
+<code>model.cov_reg_type</code> set) makes <code>forward</code>, <code>predict</code>,
+<code>calibrate_temperature</code> and <code>save</code> raise <code>ValueError</code> naming the
+setting, until <code>update_support</code> or <code>train_model</code> refits the covariances
+and outlier-score KDEs or the fitted value is assigned back.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -6299,7 +6223,14 @@ model whose embedding model outputs another number of features raises
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Use relative mahalanobis distance for OOD calculations. If false, uses standard mahalanobis distance instead, by default True.</p>
+                <p>Use relative mahalanobis distance for OOD calculations. If false, uses standard mahalanobis distance instead, by default True.
+The relative distance subtracts the distance to the mean of the support
+embeddings, in their DIAGONAL covariance, from the class distance, so
+along a direction in which the subtracted distance grows faster, examples
+score as less unusual the farther they are; a UNIT <code>pred_cov_type</code> is
+the most prone to it. Whether True or False is better depends on the
+data: compare them on examples known to be OOD, or on a class left out
+of training.</p>
               </div>
             </td>
             <td>
@@ -6433,29 +6364,6 @@ distances and accepts classes with a single support example.</p>
           </tr>
           <tr class="doc-section-item">
             <td>
-                <code>ood_cov_type</code>
-            </td>
-            <td>
-                  <code><a class="autorefs autorefs-internal" title="CovType (equine.equine_protonet.CovType)" href="#equine.equine_protonet.CovType">CovType</a></code>
-            </td>
-            <td>
-              <div class="doc-md-description">
-                <p>Covariance of the distance to the global mean in the relative
-Mahalanobis OOD score; None selects the module default <code>OOD_COV_TYPE</code>
-(DIAGONAL). The score subtracts this distance from the class distance, so
-along a direction in which this one grows faster, examples score as less
-unusual the farther they are. A UNIT <code>pred_cov_type</code>, or a DIAGONAL one
-with a FULL <code>ood_cov_type</code>, is the most prone to it. The best pair
-depends on the data: compare them on examples known to be OOD, or on a
-class left out of training. <code>relative_mahal=False</code> subtracts nothing.</p>
-              </div>
-            </td>
-            <td>
-                  <code>None</code>
-            </td>
-          </tr>
-          <tr class="doc-section-item">
-            <td>
                 <code>min_kde_samples</code>
             </td>
             <td>
@@ -6541,9 +6449,9 @@ is not a float of at least <code>MIN_TEMPERATURE</code> (1e-3) that float32
 <code>label_names</code> is not None or a list of strings, <code>emb_out_dim</code> is not
 a positive integer, <code>relative_mahal</code> or <code>use_temperature</code> is not True
 or False,
-or <code>cov_type</code>, <code>pred_cov_type</code> or <code>ood_cov_type</code> is not a
-<code>CovType</code> member (beartype refuses these first unless Python runs
-with <code>-O</code>). If <code>ood_distance</code> is not <code>"rmd_sq"</code> or <code>"rmd_sqrt"</code>, or
+or <code>cov_type</code> or <code>pred_cov_type</code> is not a <code>CovType</code> member
+(beartype refuses these first unless Python runs with <code>-O</code>). If
+<code>ood_distance</code> is not <code>"rmd_sq"</code> or <code>"rmd_sqrt"</code>, or
 <code>min_kde_samples</code> is not None or an int of at least 1 (a bool is
 refused), the rule <code>load</code> applies to a model file. If
 <code>cov_reg_type</code> is not None, <code>"epsilon"</code> or <code>"shared"</code> (beartype
@@ -6559,7 +6467,19 @@ refuses a model file with such settings.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1381</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1369</span>
+<span class="normal">1370</span>
+<span class="normal">1371</span>
+<span class="normal">1372</span>
+<span class="normal">1373</span>
+<span class="normal">1374</span>
+<span class="normal">1375</span>
+<span class="normal">1376</span>
+<span class="normal">1377</span>
+<span class="normal">1378</span>
+<span class="normal">1379</span>
+<span class="normal">1380</span>
+<span class="normal">1381</span>
 <span class="normal">1382</span>
 <span class="normal">1383</span>
 <span class="normal">1384</span>
@@ -6724,27 +6644,7 @@ refuses a model file with such settings.</p>
 <span class="normal">1543</span>
 <span class="normal">1544</span>
 <span class="normal">1545</span>
-<span class="normal">1546</span>
-<span class="normal">1547</span>
-<span class="normal">1548</span>
-<span class="normal">1549</span>
-<span class="normal">1550</span>
-<span class="normal">1551</span>
-<span class="normal">1552</span>
-<span class="normal">1553</span>
-<span class="normal">1554</span>
-<span class="normal">1555</span>
-<span class="normal">1556</span>
-<span class="normal">1557</span>
-<span class="normal">1558</span>
-<span class="normal">1559</span>
-<span class="normal">1560</span>
-<span class="normal">1561</span>
-<span class="normal">1562</span>
-<span class="normal">1563</span>
-<span class="normal">1564</span>
-<span class="normal">1565</span>
-<span class="normal">1566</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+<span class="normal">1546</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">embedding_model</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span>
     <span class="n">emb_out_dim</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
@@ -6757,7 +6657,6 @@ refuses a model file with such settings.</p>
     <span class="n">label_names</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">ood_distance</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"rmd_sqrt"</span><span class="p">,</span>
     <span class="n">pred_cov_type</span><span class="p">:</span> <span class="n">CovType</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">ood_cov_type</span><span class="p">:</span> <span class="n">CovType</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">min_kde_samples</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">cov_reg_type</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -6766,12 +6665,12 @@ refuses a model file with such settings.</p>
 
 <span class="sd">    After a fit (``train_model``, ``update_support`` or ``load``), assigning a new</span>
 <span class="sd">    value to ``relative_mahal``, to ``ood_distance`` with ``relative_mahal``, or to</span>
-<span class="sd">    the ``pred_cov_type``, ``ood_cov_type``, ``epsilon`` or (unless</span>
-<span class="sd">    ``pred_cov_type`` is UNIT) ``cov_reg_type`` of ``model.model`` (which</span>
-<span class="sd">    ``model.epsilon`` and ``model.cov_reg_type`` set) makes ``forward``,</span>
-<span class="sd">    ``predict``, ``calibrate_temperature`` and ``save`` raise ``ValueError``</span>
-<span class="sd">    naming the setting, until ``update_support`` or ``train_model`` refits the</span>
-<span class="sd">    covariances and outlier-score KDEs or the fitted value is assigned back.</span>
+<span class="sd">    the ``pred_cov_type``, ``epsilon`` or (unless ``pred_cov_type`` is UNIT)</span>
+<span class="sd">    ``cov_reg_type`` of ``model.model`` (which ``model.epsilon`` and</span>
+<span class="sd">    ``model.cov_reg_type`` set) makes ``forward``, ``predict``,</span>
+<span class="sd">    ``calibrate_temperature`` and ``save`` raise ``ValueError`` naming the</span>
+<span class="sd">    setting, until ``update_support`` or ``train_model`` refits the covariances</span>
+<span class="sd">    and outlier-score KDEs or the fitted value is assigned back.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -6786,6 +6685,13 @@ refuses a model file with such settings.</p>
 <span class="sd">        The type of covariance to use when training the protonet [UNIT, DIAG, FULL], by default CovType.UNIT.</span>
 <span class="sd">    relative_mahal : bool, optional</span>
 <span class="sd">        Use relative mahalanobis distance for OOD calculations. If false, uses standard mahalanobis distance instead, by default True.</span>
+<span class="sd">        The relative distance subtracts the distance to the mean of the support</span>
+<span class="sd">        embeddings, in their DIAGONAL covariance, from the class distance, so</span>
+<span class="sd">        along a direction in which the subtracted distance grows faster, examples</span>
+<span class="sd">        score as less unusual the farther they are; a UNIT ``pred_cov_type`` is</span>
+<span class="sd">        the most prone to it. Whether True or False is better depends on the</span>
+<span class="sd">        data: compare them on examples known to be OOD, or on a class left out</span>
+<span class="sd">        of training.</span>
 <span class="sd">    use_temperature : bool, optional</span>
 <span class="sd">        Whether to use temperature scaling after training, by default False.</span>
 <span class="sd">    init_temperature : float, optional</span>
@@ -6813,15 +6719,6 @@ refuses a model file with such settings.</p>
 <span class="sd">        Covariance of the class distances at prediction time; None selects the</span>
 <span class="sd">        module default ``PRED_COV_TYPE`` (DIAGONAL). UNIT uses Euclidean</span>
 <span class="sd">        distances and accepts classes with a single support example.</span>
-<span class="sd">    ood_cov_type : CovType, optional</span>
-<span class="sd">        Covariance of the distance to the global mean in the relative</span>
-<span class="sd">        Mahalanobis OOD score; None selects the module default ``OOD_COV_TYPE``</span>
-<span class="sd">        (DIAGONAL). The score subtracts this distance from the class distance, so</span>
-<span class="sd">        along a direction in which this one grows faster, examples score as less</span>
-<span class="sd">        unusual the farther they are. A UNIT ``pred_cov_type``, or a DIAGONAL one</span>
-<span class="sd">        with a FULL ``ood_cov_type``, is the most prone to it. The best pair</span>
-<span class="sd">        depends on the data: compare them on examples known to be OOD, or on a</span>
-<span class="sd">        class left out of training. ``relative_mahal=False`` subtracts nothing.</span>
 <span class="sd">    min_kde_samples : int, optional</span>
 <span class="sd">        None (the default) fits one outlier-score KDE per class and refuses a</span>
 <span class="sd">        class with fewer than 2 calibration examples or with OOD distances that</span>
@@ -6866,9 +6763,9 @@ refuses a model file with such settings.</p>
 <span class="sd">        ``label_names`` is not None or a list of strings, ``emb_out_dim`` is not</span>
 <span class="sd">        a positive integer, ``relative_mahal`` or ``use_temperature`` is not True</span>
 <span class="sd">        or False,</span>
-<span class="sd">        or ``cov_type``, ``pred_cov_type`` or ``ood_cov_type`` is not a</span>
-<span class="sd">        ``CovType`` member (beartype refuses these first unless Python runs</span>
-<span class="sd">        with ``-O``). If ``ood_distance`` is not ``"rmd_sq"`` or ``"rmd_sqrt"``, or</span>
+<span class="sd">        or ``cov_type`` or ``pred_cov_type`` is not a ``CovType`` member</span>
+<span class="sd">        (beartype refuses these first unless Python runs with ``-O``). If</span>
+<span class="sd">        ``ood_distance`` is not ``"rmd_sq"`` or ``"rmd_sqrt"``, or</span>
 <span class="sd">        ``min_kde_samples`` is not None or an int of at least 1 (a bool is</span>
 <span class="sd">        refused), the rule ``load`` applies to a model file. If</span>
 <span class="sd">        ``cov_reg_type`` is not None, ``"epsilon"`` or ``"shared"`` (beartype</span>
@@ -6883,12 +6780,8 @@ refuses a model file with such settings.</p>
     <span class="n">_require_instance</span><span class="p">(</span><span class="n">relative_mahal</span><span class="p">,</span> <span class="nb">bool</span><span class="p">,</span> <span class="s2">"relative_mahal"</span><span class="p">,</span> <span class="s2">"True or False"</span><span class="p">)</span>
     <span class="n">_require_instance</span><span class="p">(</span><span class="n">use_temperature</span><span class="p">,</span> <span class="nb">bool</span><span class="p">,</span> <span class="s2">"use_temperature"</span><span class="p">,</span> <span class="s2">"True or False"</span><span class="p">)</span>
     <span class="n">_require_cov_type</span><span class="p">(</span><span class="n">cov_type</span><span class="p">)</span>
-    <span class="k">for</span> <span class="n">value</span><span class="p">,</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span>
-        <span class="p">(</span><span class="n">pred_cov_type</span><span class="p">,</span> <span class="s2">"pred_cov_type"</span><span class="p">),</span>
-        <span class="p">(</span><span class="n">ood_cov_type</span><span class="p">,</span> <span class="s2">"ood_cov_type"</span><span class="p">),</span>
-    <span class="p">):</span>
-        <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">_require_cov_type</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">pred_cov_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">_require_cov_type</span><span class="p">(</span><span class="n">pred_cov_type</span><span class="p">,</span> <span class="s2">"pred_cov_type"</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">min_kde_samples</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">_positive_int</span><span class="p">(</span><span class="n">min_kde_samples</span><span class="p">,</span> <span class="s2">"min_kde_samples"</span><span class="p">)</span>
     <span class="n">_require_ood_distance</span><span class="p">(</span><span class="n">ood_distance</span><span class="p">)</span>
@@ -6926,7 +6819,6 @@ refuses a model file with such settings.</p>
         <span class="n">DEFAULT_EPSILON</span><span class="p">,</span>
         <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span>
         <span class="n">pred_cov_type</span><span class="o">=</span><span class="n">pred_cov_type</span><span class="p">,</span>
-        <span class="n">ood_cov_type</span><span class="o">=</span><span class="n">ood_cov_type</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="c1"># Moves the temperature buffer onto the model's device.</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">device</span><span class="p">)</span>
@@ -6957,28 +6849,28 @@ starts with no tabulated outlier scores.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1679</span>
-<span class="normal">1680</span>
-<span class="normal">1681</span>
-<span class="normal">1682</span>
-<span class="normal">1683</span>
-<span class="normal">1684</span>
-<span class="normal">1685</span>
-<span class="normal">1686</span>
-<span class="normal">1687</span>
-<span class="normal">1688</span>
-<span class="normal">1689</span>
-<span class="normal">1690</span>
-<span class="normal">1691</span>
-<span class="normal">1692</span>
-<span class="normal">1693</span>
-<span class="normal">1694</span>
-<span class="normal">1695</span>
-<span class="normal">1696</span>
-<span class="normal">1697</span>
-<span class="normal">1698</span>
-<span class="normal">1699</span>
-<span class="normal">1700</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1654</span>
+<span class="normal">1655</span>
+<span class="normal">1656</span>
+<span class="normal">1657</span>
+<span class="normal">1658</span>
+<span class="normal">1659</span>
+<span class="normal">1660</span>
+<span class="normal">1661</span>
+<span class="normal">1662</span>
+<span class="normal">1663</span>
+<span class="normal">1664</span>
+<span class="normal">1665</span>
+<span class="normal">1666</span>
+<span class="normal">1667</span>
+<span class="normal">1668</span>
+<span class="normal">1669</span>
+<span class="normal">1670</span>
+<span class="normal">1671</span>
+<span class="normal">1672</span>
+<span class="normal">1673</span>
+<span class="normal">1674</span>
+<span class="normal">1675</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Restore a pickled model; a pickle without ``ood_distance`` uses</span>
 <span class="sd">    ``"rmd_sqrt"``, and one without ``min_kde_samples`` uses None.</span>
@@ -7142,7 +7034,33 @@ the model then stays as it was.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2091</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2065</span>
+<span class="normal">2066</span>
+<span class="normal">2067</span>
+<span class="normal">2068</span>
+<span class="normal">2069</span>
+<span class="normal">2070</span>
+<span class="normal">2071</span>
+<span class="normal">2072</span>
+<span class="normal">2073</span>
+<span class="normal">2074</span>
+<span class="normal">2075</span>
+<span class="normal">2076</span>
+<span class="normal">2077</span>
+<span class="normal">2078</span>
+<span class="normal">2079</span>
+<span class="normal">2080</span>
+<span class="normal">2081</span>
+<span class="normal">2082</span>
+<span class="normal">2083</span>
+<span class="normal">2084</span>
+<span class="normal">2085</span>
+<span class="normal">2086</span>
+<span class="normal">2087</span>
+<span class="normal">2088</span>
+<span class="normal">2089</span>
+<span class="normal">2090</span>
+<span class="normal">2091</span>
 <span class="normal">2092</span>
 <span class="normal">2093</span>
 <span class="normal">2094</span>
@@ -7171,33 +7089,7 @@ the model then stays as it was.</p>
 <span class="normal">2117</span>
 <span class="normal">2118</span>
 <span class="normal">2119</span>
-<span class="normal">2120</span>
-<span class="normal">2121</span>
-<span class="normal">2122</span>
-<span class="normal">2123</span>
-<span class="normal">2124</span>
-<span class="normal">2125</span>
-<span class="normal">2126</span>
-<span class="normal">2127</span>
-<span class="normal">2128</span>
-<span class="normal">2129</span>
-<span class="normal">2130</span>
-<span class="normal">2131</span>
-<span class="normal">2132</span>
-<span class="normal">2133</span>
-<span class="normal">2134</span>
-<span class="normal">2135</span>
-<span class="normal">2136</span>
-<span class="normal">2137</span>
-<span class="normal">2138</span>
-<span class="normal">2139</span>
-<span class="normal">2140</span>
-<span class="normal">2141</span>
-<span class="normal">2142</span>
-<span class="normal">2143</span>
-<span class="normal">2144</span>
-<span class="normal">2145</span>
-<span class="normal">2146</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">calibrate_temperature</span><span class="p">(</span>
+<span class="normal">2120</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">calibrate_temperature</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span> <span class="n">calib_x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">calib_y</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -7377,7 +7269,32 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1712</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1687</span>
+<span class="normal">1688</span>
+<span class="normal">1689</span>
+<span class="normal">1690</span>
+<span class="normal">1691</span>
+<span class="normal">1692</span>
+<span class="normal">1693</span>
+<span class="normal">1694</span>
+<span class="normal">1695</span>
+<span class="normal">1696</span>
+<span class="normal">1697</span>
+<span class="normal">1698</span>
+<span class="normal">1699</span>
+<span class="normal">1700</span>
+<span class="normal">1701</span>
+<span class="normal">1702</span>
+<span class="normal">1703</span>
+<span class="normal">1704</span>
+<span class="normal">1705</span>
+<span class="normal">1706</span>
+<span class="normal">1707</span>
+<span class="normal">1708</span>
+<span class="normal">1709</span>
+<span class="normal">1710</span>
+<span class="normal">1711</span>
+<span class="normal">1712</span>
 <span class="normal">1713</span>
 <span class="normal">1714</span>
 <span class="normal">1715</span>
@@ -7395,32 +7312,7 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 <span class="normal">1727</span>
 <span class="normal">1728</span>
 <span class="normal">1729</span>
-<span class="normal">1730</span>
-<span class="normal">1731</span>
-<span class="normal">1732</span>
-<span class="normal">1733</span>
-<span class="normal">1734</span>
-<span class="normal">1735</span>
-<span class="normal">1736</span>
-<span class="normal">1737</span>
-<span class="normal">1738</span>
-<span class="normal">1739</span>
-<span class="normal">1740</span>
-<span class="normal">1741</span>
-<span class="normal">1742</span>
-<span class="normal">1743</span>
-<span class="normal">1744</span>
-<span class="normal">1745</span>
-<span class="normal">1746</span>
-<span class="normal">1747</span>
-<span class="normal">1748</span>
-<span class="normal">1749</span>
-<span class="normal">1750</span>
-<span class="normal">1751</span>
-<span class="normal">1752</span>
-<span class="normal">1753</span>
-<span class="normal">1754</span>
-<span class="normal">1755</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="normal">1730</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Generates class probabilities based on the input tensor.</span>
 
@@ -7532,24 +7424,24 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2708</span>
-<span class="normal">2709</span>
-<span class="normal">2710</span>
-<span class="normal">2711</span>
-<span class="normal">2712</span>
-<span class="normal">2713</span>
-<span class="normal">2714</span>
-<span class="normal">2715</span>
-<span class="normal">2716</span>
-<span class="normal">2717</span>
-<span class="normal">2718</span>
-<span class="normal">2719</span>
-<span class="normal">2720</span>
-<span class="normal">2721</span>
-<span class="normal">2722</span>
-<span class="normal">2723</span>
-<span class="normal">2724</span>
-<span class="normal">2725</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2682</span>
+<span class="normal">2683</span>
+<span class="normal">2684</span>
+<span class="normal">2685</span>
+<span class="normal">2686</span>
+<span class="normal">2687</span>
+<span class="normal">2688</span>
+<span class="normal">2689</span>
+<span class="normal">2690</span>
+<span class="normal">2691</span>
+<span class="normal">2692</span>
+<span class="normal">2693</span>
+<span class="normal">2694</span>
+<span class="normal">2695</span>
+<span class="normal">2696</span>
+<span class="normal">2697</span>
+<span class="normal">2698</span>
+<span class="normal">2699</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Get the prototypes for the model (the class means of the support embeddings).</span>
 
@@ -7635,24 +7527,24 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2677</span>
-<span class="normal">2678</span>
-<span class="normal">2679</span>
-<span class="normal">2680</span>
-<span class="normal">2681</span>
-<span class="normal">2682</span>
-<span class="normal">2683</span>
-<span class="normal">2684</span>
-<span class="normal">2685</span>
-<span class="normal">2686</span>
-<span class="normal">2687</span>
-<span class="normal">2688</span>
-<span class="normal">2689</span>
-<span class="normal">2690</span>
-<span class="normal">2691</span>
-<span class="normal">2692</span>
-<span class="normal">2693</span>
-<span class="normal">2694</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_support</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2651</span>
+<span class="normal">2652</span>
+<span class="normal">2653</span>
+<span class="normal">2654</span>
+<span class="normal">2655</span>
+<span class="normal">2656</span>
+<span class="normal">2657</span>
+<span class="normal">2658</span>
+<span class="normal">2659</span>
+<span class="normal">2660</span>
+<span class="normal">2661</span>
+<span class="normal">2662</span>
+<span class="normal">2663</span>
+<span class="normal">2664</span>
+<span class="normal">2665</span>
+<span class="normal">2666</span>
+<span class="normal">2667</span>
+<span class="normal">2668</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_support</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Get the support examples for the model.</span>
 
@@ -7843,7 +7735,35 @@ different labels.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2907</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2879</span>
+<span class="normal">2880</span>
+<span class="normal">2881</span>
+<span class="normal">2882</span>
+<span class="normal">2883</span>
+<span class="normal">2884</span>
+<span class="normal">2885</span>
+<span class="normal">2886</span>
+<span class="normal">2887</span>
+<span class="normal">2888</span>
+<span class="normal">2889</span>
+<span class="normal">2890</span>
+<span class="normal">2891</span>
+<span class="normal">2892</span>
+<span class="normal">2893</span>
+<span class="normal">2894</span>
+<span class="normal">2895</span>
+<span class="normal">2896</span>
+<span class="normal">2897</span>
+<span class="normal">2898</span>
+<span class="normal">2899</span>
+<span class="normal">2900</span>
+<span class="normal">2901</span>
+<span class="normal">2902</span>
+<span class="normal">2903</span>
+<span class="normal">2904</span>
+<span class="normal">2905</span>
+<span class="normal">2906</span>
+<span class="normal">2907</span>
 <span class="normal">2908</span>
 <span class="normal">2909</span>
 <span class="normal">2910</span>
@@ -7878,35 +7798,7 @@ different labels.</p>
 <span class="normal">2939</span>
 <span class="normal">2940</span>
 <span class="normal">2941</span>
-<span class="normal">2942</span>
-<span class="normal">2943</span>
-<span class="normal">2944</span>
-<span class="normal">2945</span>
-<span class="normal">2946</span>
-<span class="normal">2947</span>
-<span class="normal">2948</span>
-<span class="normal">2949</span>
-<span class="normal">2950</span>
-<span class="normal">2951</span>
-<span class="normal">2952</span>
-<span class="normal">2953</span>
-<span class="normal">2954</span>
-<span class="normal">2955</span>
-<span class="normal">2956</span>
-<span class="normal">2957</span>
-<span class="normal">2958</span>
-<span class="normal">2959</span>
-<span class="normal">2960</span>
-<span class="normal">2961</span>
-<span class="normal">2962</span>
-<span class="normal">2963</span>
-<span class="normal">2964</span>
-<span class="normal">2965</span>
-<span class="normal">2966</span>
-<span class="normal">2967</span>
-<span class="normal">2968</span>
-<span class="normal">2969</span>
-<span class="normal">2970</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@classmethod</span>
+<span class="normal">2942</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@classmethod</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">load</span><span class="p">(</span>
     <span class="bp">cls</span><span class="p">,</span>
     <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
@@ -8095,7 +7987,7 @@ inference-mode tensors), which a caller can use in autograd.</p>
 setting was assigned after the fit (see <code>__init__</code>), its embeddings or
 their distances to the prototypes hold a NaN or infinite value, a
 support label has no outlier-score KDE, or a covariance it reads (of
-<code>pred_cov_type</code>, and of <code>ood_cov_type</code> with <code>relative_mahal</code>) holds a
+<code>pred_cov_type</code>, and of the support with <code>relative_mahal</code>) holds a
 NaN or infinite value or is a float16 or bfloat16 FULL one, as after
 casting a fitted model, or a FULL one a cast of the fitted model rounded
 to float16 or bfloat16 (see <code>Protonet.compute_distance</code>).
@@ -8121,7 +8013,33 @@ With <code>use_temperature</code>, as <code>forward</code> refuses the temperatu
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2432</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2406</span>
+<span class="normal">2407</span>
+<span class="normal">2408</span>
+<span class="normal">2409</span>
+<span class="normal">2410</span>
+<span class="normal">2411</span>
+<span class="normal">2412</span>
+<span class="normal">2413</span>
+<span class="normal">2414</span>
+<span class="normal">2415</span>
+<span class="normal">2416</span>
+<span class="normal">2417</span>
+<span class="normal">2418</span>
+<span class="normal">2419</span>
+<span class="normal">2420</span>
+<span class="normal">2421</span>
+<span class="normal">2422</span>
+<span class="normal">2423</span>
+<span class="normal">2424</span>
+<span class="normal">2425</span>
+<span class="normal">2426</span>
+<span class="normal">2427</span>
+<span class="normal">2428</span>
+<span class="normal">2429</span>
+<span class="normal">2430</span>
+<span class="normal">2431</span>
+<span class="normal">2432</span>
 <span class="normal">2433</span>
 <span class="normal">2434</span>
 <span class="normal">2435</span>
@@ -8169,33 +8087,7 @@ With <code>use_temperature</code>, as <code>forward</code> refuses the temperatu
 <span class="normal">2477</span>
 <span class="normal">2478</span>
 <span class="normal">2479</span>
-<span class="normal">2480</span>
-<span class="normal">2481</span>
-<span class="normal">2482</span>
-<span class="normal">2483</span>
-<span class="normal">2484</span>
-<span class="normal">2485</span>
-<span class="normal">2486</span>
-<span class="normal">2487</span>
-<span class="normal">2488</span>
-<span class="normal">2489</span>
-<span class="normal">2490</span>
-<span class="normal">2491</span>
-<span class="normal">2492</span>
-<span class="normal">2493</span>
-<span class="normal">2494</span>
-<span class="normal">2495</span>
-<span class="normal">2496</span>
-<span class="normal">2497</span>
-<span class="normal">2498</span>
-<span class="normal">2499</span>
-<span class="normal">2500</span>
-<span class="normal">2501</span>
-<span class="normal">2502</span>
-<span class="normal">2503</span>
-<span class="normal">2504</span>
-<span class="normal">2505</span>
-<span class="normal">2506</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">predict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">EquineOutput</span><span class="p">:</span>
+<span class="normal">2480</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">predict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">EquineOutput</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Predict function for EquineProtonet, inherited and implemented from Equine.</span>
 
 <span class="sd">    Computes in eval mode and leaves the model in the mode the caller had it in (via</span>
@@ -8244,7 +8136,7 @@ With <code>use_temperature</code>, as <code>forward</code> refuses the temperatu
 <span class="sd">        setting was assigned after the fit (see ``__init__``), its embeddings or</span>
 <span class="sd">        their distances to the prototypes hold a NaN or infinite value, a</span>
 <span class="sd">        support label has no outlier-score KDE, or a covariance it reads (of</span>
-<span class="sd">        ``pred_cov_type``, and of ``ood_cov_type`` with ``relative_mahal``) holds a</span>
+<span class="sd">        ``pred_cov_type``, and of the support with ``relative_mahal``) holds a</span>
 <span class="sd">        NaN or infinite value or is a float16 or bfloat16 FULL one, as after</span>
 <span class="sd">        casting a fitted model, or a FULL one a cast of the fitted model rounded</span>
 <span class="sd">        to float16 or bfloat16 (see ``Protonet.compute_distance``).</span>
@@ -8386,7 +8278,33 @@ records the cast values when they were those of the fit. Nothing is written.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2727</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2701</span>
+<span class="normal">2702</span>
+<span class="normal">2703</span>
+<span class="normal">2704</span>
+<span class="normal">2705</span>
+<span class="normal">2706</span>
+<span class="normal">2707</span>
+<span class="normal">2708</span>
+<span class="normal">2709</span>
+<span class="normal">2710</span>
+<span class="normal">2711</span>
+<span class="normal">2712</span>
+<span class="normal">2713</span>
+<span class="normal">2714</span>
+<span class="normal">2715</span>
+<span class="normal">2716</span>
+<span class="normal">2717</span>
+<span class="normal">2718</span>
+<span class="normal">2719</span>
+<span class="normal">2720</span>
+<span class="normal">2721</span>
+<span class="normal">2722</span>
+<span class="normal">2723</span>
+<span class="normal">2724</span>
+<span class="normal">2725</span>
+<span class="normal">2726</span>
+<span class="normal">2727</span>
 <span class="normal">2728</span>
 <span class="normal">2729</span>
 <span class="normal">2730</span>
@@ -8484,33 +8402,7 @@ records the cast values when they were those of the fit. Nothing is written.</p>
 <span class="normal">2822</span>
 <span class="normal">2823</span>
 <span class="normal">2824</span>
-<span class="normal">2825</span>
-<span class="normal">2826</span>
-<span class="normal">2827</span>
-<span class="normal">2828</span>
-<span class="normal">2829</span>
-<span class="normal">2830</span>
-<span class="normal">2831</span>
-<span class="normal">2832</span>
-<span class="normal">2833</span>
-<span class="normal">2834</span>
-<span class="normal">2835</span>
-<span class="normal">2836</span>
-<span class="normal">2837</span>
-<span class="normal">2838</span>
-<span class="normal">2839</span>
-<span class="normal">2840</span>
-<span class="normal">2841</span>
-<span class="normal">2842</span>
-<span class="normal">2843</span>
-<span class="normal">2844</span>
-<span class="normal">2845</span>
-<span class="normal">2846</span>
-<span class="normal">2847</span>
-<span class="normal">2848</span>
-<span class="normal">2849</span>
-<span class="normal">2850</span>
-<span class="normal">2851</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">save</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">2825</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">save</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Save all model parameters to a file.</span>
 
@@ -8957,7 +8849,32 @@ inputs created under it (see <code>Equine</code>).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1757</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1732</span>
+<span class="normal">1733</span>
+<span class="normal">1734</span>
+<span class="normal">1735</span>
+<span class="normal">1736</span>
+<span class="normal">1737</span>
+<span class="normal">1738</span>
+<span class="normal">1739</span>
+<span class="normal">1740</span>
+<span class="normal">1741</span>
+<span class="normal">1742</span>
+<span class="normal">1743</span>
+<span class="normal">1744</span>
+<span class="normal">1745</span>
+<span class="normal">1746</span>
+<span class="normal">1747</span>
+<span class="normal">1748</span>
+<span class="normal">1749</span>
+<span class="normal">1750</span>
+<span class="normal">1751</span>
+<span class="normal">1752</span>
+<span class="normal">1753</span>
+<span class="normal">1754</span>
+<span class="normal">1755</span>
+<span class="normal">1756</span>
+<span class="normal">1757</span>
 <span class="normal">1758</span>
 <span class="normal">1759</span>
 <span class="normal">1760</span>
@@ -9224,32 +9141,7 @@ inputs created under it (see <code>Equine</code>).</p>
 <span class="normal">2021</span>
 <span class="normal">2022</span>
 <span class="normal">2023</span>
-<span class="normal">2024</span>
-<span class="normal">2025</span>
-<span class="normal">2026</span>
-<span class="normal">2027</span>
-<span class="normal">2028</span>
-<span class="normal">2029</span>
-<span class="normal">2030</span>
-<span class="normal">2031</span>
-<span class="normal">2032</span>
-<span class="normal">2033</span>
-<span class="normal">2034</span>
-<span class="normal">2035</span>
-<span class="normal">2036</span>
-<span class="normal">2037</span>
-<span class="normal">2038</span>
-<span class="normal">2039</span>
-<span class="normal">2040</span>
-<span class="normal">2041</span>
-<span class="normal">2042</span>
-<span class="normal">2043</span>
-<span class="normal">2044</span>
-<span class="normal">2045</span>
-<span class="normal">2046</span>
-<span class="normal">2047</span>
-<span class="normal">2048</span>
-<span class="normal">2049</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
+<span class="normal">2024</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">train_model</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">dataset</span><span class="p">:</span> <span class="n">TensorDataset</span><span class="p">,</span>
@@ -9812,7 +9704,33 @@ the class and the refusal; the class shares the pooled KDE.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2508</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2482</span>
+<span class="normal">2483</span>
+<span class="normal">2484</span>
+<span class="normal">2485</span>
+<span class="normal">2486</span>
+<span class="normal">2487</span>
+<span class="normal">2488</span>
+<span class="normal">2489</span>
+<span class="normal">2490</span>
+<span class="normal">2491</span>
+<span class="normal">2492</span>
+<span class="normal">2493</span>
+<span class="normal">2494</span>
+<span class="normal">2495</span>
+<span class="normal">2496</span>
+<span class="normal">2497</span>
+<span class="normal">2498</span>
+<span class="normal">2499</span>
+<span class="normal">2500</span>
+<span class="normal">2501</span>
+<span class="normal">2502</span>
+<span class="normal">2503</span>
+<span class="normal">2504</span>
+<span class="normal">2505</span>
+<span class="normal">2506</span>
+<span class="normal">2507</span>
+<span class="normal">2508</span>
 <span class="normal">2509</span>
 <span class="normal">2510</span>
 <span class="normal">2511</span>
@@ -9953,33 +9871,7 @@ the class and the refusal; the class shares the pooled KDE.</p>
 <span class="normal">2646</span>
 <span class="normal">2647</span>
 <span class="normal">2648</span>
-<span class="normal">2649</span>
-<span class="normal">2650</span>
-<span class="normal">2651</span>
-<span class="normal">2652</span>
-<span class="normal">2653</span>
-<span class="normal">2654</span>
-<span class="normal">2655</span>
-<span class="normal">2656</span>
-<span class="normal">2657</span>
-<span class="normal">2658</span>
-<span class="normal">2659</span>
-<span class="normal">2660</span>
-<span class="normal">2661</span>
-<span class="normal">2662</span>
-<span class="normal">2663</span>
-<span class="normal">2664</span>
-<span class="normal">2665</span>
-<span class="normal">2666</span>
-<span class="normal">2667</span>
-<span class="normal">2668</span>
-<span class="normal">2669</span>
-<span class="normal">2670</span>
-<span class="normal">2671</span>
-<span class="normal">2672</span>
-<span class="normal">2673</span>
-<span class="normal">2674</span>
-<span class="normal">2675</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update_support</span><span class="p">(</span>
+<span class="normal">2649</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update_support</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">support_x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">support_y</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
@@ -11009,19 +10901,7 @@ the class and the refusal; the class shares the pooled KDE.</p>
 <span class="normal">1281</span>
 <span class="normal">1282</span>
 <span class="normal">1283</span>
-<span class="normal">1284</span>
-<span class="normal">1285</span>
-<span class="normal">1286</span>
-<span class="normal">1287</span>
-<span class="normal">1288</span>
-<span class="normal">1289</span>
-<span class="normal">1290</span>
-<span class="normal">1291</span>
-<span class="normal">1292</span>
-<span class="normal">1293</span>
-<span class="normal">1294</span>
-<span class="normal">1295</span>
-<span class="normal">1296</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@beartype</span>
+<span class="normal">1284</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@beartype</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">Protonet</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Private class that implements a prototypical neural network for use in EQUINE.</span>
@@ -11039,7 +10919,6 @@ the class and the refusal; the class shares the pooled KDE.</p>
         <span class="n">epsilon</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
         <span class="n">device</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"cpu"</span><span class="p">,</span>
         <span class="n">pred_cov_type</span><span class="p">:</span> <span class="n">CovType</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="n">ood_cov_type</span><span class="p">:</span> <span class="n">CovType</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Protonet class constructor.</span>
@@ -11063,10 +10942,6 @@ the class and the refusal; the class shares the pooled KDE.</p>
 <span class="sd">        pred_cov_type : CovType, optional</span>
 <span class="sd">            Covariance of the class distances in eval mode; None selects the module</span>
 <span class="sd">            default ``PRED_COV_TYPE`` (DIAGONAL).</span>
-<span class="sd">        ood_cov_type : CovType, optional</span>
-<span class="sd">            Covariance of the distance to the global mean in the relative</span>
-<span class="sd">            Mahalanobis OOD score; None selects the module default ``OOD_COV_TYPE``</span>
-<span class="sd">            (DIAGONAL).</span>
 <span class="sd">        """</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">embedding_model</span> <span class="o">=</span> <span class="n">embedding_model</span>
@@ -11076,9 +10951,6 @@ the class and the refusal; the class shares the pooled KDE.</p>
         <span class="bp">self</span><span class="o">.</span><span class="n">emb_out_dim</span> <span class="o">=</span> <span class="n">emb_out_dim</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">pred_cov_type</span><span class="p">:</span> <span class="n">CovType</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">PRED_COV_TYPE</span> <span class="k">if</span> <span class="n">pred_cov_type</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">pred_cov_type</span>
-        <span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">ood_cov_type</span><span class="p">:</span> <span class="n">CovType</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">OOD_COV_TYPE</span> <span class="k">if</span> <span class="n">ood_cov_type</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">ood_cov_type</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">device</span>
@@ -11102,12 +10974,11 @@ the class and the refusal; the class shares the pooled KDE.</p>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""</span>
-<span class="sd">        Restore a pickled Protonet; a pickle without ``pred_cov_type`` or</span>
-<span class="sd">        ``ood_cov_type`` uses the module default for it. An ``epsilon`` the setter</span>
-<span class="sd">        takes is stored as the ``float`` it stores; any other is kept.</span>
+<span class="sd">        Restore a pickled Protonet; a pickle without ``pred_cov_type`` uses the</span>
+<span class="sd">        module default for it. An ``epsilon`` the setter takes is stored as the</span>
+<span class="sd">        ``float`` it stores; any other is kept.</span>
 <span class="sd">        """</span>
         <span class="n">state</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"pred_cov_type"</span><span class="p">,</span> <span class="n">PRED_COV_TYPE</span><span class="p">)</span>
-        <span class="n">state</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"ood_cov_type"</span><span class="p">,</span> <span class="n">OOD_COV_TYPE</span><span class="p">)</span>
         <span class="k">with</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">suppress</span><span class="p">(</span><span class="ne">ValueError</span><span class="p">):</span>
             <span class="n">state</span><span class="p">[</span><span class="s2">"epsilon"</span><span class="p">]</span> <span class="o">=</span> <span class="n">_require_epsilon</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"epsilon"</span><span class="p">),</span> <span class="s2">"epsilon"</span><span class="p">,</span> <span class="s2">""</span><span class="p">)</span>
         <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">__setstate__</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
@@ -11120,22 +10991,19 @@ the class and the refusal; the class shares the pooled KDE.</p>
 
 <span class="sd">        ``to``, ``cpu``, ``cuda`` and the dtype casts call it. Moving the model moves</span>
 <span class="sd">        every tensor the Protonet keeps and updates its ``device`` (see</span>
-<span class="sd">        ``equine._apply_to_stored_tensors``). When a FULL ``covariance`` or</span>
-<span class="sd">        ``global_covariance`` is float16 or bfloat16 before or after ``fn``, the</span>
-<span class="sd">        Protonet records that dtype as ``_covariances_rounded_to`` unless it already</span>
-<span class="sd">        holds a record; ``compute_distance`` refuses FULL covariances while the record</span>
-<span class="sd">        is held, and ``update_support`` removes it. It casts in ``_cast_keeping_fit``.</span>
+<span class="sd">        ``equine._apply_to_stored_tensors``). When a FULL ``covariance`` is float16 or</span>
+<span class="sd">        bfloat16 before ``fn``, the Protonet records that dtype as</span>
+<span class="sd">        ``_covariances_rounded_to`` unless it already holds a record;</span>
+<span class="sd">        ``compute_distance`` refuses FULL covariances while the record is held, and</span>
+<span class="sd">        ``update_support`` removes it. It casts in ``_cast_keeping_fit``.</span>
 <span class="sd">        """</span>
-        <span class="n">stored</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"covariance"</span><span class="p">,</span> <span class="s2">"global_covariance"</span><span class="p">)</span>
-        <span class="n">held</span> <span class="o">=</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">stored</span><span class="p">]</span>
+        <span class="n">cov</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"covariance"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">cov</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="ow">and</span> <span class="n">cov</span><span class="o">.</span><span class="n">dim</span><span class="p">()</span> <span class="o">==</span> <span class="mi">3</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">cov</span><span class="o">.</span><span class="n">dtype</span> <span class="ow">in</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float16</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">bfloat16</span><span class="p">):</span>
+                <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"_covariances_rounded_to"</span><span class="p">,</span> <span class="n">cov</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
         <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">_cast_keeping_fit</span><span class="p">():</span>
             <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">_apply</span><span class="p">(</span><span class="n">fn</span><span class="p">,</span> <span class="n">recurse</span><span class="p">)</span>
             <span class="n">_apply_to_stored_tensors</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">fn</span><span class="p">,</span> <span class="n">recurse</span><span class="p">)</span>
-        <span class="n">held</span> <span class="o">+=</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">stored</span><span class="p">]</span>
-        <span class="k">for</span> <span class="n">cov</span> <span class="ow">in</span> <span class="n">held</span><span class="p">:</span>
-            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">cov</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="ow">and</span> <span class="n">cov</span><span class="o">.</span><span class="n">dim</span><span class="p">()</span> <span class="o">==</span> <span class="mi">3</span><span class="p">:</span>
-                <span class="k">if</span> <span class="n">cov</span><span class="o">.</span><span class="n">dtype</span> <span class="ow">in</span> <span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">float16</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">bfloat16</span><span class="p">):</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"_covariances_rounded_to"</span><span class="p">,</span> <span class="n">cov</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span>
 
     <span class="nd">@contextlib</span><span class="o">.</span><span class="n">contextmanager</span>
@@ -11848,10 +11716,10 @@ the class and the refusal; the class shares the pooled KDE.</p>
 <span class="w">        </span><span class="sd">"""Method to calculate the global moments of the support embeddings for use in OOD score generation"""</span>
         <span class="n">embeddings</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="o">.</span><span class="n">values</span><span class="p">()))</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">global_covariance</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">compute_covariance_by_type</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ood_cov_type</span><span class="p">,</span> <span class="n">embeddings</span><span class="p">),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">compute_covariance_by_type</span><span class="p">(</span><span class="n">OOD_COV_TYPE</span><span class="p">,</span> <span class="n">embeddings</span><span class="p">),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span>
         <span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">global_covariance</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">regularize_covariance</span><span class="p">(</span>
-            <span class="n">OrderedDict</span><span class="p">({</span><span class="mi">0</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">global_covariance</span><span class="p">}),</span> <span class="bp">self</span><span class="o">.</span><span class="n">ood_cov_type</span><span class="p">,</span> <span class="s2">"epsilon"</span>
+            <span class="n">OrderedDict</span><span class="p">({</span><span class="mi">0</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">global_covariance</span><span class="p">}),</span> <span class="n">OOD_COV_TYPE</span><span class="p">,</span> <span class="s2">"epsilon"</span>
         <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">global_mean</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">embeddings</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
@@ -11898,7 +11766,7 @@ float32 holds as a finite value above 0, stored as a <code>float</code>.</p>
 
 
 <h3 id="equine.equine_protonet.Protonet.__init__" class="doc doc-heading">
-            <code class="highlight language-python"><span class="fm">__init__</span><span class="p">(</span><span class="n">embedding_model</span><span class="p">,</span> <span class="n">emb_out_dim</span><span class="p">,</span> <span class="n">cov_type</span><span class="p">,</span> <span class="n">cov_reg_type</span><span class="p">,</span> <span class="n">epsilon</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s1">'cpu'</span><span class="p">,</span> <span class="n">pred_cov_type</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">ood_cov_type</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
+            <code class="highlight language-python"><span class="fm">__init__</span><span class="p">(</span><span class="n">embedding_model</span><span class="p">,</span> <span class="n">emb_out_dim</span><span class="p">,</span> <span class="n">cov_type</span><span class="p">,</span> <span class="n">cov_reg_type</span><span class="p">,</span> <span class="n">epsilon</span><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="s1">'cpu'</span><span class="p">,</span> <span class="n">pred_cov_type</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span></code>
 
 <a href="#equine.equine_protonet.Protonet.__init__" class="headerlink" title="Permanent link">¤</a></h3>
 
@@ -12034,24 +11902,6 @@ default <code>PRED_COV_TYPE</code> (DIAGONAL).</p>
                   <code>None</code>
             </td>
           </tr>
-          <tr class="doc-section-item">
-            <td>
-                <code>ood_cov_type</code>
-            </td>
-            <td>
-                  <code><a class="autorefs autorefs-internal" title="CovType (equine.equine_protonet.CovType)" href="#equine.equine_protonet.CovType">CovType</a></code>
-            </td>
-            <td>
-              <div class="doc-md-description">
-                <p>Covariance of the distance to the global mean in the relative
-Mahalanobis OOD score; None selects the module default <code>OOD_COV_TYPE</code>
-(DIAGONAL).</p>
-              </div>
-            </td>
-            <td>
-                  <code>None</code>
-            </td>
-          </tr>
       </tbody>
     </table>
 
@@ -12106,15 +11956,7 @@ Mahalanobis OOD score; None selects the module default <code>OOD_COV_TYPE</code>
 <span class="normal">518</span>
 <span class="normal">519</span>
 <span class="normal">520</span>
-<span class="normal">521</span>
-<span class="normal">522</span>
-<span class="normal">523</span>
-<span class="normal">524</span>
-<span class="normal">525</span>
-<span class="normal">526</span>
-<span class="normal">527</span>
-<span class="normal">528</span>
-<span class="normal">529</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+<span class="normal">521</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">embedding_model</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span>
     <span class="n">emb_out_dim</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
@@ -12123,7 +11965,6 @@ Mahalanobis OOD score; None selects the module default <code>OOD_COV_TYPE</code>
     <span class="n">epsilon</span><span class="p">:</span> <span class="nb">float</span><span class="p">,</span>
     <span class="n">device</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"cpu"</span><span class="p">,</span>
     <span class="n">pred_cov_type</span><span class="p">:</span> <span class="n">CovType</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">ood_cov_type</span><span class="p">:</span> <span class="n">CovType</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Protonet class constructor.</span>
@@ -12147,10 +11988,6 @@ Mahalanobis OOD score; None selects the module default <code>OOD_COV_TYPE</code>
 <span class="sd">    pred_cov_type : CovType, optional</span>
 <span class="sd">        Covariance of the class distances in eval mode; None selects the module</span>
 <span class="sd">        default ``PRED_COV_TYPE`` (DIAGONAL).</span>
-<span class="sd">    ood_cov_type : CovType, optional</span>
-<span class="sd">        Covariance of the distance to the global mean in the relative</span>
-<span class="sd">        Mahalanobis OOD score; None selects the module default ``OOD_COV_TYPE``</span>
-<span class="sd">        (DIAGONAL).</span>
 <span class="sd">    """</span>
     <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="fm">__init__</span><span class="p">()</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">embedding_model</span> <span class="o">=</span> <span class="n">embedding_model</span>
@@ -12160,9 +11997,6 @@ Mahalanobis OOD score; None selects the module default <code>OOD_COV_TYPE</code>
     <span class="bp">self</span><span class="o">.</span><span class="n">emb_out_dim</span> <span class="o">=</span> <span class="n">emb_out_dim</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">pred_cov_type</span><span class="p">:</span> <span class="n">CovType</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">PRED_COV_TYPE</span> <span class="k">if</span> <span class="n">pred_cov_type</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">pred_cov_type</span>
-    <span class="p">)</span>
-    <span class="bp">self</span><span class="o">.</span><span class="n">ood_cov_type</span><span class="p">:</span> <span class="n">CovType</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">OOD_COV_TYPE</span> <span class="k">if</span> <span class="n">ood_cov_type</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">ood_cov_type</span>
     <span class="p">)</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">to</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">device</span> <span class="o">=</span> <span class="n">device</span>
@@ -12188,31 +12022,29 @@ Mahalanobis OOD score; None selects the module default <code>OOD_COV_TYPE</code>
 
     <div class="doc doc-contents ">
 
-        <p>Restore a pickled Protonet; a pickle without <code>pred_cov_type</code> or
-<code>ood_cov_type</code> uses the module default for it. An <code>epsilon</code> the setter
-takes is stored as the <code>float</code> it stores; any other is kept.</p>
+        <p>Restore a pickled Protonet; a pickle without <code>pred_cov_type</code> uses the
+module default for it. An <code>epsilon</code> the setter takes is stored as the
+<code>float</code> it stores; any other is kept.</p>
 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">543</span>
-<span class="normal">544</span>
-<span class="normal">545</span>
-<span class="normal">546</span>
-<span class="normal">547</span>
-<span class="normal">548</span>
-<span class="normal">549</span>
-<span class="normal">550</span>
-<span class="normal">551</span>
-<span class="normal">552</span>
-<span class="normal">553</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">535</span>
+<span class="normal">536</span>
+<span class="normal">537</span>
+<span class="normal">538</span>
+<span class="normal">539</span>
+<span class="normal">540</span>
+<span class="normal">541</span>
+<span class="normal">542</span>
+<span class="normal">543</span>
+<span class="normal">544</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
-<span class="sd">    Restore a pickled Protonet; a pickle without ``pred_cov_type`` or</span>
-<span class="sd">    ``ood_cov_type`` uses the module default for it. An ``epsilon`` the setter</span>
-<span class="sd">    takes is stored as the ``float`` it stores; any other is kept.</span>
+<span class="sd">    Restore a pickled Protonet; a pickle without ``pred_cov_type`` uses the</span>
+<span class="sd">    module default for it. An ``epsilon`` the setter takes is stored as the</span>
+<span class="sd">    ``float`` it stores; any other is kept.</span>
 <span class="sd">    """</span>
     <span class="n">state</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"pred_cov_type"</span><span class="p">,</span> <span class="n">PRED_COV_TYPE</span><span class="p">)</span>
-    <span class="n">state</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"ood_cov_type"</span><span class="p">,</span> <span class="n">OOD_COV_TYPE</span><span class="p">)</span>
     <span class="k">with</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">suppress</span><span class="p">(</span><span class="ne">ValueError</span><span class="p">):</span>
         <span class="n">state</span><span class="p">[</span><span class="s2">"epsilon"</span><span class="p">]</span> <span class="o">=</span> <span class="n">_require_epsilon</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"epsilon"</span><span class="p">),</span> <span class="s2">"epsilon"</span><span class="p">,</span> <span class="s2">""</span><span class="p">)</span>
     <span class="nb">super</span><span class="p">()</span><span class="o">.</span><span class="n">__setstate__</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
@@ -12292,22 +12124,22 @@ takes is stored as the <code>float</code> it stores; any other is kept.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1099</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1087</span>
+<span class="normal">1088</span>
+<span class="normal">1089</span>
+<span class="normal">1090</span>
+<span class="normal">1091</span>
+<span class="normal">1092</span>
+<span class="normal">1093</span>
+<span class="normal">1094</span>
+<span class="normal">1095</span>
+<span class="normal">1096</span>
+<span class="normal">1097</span>
+<span class="normal">1098</span>
+<span class="normal">1099</span>
 <span class="normal">1100</span>
 <span class="normal">1101</span>
-<span class="normal">1102</span>
-<span class="normal">1103</span>
-<span class="normal">1104</span>
-<span class="normal">1105</span>
-<span class="normal">1106</span>
-<span class="normal">1107</span>
-<span class="normal">1108</span>
-<span class="normal">1109</span>
-<span class="normal">1110</span>
-<span class="normal">1111</span>
-<span class="normal">1112</span>
-<span class="normal">1113</span>
-<span class="normal">1114</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_classes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">distances</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="normal">1102</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_classes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">distances</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Method to compute predicted classes from distances via a softmax function.</span>
 
@@ -12400,7 +12232,19 @@ Note that this method is only called once per episode, and the resulting tensor 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">706</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">694</span>
+<span class="normal">695</span>
+<span class="normal">696</span>
+<span class="normal">697</span>
+<span class="normal">698</span>
+<span class="normal">699</span>
+<span class="normal">700</span>
+<span class="normal">701</span>
+<span class="normal">702</span>
+<span class="normal">703</span>
+<span class="normal">704</span>
+<span class="normal">705</span>
+<span class="normal">706</span>
 <span class="normal">707</span>
 <span class="normal">708</span>
 <span class="normal">709</span>
@@ -12411,19 +12255,7 @@ Note that this method is only called once per episode, and the resulting tensor 
 <span class="normal">714</span>
 <span class="normal">715</span>
 <span class="normal">716</span>
-<span class="normal">717</span>
-<span class="normal">718</span>
-<span class="normal">719</span>
-<span class="normal">720</span>
-<span class="normal">721</span>
-<span class="normal">722</span>
-<span class="normal">723</span>
-<span class="normal">724</span>
-<span class="normal">725</span>
-<span class="normal">726</span>
-<span class="normal">727</span>
-<span class="normal">728</span>
-<span class="normal">729</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+<span class="normal">717</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">compute_covariance</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cov_type</span><span class="p">:</span> <span class="n">CovType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Method for generating the (regularized) support example covariance matrix(es) used for calculating distances.</span>
@@ -12575,7 +12407,19 @@ first unless Python runs with <code>-O</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">738</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">726</span>
+<span class="normal">727</span>
+<span class="normal">728</span>
+<span class="normal">729</span>
+<span class="normal">730</span>
+<span class="normal">731</span>
+<span class="normal">732</span>
+<span class="normal">733</span>
+<span class="normal">734</span>
+<span class="normal">735</span>
+<span class="normal">736</span>
+<span class="normal">737</span>
+<span class="normal">738</span>
 <span class="normal">739</span>
 <span class="normal">740</span>
 <span class="normal">741</span>
@@ -12607,19 +12451,7 @@ first unless Python runs with <code>-O</code>.</p>
 <span class="normal">767</span>
 <span class="normal">768</span>
 <span class="normal">769</span>
-<span class="normal">770</span>
-<span class="normal">771</span>
-<span class="normal">772</span>
-<span class="normal">773</span>
-<span class="normal">774</span>
-<span class="normal">775</span>
-<span class="normal">776</span>
-<span class="normal">777</span>
-<span class="normal">778</span>
-<span class="normal">779</span>
-<span class="normal">780</span>
-<span class="normal">781</span>
-<span class="normal">782</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_covariance_by_type</span><span class="p">(</span>
+<span class="normal">770</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_covariance_by_type</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span> <span class="n">cov_type</span><span class="p">:</span> <span class="n">CovType</span><span class="p">,</span> <span class="n">embedding</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -12831,7 +12663,19 @@ requires grad and holds one is named first.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 947</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 935</span>
+<span class="normal"> 936</span>
+<span class="normal"> 937</span>
+<span class="normal"> 938</span>
+<span class="normal"> 939</span>
+<span class="normal"> 940</span>
+<span class="normal"> 941</span>
+<span class="normal"> 942</span>
+<span class="normal"> 943</span>
+<span class="normal"> 944</span>
+<span class="normal"> 945</span>
+<span class="normal"> 946</span>
+<span class="normal"> 947</span>
 <span class="normal"> 948</span>
 <span class="normal"> 949</span>
 <span class="normal"> 950</span>
@@ -12951,19 +12795,7 @@ requires grad and holds one is named first.</p>
 <span class="normal">1064</span>
 <span class="normal">1065</span>
 <span class="normal">1066</span>
-<span class="normal">1067</span>
-<span class="normal">1068</span>
-<span class="normal">1069</span>
-<span class="normal">1070</span>
-<span class="normal">1071</span>
-<span class="normal">1072</span>
-<span class="normal">1073</span>
-<span class="normal">1074</span>
-<span class="normal">1075</span>
-<span class="normal">1076</span>
-<span class="normal">1077</span>
-<span class="normal">1078</span>
-<span class="normal">1079</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="n">X_embed</span><span class="p">,</span> <span class="n">mu</span><span class="p">:</span> <span class="n">X_embed</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="n">mu</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>
+<span class="normal">1067</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="n">X_embed</span><span class="p">,</span> <span class="n">mu</span><span class="p">:</span> <span class="n">X_embed</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="n">mu</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">compute_distance</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">X_embed</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
@@ -13172,21 +13004,21 @@ requires grad and holds one is named first.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">659</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">647</span>
+<span class="normal">648</span>
+<span class="normal">649</span>
+<span class="normal">650</span>
+<span class="normal">651</span>
+<span class="normal">652</span>
+<span class="normal">653</span>
+<span class="normal">654</span>
+<span class="normal">655</span>
+<span class="normal">656</span>
+<span class="normal">657</span>
+<span class="normal">658</span>
+<span class="normal">659</span>
 <span class="normal">660</span>
-<span class="normal">661</span>
-<span class="normal">662</span>
-<span class="normal">663</span>
-<span class="normal">664</span>
-<span class="normal">665</span>
-<span class="normal">666</span>
-<span class="normal">667</span>
-<span class="normal">668</span>
-<span class="normal">669</span>
-<span class="normal">670</span>
-<span class="normal">671</span>
-<span class="normal">672</span>
-<span class="normal">673</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_embeddings</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="normal">661</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_embeddings</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Method for calculating model embeddings using both the given embedding model and the added model head.</span>
 
@@ -13223,25 +13055,25 @@ requires grad and holds one is named first.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1286</span>
-<span class="normal">1287</span>
-<span class="normal">1288</span>
-<span class="normal">1289</span>
-<span class="normal">1290</span>
-<span class="normal">1291</span>
-<span class="normal">1292</span>
-<span class="normal">1293</span>
-<span class="normal">1294</span>
-<span class="normal">1295</span>
-<span class="normal">1296</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1274</span>
+<span class="normal">1275</span>
+<span class="normal">1276</span>
+<span class="normal">1277</span>
+<span class="normal">1278</span>
+<span class="normal">1279</span>
+<span class="normal">1280</span>
+<span class="normal">1281</span>
+<span class="normal">1282</span>
+<span class="normal">1283</span>
+<span class="normal">1284</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">compute_global_moments</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Method to calculate the global moments of the support embeddings for use in OOD score generation"""</span>
     <span class="n">embeddings</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="o">.</span><span class="n">values</span><span class="p">()))</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">global_covariance</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">unsqueeze</span><span class="p">(</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">compute_covariance_by_type</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">ood_cov_type</span><span class="p">,</span> <span class="n">embeddings</span><span class="p">),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">compute_covariance_by_type</span><span class="p">(</span><span class="n">OOD_COV_TYPE</span><span class="p">,</span> <span class="n">embeddings</span><span class="p">),</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span>
     <span class="p">)</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">global_covariance</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">regularize_covariance</span><span class="p">(</span>
-        <span class="n">OrderedDict</span><span class="p">({</span><span class="mi">0</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">global_covariance</span><span class="p">}),</span> <span class="bp">self</span><span class="o">.</span><span class="n">ood_cov_type</span><span class="p">,</span> <span class="s2">"epsilon"</span>
+        <span class="n">OrderedDict</span><span class="p">({</span><span class="mi">0</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">global_covariance</span><span class="p">}),</span> <span class="n">OOD_COV_TYPE</span><span class="p">,</span> <span class="s2">"epsilon"</span>
     <span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">global_mean</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">embeddings</span><span class="p">,</span> <span class="n">dim</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
@@ -13290,18 +13122,18 @@ requires grad and holds one is named first.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">683</span>
-<span class="normal">684</span>
-<span class="normal">685</span>
-<span class="normal">686</span>
-<span class="normal">687</span>
-<span class="normal">688</span>
-<span class="normal">689</span>
-<span class="normal">690</span>
-<span class="normal">691</span>
-<span class="normal">692</span>
-<span class="normal">693</span>
-<span class="normal">694</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">671</span>
+<span class="normal">672</span>
+<span class="normal">673</span>
+<span class="normal">674</span>
+<span class="normal">675</span>
+<span class="normal">676</span>
+<span class="normal">677</span>
+<span class="normal">678</span>
+<span class="normal">679</span>
+<span class="normal">680</span>
+<span class="normal">681</span>
+<span class="normal">682</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">compute_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Method for computing class prototypes based on given support examples.</span>
@@ -13478,7 +13310,19 @@ than there are classes (<code>N - K &lt; 1</code>), as for an empty
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">853</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">841</span>
+<span class="normal">842</span>
+<span class="normal">843</span>
+<span class="normal">844</span>
+<span class="normal">845</span>
+<span class="normal">846</span>
+<span class="normal">847</span>
+<span class="normal">848</span>
+<span class="normal">849</span>
+<span class="normal">850</span>
+<span class="normal">851</span>
+<span class="normal">852</span>
+<span class="normal">853</span>
 <span class="normal">854</span>
 <span class="normal">855</span>
 <span class="normal">856</span>
@@ -13558,19 +13402,7 @@ than there are classes (<code>N - K &lt; 1</code>), as for an empty
 <span class="normal">930</span>
 <span class="normal">931</span>
 <span class="normal">932</span>
-<span class="normal">933</span>
-<span class="normal">934</span>
-<span class="normal">935</span>
-<span class="normal">936</span>
-<span class="normal">937</span>
-<span class="normal">938</span>
-<span class="normal">939</span>
-<span class="normal">940</span>
-<span class="normal">941</span>
-<span class="normal">942</span>
-<span class="normal">943</span>
-<span class="normal">944</span>
-<span class="normal">945</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_shared_covariance</span><span class="p">(</span>
+<span class="normal">933</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_shared_covariance</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span> <span class="n">class_cov_dict</span><span class="p">:</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">],</span> <span class="n">cov_type</span><span class="p">:</span> <span class="n">CovType</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -13749,7 +13581,19 @@ it to the model's device.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">626</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">614</span>
+<span class="normal">615</span>
+<span class="normal">616</span>
+<span class="normal">617</span>
+<span class="normal">618</span>
+<span class="normal">619</span>
+<span class="normal">620</span>
+<span class="normal">621</span>
+<span class="normal">622</span>
+<span class="normal">623</span>
+<span class="normal">624</span>
+<span class="normal">625</span>
+<span class="normal">626</span>
 <span class="normal">627</span>
 <span class="normal">628</span>
 <span class="normal">629</span>
@@ -13768,19 +13612,7 @@ it to the model's device.</p>
 <span class="normal">642</span>
 <span class="normal">643</span>
 <span class="normal">644</span>
-<span class="normal">645</span>
-<span class="normal">646</span>
-<span class="normal">647</span>
-<span class="normal">648</span>
-<span class="normal">649</span>
-<span class="normal">650</span>
-<span class="normal">651</span>
-<span class="normal">652</span>
-<span class="normal">653</span>
-<span class="normal">654</span>
-<span class="normal">655</span>
-<span class="normal">656</span>
-<span class="normal">657</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">create_model_head</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">emb_out_dim</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">:</span>
+<span class="normal">645</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">create_model_head</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">emb_out_dim</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Build the model head, the layer between the embedding model's output and the</span>
 <span class="sd">    embeddings that the class distances are computed on: a</span>
@@ -13947,7 +13779,19 @@ one a cast of the fitted model rounded to float16 or bfloat16 (see
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1116</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1104</span>
+<span class="normal">1105</span>
+<span class="normal">1106</span>
+<span class="normal">1107</span>
+<span class="normal">1108</span>
+<span class="normal">1109</span>
+<span class="normal">1110</span>
+<span class="normal">1111</span>
+<span class="normal">1112</span>
+<span class="normal">1113</span>
+<span class="normal">1114</span>
+<span class="normal">1115</span>
+<span class="normal">1116</span>
 <span class="normal">1117</span>
 <span class="normal">1118</span>
 <span class="normal">1119</span>
@@ -13971,19 +13815,7 @@ one a cast of the fitted model rounded to float16 or bfloat16 (see
 <span class="normal">1137</span>
 <span class="normal">1138</span>
 <span class="normal">1139</span>
-<span class="normal">1140</span>
-<span class="normal">1141</span>
-<span class="normal">1142</span>
-<span class="normal">1143</span>
-<span class="normal">1144</span>
-<span class="normal">1145</span>
-<span class="normal">1146</span>
-<span class="normal">1147</span>
-<span class="normal">1148</span>
-<span class="normal">1149</span>
-<span class="normal">1150</span>
-<span class="normal">1151</span>
-<span class="normal">1152</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span>
+<span class="normal">1140</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"X"</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -14155,7 +13987,19 @@ Python runs with <code>-O</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">784</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">772</span>
+<span class="normal">773</span>
+<span class="normal">774</span>
+<span class="normal">775</span>
+<span class="normal">776</span>
+<span class="normal">777</span>
+<span class="normal">778</span>
+<span class="normal">779</span>
+<span class="normal">780</span>
+<span class="normal">781</span>
+<span class="normal">782</span>
+<span class="normal">783</span>
+<span class="normal">784</span>
 <span class="normal">785</span>
 <span class="normal">786</span>
 <span class="normal">787</span>
@@ -14210,19 +14054,7 @@ Python runs with <code>-O</code>.</p>
 <span class="normal">836</span>
 <span class="normal">837</span>
 <span class="normal">838</span>
-<span class="normal">839</span>
-<span class="normal">840</span>
-<span class="normal">841</span>
-<span class="normal">842</span>
-<span class="normal">843</span>
-<span class="normal">844</span>
-<span class="normal">845</span>
-<span class="normal">846</span>
-<span class="normal">847</span>
-<span class="normal">848</span>
-<span class="normal">849</span>
-<span class="normal">850</span>
-<span class="normal">851</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">regularize_covariance</span><span class="p">(</span>
+<span class="normal">839</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">regularize_covariance</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">class_cov_dict</span><span class="p">:</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">],</span>
     <span class="n">cov_type</span><span class="p">:</span> <span class="n">CovType</span><span class="p">,</span>
@@ -14389,7 +14221,19 @@ embedding model cannot read them.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1213</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1201</span>
+<span class="normal">1202</span>
+<span class="normal">1203</span>
+<span class="normal">1204</span>
+<span class="normal">1205</span>
+<span class="normal">1206</span>
+<span class="normal">1207</span>
+<span class="normal">1208</span>
+<span class="normal">1209</span>
+<span class="normal">1210</span>
+<span class="normal">1211</span>
+<span class="normal">1212</span>
+<span class="normal">1213</span>
 <span class="normal">1214</span>
 <span class="normal">1215</span>
 <span class="normal">1216</span>
@@ -14448,19 +14292,7 @@ embedding model cannot read them.</p>
 <span class="normal">1269</span>
 <span class="normal">1270</span>
 <span class="normal">1271</span>
-<span class="normal">1272</span>
-<span class="normal">1273</span>
-<span class="normal">1274</span>
-<span class="normal">1275</span>
-<span class="normal">1276</span>
-<span class="normal">1277</span>
-<span class="normal">1278</span>
-<span class="normal">1279</span>
-<span class="normal">1280</span>
-<span class="normal">1281</span>
-<span class="normal">1282</span>
-<span class="normal">1283</span>
-<span class="normal">1284</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update_support</span><span class="p">(</span>
+<span class="normal">1272</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update_support</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">support</span><span class="p">:</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>

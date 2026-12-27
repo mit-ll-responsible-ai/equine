@@ -83,6 +83,12 @@
   predictions, also when trained further. A value that is not `None` or a float
   from 1e-6 to 1e6 raises `ValueError`; one of another type is a type error while
   contracts are on (beartype's `BeartypeCallHintParamViolation`).
+- **`EquineGP`'s projection keeps distances.** The fixed random matrix between
+  the embedding model and the GP is orthogonal in a new model; in EQUINE 0.1.8
+  it was Gaussian, which stretched some directions far more than others (#308).
+  New models give different predictions. On VNAT the OOD AUROC of `ood_scores`
+  rises by 0.008 to 0.021 on average (15 seeds, 16-wide embeddings). A model
+  file holds the matrix, so models saved before keep their predictions.
 - **`EquineOutput.variances`** (#175): `EquineGP.predict` also returns the
   predictive variance of each example's logits, at least 0, before the
   temperature. It is usually larger for examples unlike the training data,

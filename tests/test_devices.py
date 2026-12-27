@@ -1123,7 +1123,7 @@ def test_gp_train_model_accepts_float64_dataset(device):
     "dtype", [torch.uint8, torch.uint16, torch.uint32, torch.uint64, torch.int64]
 )
 def test_gp_calibrate_temperature_accepts_integer_labels_on_the_device(device, dtype):
-    model, x, y = _gp(device, data=overlapping_dataset(240, seed=0))
+    model, x, y = _gp(device, data=overlapping_dataset(240, seed=0), seed=1)
     model.calibrate_temperature(x.to(device), y.to(device=device, dtype=dtype))
     assert model.temperature.item() != 1.0
     assert not model.temperature.requires_grad

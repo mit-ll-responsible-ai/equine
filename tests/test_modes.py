@@ -21,7 +21,7 @@ import pytest
 import torch
 from builders import quick_gp, quick_protonet
 from conftest import BasicEmbeddingModel, RecordingEmbedding, assert_valid_prediction
-from golden_data import CLASSES, FEATURES, separable_dataset
+from golden_data import CLASSES, FEATURES, overlapping_dataset, separable_dataset
 
 import equine as eq
 
@@ -226,38 +226,32 @@ def _update_support(model, x, y):
 
 
 def _calibrate(model, x, y):
-    if isinstance(model, eq.EquineProtonet):
-        model.calibrate_temperature(x, y.long(), num_calibration_epochs=2)
-    else:
-        ds = torch.utils.data.TensorDataset(x, y.long())
-        model.calibrate_model(ds, num_calibration_epochs=2, calibration_batch_size=32)
+    model.calibrate_temperature(x, y)
 
 
 @_MODES
-def test_gp_calibrate_model_restores_callers_mode(training):
-    """calibrate_model() computes in eval mode without touching the Laplace buffers
-    and restores the caller's mode."""
+def test_gp_calibrate_temperature_restores_callers_mode(training):
+    """calibrate_temperature() computes in eval mode without touching the Laplace
+    buffers and restores the caller's mode."""
     model, x, y = _gp()
-    ds = torch.utils.data.TensorDataset(x, y.long())
     precision = model.model.precision.clone()
     seen_data = model.model.seen_data.clone()
     init_temp = model.temperature.clone()
 
     _set_mode(model, training)
     model.embedding_model.modes.clear()
-    torch.manual_seed(1)
-    model.calibrate_model(ds, num_calibration_epochs=2, calibration_batch_size=32)
+    model.calibrate_temperature(x, y)
     _ran_in_eval_mode(model.embedding_model)
     _assert_mode(model, training)
     assert not model.temperature.requires_grad
     torch.testing.assert_close(model.model.precision, precision, atol=0, rtol=0)
     torch.testing.assert_close(model.model.seen_data, seen_data, atol=0, rtol=0)
     calibrated = model.temperature.clone()
+    assert not torch.equal(calibrated, init_temp)
 
     model.temperature.copy_(init_temp)
     model.eval()
-    torch.manual_seed(1)
-    model.calibrate_model(ds, num_calibration_epochs=2, calibration_batch_size=32)
+    model.calibrate_temperature(x, y)
     torch.testing.assert_close(calibrated, model.temperature)
 
 
@@ -269,15 +263,16 @@ def test_protonet_calibrate_temperature_restores_callers_mode(training):
 
     _set_mode(model, training)
     model.embedding_model.modes.clear()
-    model.calibrate_temperature(x, y.long(), num_calibration_epochs=2)
+    model.calibrate_temperature(x, y)
     _ran_in_eval_mode(model.embedding_model)
     _assert_mode(model, training)
     assert not model.temperature.requires_grad
     calibrated = model.temperature.clone()
+    assert not torch.equal(calibrated, init_temp)
 
     model.temperature.copy_(init_temp)
     model.eval()
-    model.calibrate_temperature(x, y.long(), num_calibration_epochs=2)
+    model.calibrate_temperature(x, y)
     torch.testing.assert_close(calibrated, model.temperature)
 
 
@@ -335,12 +330,15 @@ def _batchnorm_embedding() -> torch.nn.Sequential:
 
 
 def _protonet_with(make_embedding, **kwargs):
-    model, x, y = quick_protonet(make_embedding, **kwargs)
+    data = overlapping_dataset(120, seed=8)
+    model, x, y = quick_protonet(make_embedding, data=data, **kwargs)
     return model, x, y.long()
 
 
 def _gp_with(make_embedding):
-    return quick_gp(make_embedding, num_epochs=2)
+    return quick_gp(
+        make_embedding, num_epochs=10, data=overlapping_dataset(120, seed=8)
+    )
 
 
 @pytest.mark.parametrize(

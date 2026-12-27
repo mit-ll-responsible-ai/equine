@@ -15,7 +15,13 @@ from conftest import (
     model_state,
     stored_tensors,
 )
-from golden_data import CLASSES, FEATURES, golden_dtype, separable_dataset
+from golden_data import (
+    CLASSES,
+    FEATURES,
+    golden_dtype,
+    overlapping_dataset,
+    separable_dataset,
+)
 from torchmetrics.classification import MulticlassAccuracy
 
 import equine as eq
@@ -277,8 +283,8 @@ def test_training_and_calibration_run_under_any_grad_mode(build, context, made) 
     """Under ``torch.no_grad()`` or ``torch.inference_mode()``, on data created before
     the context or inside it, a refused train_model call leaves the fit as it was,
     and train_model and calibration run, store no inference tensor or autograd
-    history, and leave a model that predicts."""
-    model, x, y = build()
+    history, and leave a model with another temperature that predicts."""
+    model, x, y = build(data=overlapping_dataset(240, seed=0))
     if isinstance(model, eq.EquineGP):
         opt = torch.optim.SGD(model.parameters(), lr=0.05)
         loss = torch.nn.CrossEntropyLoss()
@@ -300,7 +306,9 @@ def test_training_and_calibration_run_under_any_grad_mode(build, context, made) 
             train(data, **refused)
         assert_model_unchanged(model, before)
         train(data, **fit)
-        _calibrate(model, x, y)
+        start = model.temperature.item()
+        model.calibrate_temperature(x, y)
+    assert model.temperature.item() != start
     _assert_no_autograd_history(model)
     assert not [name for name, t in stored_tensors(model).items() if t.is_inference()]
     assert_valid_prediction(model.predict(x), len(x), CLASSES)
@@ -320,38 +328,6 @@ def test_a_model_loaded_from_a_file_keeps_no_autograd_history(build, tmp_path) -
     copy.deepcopy(loaded)
 
 
-@pytest.mark.parametrize(
-    "build, calibrate",
-    [
-        (quick_protonet, lambda m, x, y, **kw: m.calibrate_temperature(x, y, **kw)),
-        (
-            quick_gp,
-            lambda m, x, y, **kw: m.calibrate_model(
-                torch.utils.data.TensorDataset(x, y), **kw
-            ),
-        ),
-    ],
-    ids=["protonet", "gp"],
-)
-@pytest.mark.parametrize("dtype", [None, torch.bfloat16], ids=["float32", "bfloat16"])
-def test_calibration_keeps_the_temperature_at_or_above_the_floor(
-    monkeypatch, build, calibrate, dtype
-) -> None:
-    model, x, y = build(dtype=dtype)
-    used = []
-    cross_entropy = torch.nn.functional.cross_entropy
-
-    def record(*args, **kwargs):
-        used.append(model.temperature.item())
-        return cross_entropy(*args, **kwargs)
-
-    monkeypatch.setattr(torch.nn.functional, "cross_entropy", record)
-    calibrate(model, x, y, num_calibration_epochs=200, calibration_lr=5.0)
-    assert len(used) == 200
-    assert min(used) >= MIN_TEMPERATURE
-    assert model.temperature.item() >= MIN_TEMPERATURE
-
-
 def test_a_model_given_only_a_support_lists_no_training_examples(tmp_path) -> None:
     """``numTrainExamples`` of a model that was never trained is an empty list, in
     the model and in the file it saves."""
@@ -364,50 +340,6 @@ def test_a_model_given_only_a_support_lists_no_training_examples(tmp_path) -> No
     assert eq.load_equine_model(path).train_summary["numTrainExamples"] == []
 
 
-def _calibrate(model, x, y, **options):
-    if isinstance(model, eq.EquineGP):
-        data = torch.utils.data.TensorDataset(x, y.float())
-        return model.calibrate_model(data, **options)
-    return model.calibrate_temperature(x, y, **options)
-
-
-@pytest.mark.parametrize("build", [quick_protonet, quick_gp], ids=["protonet", "gp"])
-def test_a_calibration_step_that_overflows_names_calibration_lr(build) -> None:
-    """A calibration_lr so large that the optimizer step overflows the temperature's
-    dtype is refused naming it and the repair, which calibrates; the temperature is
-    left as it was, and EquineProtonet.train_model refuses it before training."""
-    model, x, y = build()
-    before = copy.deepcopy(model.state_dict())
-    calls = [lambda: _calibrate(model, x, y, calibration_lr=1e38)]
-    if isinstance(model, eq.EquineProtonet):
-        data = torch.utils.data.TensorDataset(x, y)
-        calls.append(lambda: model.train_model(data, 2, calibration_lr=1e38))
-    for call in calls:
-        with pytest.raises(ValueError, match=r"^calibration_lr \(1e\+38\) .* as 0.01"):
-            call()
-    assert all(torch.equal(before[k], v) for k, v in model.state_dict().items())
-    _calibrate(model, x, y, calibration_lr=0.01)
-
-
-def test_a_gp_temperature_made_infinite_names_calibration_lr_as_a_cause() -> None:
-    model, x, y = quick_gp()
-    with pytest.raises(ValueError, match="or calibration_lr .* is too large"):
-        _calibrate(model, x, y, calibration_lr=1e37, num_calibration_epochs=5)
-
-
-def test_a_protonet_temperature_made_infinite_names_calibration_lr_as_a_cause() -> None:
-    """A Protonet calibrated on mislabelled examples at calibration_lr 3e37 makes its
-    temperature infinite: the epoch is refused naming calibration_lr, the temperature
-    is restored, and at calibration_lr 0.01 it calibrates."""
-    model, x, y = quick_protonet(use_temperature=True)
-    before, wrong = model.temperature.clone(), (y + 1) % CLASSES
-    with pytest.raises(ValueError, match=r"calibration_lr \(3e\+37\) is too large"):
-        model.calibrate_temperature(x, wrong, 20, 3e37)
-    assert torch.equal(model.temperature, before)
-    model.calibrate_temperature(x, wrong, 20, 0.01)
-    assert bool(torch.isfinite(model.temperature).all())
-
-
 _UNUSABLE = (
     r"the model's temperature must be a floating-point tensor of shape \(1,\) "
     r"holding a finite value above 0, but it is a tensor of dtype float32 holding "
@@ -416,7 +348,10 @@ _REPAIR = (
     r"; assign a temperature of at least 0\.001, such as "
     r"model\.temperature = torch\.ones\(1, device=model\.device\), then "
 )
-_SCALED = [functools.partial(quick_protonet, use_temperature=True), quick_gp]
+_SCALED = [
+    functools.partial(quick_protonet, use_temperature=True),
+    functools.partial(quick_gp, num_epochs=10),
+]
 
 
 @pytest.mark.parametrize(
@@ -429,7 +364,7 @@ def test_a_temperature_the_outputs_cannot_be_divided_by_is_refused(build, value)
     """predict and forward refuse a temperature of NaN, 0, -0.5, -1 or infinity, and
     one of 1e-40, by which the distances or logits overflow, naming the repair;
     following it, the model predicts."""
-    model, x, _ = build()
+    model, x, _ = build(data=overlapping_dataset(240, seed=0))
     model.temperature.fill_(value)
     cause = f"{_UNUSABLE}{value}"
     if value == 1e-40:
@@ -445,11 +380,12 @@ def test_a_temperature_the_outputs_cannot_be_divided_by_is_refused(build, value)
 
 @pytest.mark.parametrize("build", _SCALED, ids=["protonet", "gp"])
 def test_a_temperature_float32_cannot_hold_is_refused_after_a_cast(build) -> None:
-    """A model trained under a float64 default dtype with init_temperature 1e300 and
-    cast with float() has an infinite temperature, which predict refuses naming the
-    repair; following it, the model predicts."""
+    """A model trained under a float64 default dtype with init_temperature 1e300, set
+    to that temperature and cast with float() has an infinite temperature, which
+    predict refuses naming the repair; following it, the model predicts."""
     with golden_dtype():
         model, x, _ = build(init_temperature=1e300)
+    model.temperature.fill_(model.init_temperature)
     model.float()
     with pytest.raises(ValueError, match=rf"^Cannot predict: {_UNUSABLE}inf{_REPAIR}"):
         model.predict(x.float())
@@ -461,16 +397,17 @@ def test_a_temperature_float32_cannot_hold_is_refused_after_a_cast(build) -> Non
 def test_calibration_refuses_a_temperature_it_cannot_start_from(build) -> None:
     """Calibration refuses a NaN temperature before anything changes, naming the
     repair; following it, the model calibrates."""
-    model, x, y = build()
+    model, x, y = build(data=overlapping_dataset(240, seed=0))
     model.temperature.fill_(math.nan)
     with pytest.raises(
         ValueError, match=rf"^Cannot calibrate: {_UNUSABLE}nan{_REPAIR}calibrate\.$"
     ):
-        _calibrate(model, x, y)
+        model.calibrate_temperature(x, y)
     assert bool(model.temperature.isnan().all())
     model.temperature = torch.ones(1, device=model.device)
-    _calibrate(model, x, y)
+    model.calibrate_temperature(x, y)
     assert model.temperature.item() >= MIN_TEMPERATURE
+    assert model.temperature.item() != 1.0
 
 
 @pytest.mark.parametrize("build", [quick_protonet, quick_gp], ids=["protonet", "gp"])
@@ -615,8 +552,12 @@ _gp_with_support = functools.partial(quick_gp, vis_support=True)
             "calib_x",
             lambda m, x, y: m.update_support(x, y, calib_x=x > 0, calib_y=y),
         ),
-        (quick_protonet, "calib_x", lambda m, x, y: _calibrate(m, x > 0, y)),
-        (_gp_with_support, "dataset", lambda m, x, y: _calibrate(m, x > 0, y)),
+        (quick_protonet, "calib_x", lambda m, x, y: m.calibrate_temperature(x > 0, y)),
+        (
+            _gp_with_support,
+            "calib_x",
+            lambda m, x, y: m.calibrate_temperature(x > 0, y),
+        ),
         (_gp_with_support, "dataset", lambda m, x, y: _fit_gp(m, x > 0, y)),
         (
             _gp_with_support,
@@ -632,8 +573,8 @@ _gp_with_support = functools.partial(quick_gp, vis_support=True)
     ],
     ids=[
         "update_support",
-        "calibrate_temperature",
-        "calibrate_model",
+        "protonet-calibrate_temperature",
+        "gp-calibrate_temperature",
         "train_model",
         "validation_dataset",
     ],

@@ -8,6 +8,8 @@ import itertools
 import math
 import numbers
 import os
+import sys
+import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
@@ -921,50 +923,78 @@ def _require_rows(x: torch.Tensor, name: str) -> None:
         )
 
 
-def _require_calibration_settings(
-    num_calibration_epochs: object, calibration_lr: object, dtype: torch.dtype
-) -> None:
-    """
-    Refuse temperature-calibration settings that are not a count of epochs and a
-    learning rate of ``torch.optim.Adam`` for a temperature of ``dtype``.
+def _warn_at_caller(message: str) -> None:
+    """``warnings.warn(message, UserWarning)`` attributed to the innermost caller
+    outside EQUINE, beartype's wrappers and torch's function decorators."""
+    internal = (os.path.dirname(__file__) + os.sep, "<@beartype(")
+    frame, stacklevel = sys._getframe(1), 2
+    while frame.f_back is not None and (
+        frame.f_code.co_filename.startswith(internal)
+        or frame.f_globals.get("__name__") == "torch.utils._contextlib"
+    ):
+        frame, stacklevel = frame.f_back, stacklevel + 1
+    warnings.warn(message, UserWarning, stacklevel=stacklevel)
 
-    Parameters
-    ----------
-    num_calibration_epochs : object
-        The number of calibration epochs.
-    calibration_lr : object
-        The learning rate of the temperature.
-    dtype : torch.dtype
-        The dtype of the temperature.
 
-    Raises
-    ------
-    ValueError
-        If ``num_calibration_epochs`` is not an int of at least 0 (a bool is
-        refused), ``calibration_lr`` is not a float that is finite and above 0
-        (an int or a bool is refused), or Adam's first step size,
-        ``calibration_lr / (1 - 0.9)``, is above the largest value of ``dtype``.
+def _require_calibration_examples(calib_x: torch.Tensor, calib_y: torch.Tensor) -> None:
+    """Raise ``ValueError`` when ``calib_x`` and ``calib_y`` hold no example, or as
+    ``_require_same_length`` and ``_require_whole_number_labels`` do."""
+    _require_same_length(calib_x, calib_y, "calib_x", "calib_y")
+    _require_whole_number_labels(calib_y, None, "calib_y")
+    if calib_x.numel() == 0:
+        raise ValueError("calib_x holds no examples; give at least one and its label.")
+
+
+def _best_temperature(
+    logits: torch.Tensor, columns: torch.Tensor, highest: float
+) -> float | None:
     """
-    epochs = num_calibration_epochs
-    if type(epochs) is not int or epochs < 0:
-        shown = f" {epochs}" if type(epochs) is int and epochs > -(10**6) else ""
-        raise ValueError(
-            "num_calibration_epochs must be a non-negative integer (an int >= 0, not "
-            "a bool; 0 leaves the temperature unchanged); got "
-            f"{type(epochs).__name__}{shown}."
+    The temperature ``T`` from ``MIN_TEMPERATURE`` to ``highest`` with the lowest
+    cross-entropy between ``logits / T`` and the class ``columns``, by bisection in
+    float64 on the CPU; None when every row's column has its largest logit, or when
+    the logits predict the columns no better than equal probabilities do.
+    """
+    logits = logits.detach().cpu().to(torch.float64)
+    # Each row's largest logit is 0 from here on, which leaves its softmax as it was.
+    logits = logits - logits.amax(dim=1, keepdim=True)
+    labelled = logits.gather(1, columns.cpu()[:, None]).mean()
+    if not logits.mean() < labelled < 0:
+        return None
+
+    def expected(log_temperature: float) -> torch.Tensor:
+        # The cross-entropy falls with a lower T where this is below ``labelled``.
+        p = (logits / math.exp(log_temperature)).softmax(dim=1)
+        return (p * logits).sum(dim=1).mean()
+
+    low, high = math.log(MIN_TEMPERATURE), math.log(highest)
+    for _ in range(64):
+        middle = (low + high) / 2
+        if expected(middle) < labelled:
+            high = middle
+        else:
+            low = middle
+    return min(math.exp(high), highest)
+
+
+def _fit_temperature(
+    model: Equine, logits: torch.Tensor, columns: torch.Tensor
+) -> bool:
+    """Set ``model.temperature`` to ``_best_temperature`` and return True; without
+    one, warn, leave it as it is and return False."""
+    dtypes = (model.temperature.dtype, torch.float32)
+    highest = min(torch.finfo(dtype).max for dtype in dtypes)
+    best = _best_temperature(logits, columns, highest)
+    if best is None:
+        _warn_at_caller(
+            f"The temperature stays at {model.temperature.item():g}: no temperature "
+            "gives the calibration examples the lowest NLL, because the model "
+            "classifies all of them correctly, or no better than by guessing. To fit "
+            "one, call calibrate_temperature with more examples, not used for training."
         )
-    lr = calibration_lr
-    if not isinstance(lr, float) or not math.isfinite(lr) or lr <= 0:
-        raise ValueError(
-            "calibration_lr must be a finite float above 0 (not an int or a bool), "
-            f"such as 0.01 or 1.0; got {_truncate(repr(lr), 80)}."
-        )
-    if lr / (1 - 0.9) > torch.finfo(dtype).max:
-        raise ValueError(
-            f"calibration_lr ({lr}) is too large for a {dtype} temperature: Adam's "
-            f"first step size, calibration_lr / (1 - 0.9), is above "
-            f"{torch.finfo(dtype).max:g}; pass a smaller calibration_lr, such as 0.01."
-        )
+        return False
+    with torch.inference_mode(False):
+        model.temperature = torch.full_like(model.temperature, best)
+    return True
 
 
 def _require_support(support: Mapping[Any, Any], method: str, train_call: str) -> None:

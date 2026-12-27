@@ -54,6 +54,15 @@ def separable_dataset(seed: int = SEED):
     return torch.utils.data.TensorDataset(x, y.float()), x, y
 
 
+def overlapping_dataset(rows: int, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """``rows`` examples of 3 classes that overlap, and their int64 labels."""
+    gen = torch.Generator().manual_seed(seed)
+    y = torch.arange(rows) % CLASSES
+    x = torch.randn(rows, FEATURES, generator=gen)
+    x[:, :CLASSES] += torch.nn.functional.one_hot(y, CLASSES)
+    return x, y
+
+
 def query_batch(seed: int = QUERY_SEED) -> torch.Tensor:
     """Fixed in-distribution queries: one per class, same construction as the training data.
 
@@ -207,9 +216,10 @@ def fixture_protonet_nondefault() -> eq.EquineProtonet:
 def fixture_gp_nondefault() -> eq.EquineGP:
     """The recipe of the float32 model in tests/fixtures/gp_v4_nondefault.eq.
 
-    ``fixture_gp`` with feature and label names, then ``calibrate_model``; the persisted
-    temperature differs from 1.0. The stored file is checked as stored, against
-    tests/fixtures/expected.json.
+    ``fixture_gp`` with feature and label names, then ``calibrate_temperature``, which
+    keeps a temperature of 1.0 on this data. The stored file's temperature, which
+    differs from 1.0, came from an earlier calibration method. The stored file is
+    checked as stored, against tests/fixtures/expected.json.
     """
     torch.manual_seed(0)
     model = eq.EquineGP(
@@ -230,7 +240,7 @@ def fixture_gp_nondefault() -> eq.EquineGP:
         vis_support=True,
         support_size=10,
     )
-    model.calibrate_model(dataset, num_calibration_epochs=5)
+    model.calibrate_temperature(*dataset.tensors)
     return model
 
 

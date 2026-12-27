@@ -265,7 +265,8 @@ def entries(kind, model, x, y, folder):
     embedding = dict(embedding_model=BasicEmbeddingModel(FEATURES, CLASSES))
     init = dict(emb_out_dim=CLASSES, init_temperature=1.0, device="cpu", **embedding)
     init |= dict(feature_names=list("abcdef"), label_names=list("xyz"))
-    steps = dict(calibration_lr=0.01)
+    # 4 examples of each class have another class's label; a GP embeds them in batches.
+    calibration = dict(calib_x=x.repeat(3, 1), calib_y=y.roll(4).repeat(3))
     if kind.startswith("gp"):
         train = functools.wraps(model.train_model)(
             lambda **kw: model.train_model(**kw)["val_metrics"]
@@ -278,25 +279,23 @@ def entries(kind, model, x, y, folder):
         fit |= dict(vis_support=True)
         init |= dict(num_classes=CLASSES)
         support = dict(support_x=x, support_y=y, support_size=5)
-        calibrate = model.calibrate_model
-        sizes = dict(dataset=data, calibration_batch_size=32, **steps)
     else:
         init |= dict(relative_mahal=True, use_temperature=False)
-        train, calibrate = model.train_model, model.calibrate_temperature
+        train = model.train_model
         fit = dict(dataset=data, num_episodes=2, calib_frac=0.2, support_size=10)
-        fit |= dict(way=3, episode_size=30, **steps)
+        fit |= dict(way=3, episode_size=30)
         fit |= dict(
             loss_fn=torch.nn.functional.cross_entropy, opt_class=torch.optim.Adam
         )
         support = dict(support_x=x[1::2], support_y=y[1::2], calib_frac=0.2)
         support |= dict(calib_x=x[::2], calib_y=y[::2], label_names=list("xyz"))
-        sizes = dict(calib_x=x, calib_y=y, **steps)
     build = functools.wraps(type(model).__init__)(
         lambda embedding_model, **kw: BUILD[kind](lambda: embedding_model, **kw)[0]
     )
-    functions = [build, train, model.update_support, calibrate, model.predict]
-    functions += [model.forward, model.save, type(model).load, eq.load_equine_model]
-    valid = [init, fit, support, sizes, dict(X=x), dict(X=x), dict(path=saved)]
+    functions = [build, train, model.update_support, model.calibrate_temperature]
+    functions += [model.predict, model.forward, model.save, type(model).load]
+    functions += [eq.load_equine_model]
+    valid = [init, fit, support, calibration, dict(X=x), dict(X=x), dict(path=saved)]
     valid += [dict(path=saved, **embedding), dict(model_path=saved, **embedding)]
     return dict(zip(METHODS, zip(functions, valid)))
 
@@ -632,16 +631,20 @@ def test_purity(kind, name, training, frozen):
     """A trained model stores no tensor with a grad_fn. predict, forward and
     calibration over an embedding with dropout, called in training or eval mode,
     with the embedding in the same mode or frozen in eval mode: the result is the
-    eval-mode result, only a calibrated temperature changes, every module keeps its
-    mode, and no stored tensor gains a grad_fn or requires_grad. A training-mode
-    forward may be refused instead."""
-    model, x, y = _built(kind, make_embedding=dropout_embedding)
+    eval-mode result, only a calibrated temperature and a Protonet's
+    ``use_temperature`` change, every module keeps its mode, and no stored tensor
+    gains a grad_fn or requires_grad. A training-mode forward may be refused
+    instead."""
+    options = {"num_epochs": 10} if kind == "gp" else {}
+    model, x, y = _built(kind, make_embedding=dropout_embedding, **options)
     assert all(t.grad_fn is None for t in stored_tensors(model).values())
     model, reference = copy.deepcopy(model), copy.deepcopy(model)
     expected = call(kind, reference, x, y, name)
+    assert (reference.temperature.item() != 1.0) == (name == "calibrate")
     model.train(training)
     model.embedding_model.train(training and not frozen)
     before = {**model_state(model), "temperature": reference.temperature.clone()}
+    before["use_temperature"] = model_state(reference)["use_temperature"]
     grads = {key: t.requires_grad for key, t in stored_tensors(model).items()}
     if training and name == "forward":
         with contextlib.suppress(RuntimeError):
@@ -787,7 +790,9 @@ def refuse_or_work(kind, entry, name, label):
 
 ENTRIES = [(kind, entry) for kind in BUILD for entry in METHODS]
 NO_SUPPORT = dict(predict="X", forward="X", update_support="support_x")
-NO_SUPPORT |= dict(train_model="dataset validation_dataset", calibrate="dataset")
+NO_SUPPORT |= dict(
+    train_model="dataset validation_dataset", calibrate="calib_x calib_y"
+)
 ENTRIES += [("gp-no-support", entry) for entry in NO_SUPPORT]
 ENTRIES += [("utils", name) for name in UTILITIES]
 
@@ -958,8 +963,8 @@ def test_equivariance(kind, labels):
         assert torch.allclose(a.classes, b.classes[rows][:, columns], rtol=0, atol=1e-6)
         assert torch.allclose(a.ood_scores, b.ood_scores[rows], rtol=0, atol=1e-5)
 
-    options = {"use_temperature": True} if kind == "protonet" else {}
-    model, x, y = trained(kind, **options)
+    model, x, y = trained(kind)
+    model.calibrate_temperature(x, y.roll(4))
     batch = x[::15]
     out = model.predict(batch)
     forward = model(batch).softmax(1) if kind == "gp" else model(batch)
@@ -975,7 +980,9 @@ def test_equivariance(kind, labels):
         ):
             torch.manual_seed(0)
             clone.update_support(x[1::2], new[1::2], calib_x=x[::2], calib_y=new[::2])
-            clone.calibrate_temperature(x[::2], new[::2])
+            clone.temperature.fill_(1.0)
+            clone.calibrate_temperature(x[::2], new.roll(4)[::2])
+            assert clone.temperature.item() != 1.0
         close(renamed.predict(x), model.predict(x), columns=columns)
         assert torch.allclose(renamed.temperature, model.temperature, rtol=1e-5)
 
@@ -1012,9 +1019,11 @@ def test_temperature_independence(options, temperature):
     temperature, at a generated one from 1e-3 to 1e8, at 1 and without
     ``use_temperature``."""
     try:
-        model, x, _ = trained("protonet", use_temperature=True, **options)
+        model, x, y = trained("protonet", **options)
     except ValueError:
         reject()
+    model.calibrate_temperature(x, y.roll(4))
+    assert model.temperature.item() != 1.0
     calibrated = model.predict(x).ood_scores
     for value in (temperature, 1.0):
         model.temperature.fill_(value)
@@ -1039,15 +1048,14 @@ test_temperature_independence_defects = defects(
     dtype=st.sampled_from([F32, F64, BF16]),
     cov_type=st.sampled_from(eq.CovType),
     hot=st.sampled_from([1.0, 1e8]),
-    rate=st.sampled_from([0.01, 5.0]),
 )
-def test_range_and_finiteness(kind, rows, scale, dtype, cov_type, hot, rate):
+def test_range_and_finiteness(kind, rows, scale, dtype, cov_type, hot):
     """Training in each dtype, covariance type and starting temperature on ``rows``
     scaled examples per class is refused (a ValueError or LinAlgError that
     ``assert_refusal`` accepts) or returns a model with finite stored tensors;
-    calibrating it at a generated rate is refused with such a ValueError or leaves
-    finite tensors and a temperature of at least 1e-3. Its predictions for queries,
-    some too large to embed, are valid or refused with such a ValueError."""
+    calibrating it is refused with such a ValueError or leaves finite tensors and a
+    temperature of at least 1e-3. Its predictions for queries, some too large to
+    embed, are valid or refused with such a ValueError."""
     parts = [separable_dataset(seed)[1:] for seed in range(6)]
     x, y = torch.cat([p[0] for p in parts]), torch.cat([p[1] for p in parts])
     x, y = x[y.argsort(stable=True)], y.sort().values
@@ -1061,7 +1069,7 @@ def test_range_and_finiteness(kind, rows, scale, dtype, cov_type, hot, rate):
             return assert_refusal(error)
         function, valid = entries(kind, model, x, y.to(x.dtype), "")["calibrate"]
         try:
-            function(**valid | dict(num_calibration_epochs=9, calibration_lr=rate))
+            function(**valid)
         except ValueError as error:
             assert_refusal(error)
         assert all(t.isfinite().all() for t in stored_tensors(model).values())
@@ -1074,27 +1082,10 @@ def test_range_and_finiteness(kind, rows, scale, dtype, cov_type, hot, rate):
 
 
 RANGE_AND_FINITENESS = {
-    "gp-inputs-scaled-1e30": ("gp", 11, 1e30, F32, UNIT, 1.0, 0.01),
-    "protonet-full-cov-bfloat16": ("protonet", 14, 1.0, BF16, FULL, 1.0, 0.01),
-    "protonet-inputs-scaled-1e-6": ("protonet", 14, 1e-6, F32, UNIT, 1.0, 0.01),
-    "protonet-bfloat16-calibration-floor": (
-        "protonet",
-        14,
-        1.0,
-        BF16,
-        DIAGONAL,
-        1.0,
-        5.0,
-    ),
-    "gp-float16-init-temperature": (
-        "gp",
-        14,
-        1.0,
-        torch.float16,
-        UNIT,
-        65519.999,
-        0.01,
-    ),
+    "gp-inputs-scaled-1e30": ("gp", 11, 1e30, F32, UNIT, 1.0),
+    "protonet-full-cov-bfloat16": ("protonet", 14, 1.0, BF16, FULL, 1.0),
+    "protonet-inputs-scaled-1e-6": ("protonet", 14, 1e-6, F32, UNIT, 1.0),
+    "gp-float16-init-temperature": ("gp", 14, 1.0, torch.float16, UNIT, 65519.999),
 }
 test_range_and_finiteness_defects = defects(
     test_range_and_finiteness, RANGE_AND_FINITENESS

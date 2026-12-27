@@ -1870,6 +1870,7 @@ class EquineProtonet(Equine):
         is in eval mode. ``forward``, ``predict``, ``calibrate_temperature`` and
         ``save`` then refuse it until ``update_support`` or a ``train_model`` call
         returns. The weights keep the optimizer steps taken before the error.
+        Frozen submodules of the embedding model stay in eval mode (see ``Equine``).
         Runs with autograd on under the caller's grad or inference mode, also on
         inputs created under it (see ``Equine``).
         """
@@ -1949,7 +1950,7 @@ class EquineProtonet(Equine):
         head = self.model.model_head
         frozen = not any(p.requires_grad for p in self.parameters())
         try:
-            self.train()
+            self._train_unfrozen()
             if frozen:
                 head.requires_grad_(True)
 

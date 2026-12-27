@@ -162,7 +162,11 @@ class _RandomFourierFeatures(torch.nn.Module):
     feature_scale: torch.Tensor
 
     def __init__(
-        self, in_dim: int, num_random_features: int, feature_scale: float
+        self,
+        in_dim: int,
+        num_random_features: int,
+        feature_scale: float,
+        length_scale: float | None = None,
     ) -> None:
         """
         Initialize the _RandomFourierFeatures module, which generates random Fourier features
@@ -176,6 +180,9 @@ class _RandomFourierFeatures(torch.nn.Module):
             The number of random Fourier features to generate.
         feature_scale : float
             The scaling factor for the random Fourier features.
+        length_scale : float, optional
+            The length scale of the Gaussian kernel that the features approximate;
+            None uses ``sqrt(in_dim) / 2``.
         """
         super().__init__()
         self.register_buffer("feature_scale", torch.tensor(feature_scale, device="cpu"))
@@ -195,7 +202,9 @@ class _RandomFourierFeatures(torch.nn.Module):
 
         feature_norm = torch.randn(W.shape, device="cpu") ** 2
 
-        W = W * feature_norm.sum(0).sqrt()
+        if length_scale is None:
+            length_scale = math.sqrt(in_dim) / 2
+        W = W * feature_norm.sum(0).sqrt() / length_scale
         self.register_buffer("W", W)
 
         b: torch.Tensor = torch.empty(num_random_features, device="cpu").uniform_(
@@ -310,6 +319,7 @@ class _Laplace(torch.nn.Module):
         feature_scale: float,
         mean_field_factor: float,
         ridge_penalty: float = 1.0,
+        length_scale: float | None = None,
     ) -> None:
         """
         Initialize the _Laplace module.
@@ -332,6 +342,8 @@ class _Laplace(torch.nn.Module):
             The mean-field factor for the Gaussian-Softmax approximation.
         ridge_penalty : float, optional
             The ridge penalty for the Laplace approximation.
+        length_scale : float, optional
+            The length scale of the kernel (see ``_RandomFourierFeatures``).
         """
         super().__init__()
         self.feature_extractor = feature_extractor
@@ -348,7 +360,7 @@ class _Laplace(torch.nn.Module):
         )
 
         self.rff: _RandomFourierFeatures = _RandomFourierFeatures(
-            num_gp_features, num_random_features, feature_scale
+            num_gp_features, num_random_features, feature_scale, length_scale
         )
         self.beta: torch.nn.Linear = torch.nn.Linear(
             num_random_features, num_outputs, device="cpu"
@@ -909,6 +921,7 @@ class EquineGP(Equine):
         device: str = "cpu",
         feature_names: list[str] | None = None,
         label_names: list[str] | None = None,
+        length_scale: float | None = None,
     ) -> None:
         """
         Initialize the EquineGP model.
@@ -932,6 +945,14 @@ class EquineGP(Equine):
             List of strings of the names of the tabular features (ex ["duration", "fiat_mean", ...])
         label_names : list[str], optional
             List of strings of the names of the labels (ex ["streaming", "voip", ...])
+        length_scale : float, optional
+            The length scale of the GP's Gaussian kernel, which compares projected
+            embeddings with a norm of about ``sqrt(emb_out_dim)``; None uses
+            ``sqrt(emb_out_dim) / 2``. With one that is too short for the data, new
+            examples look unrelated to the training data and their predictions are
+            close to guesses; a longer one can help then, as with wide frozen
+            embeddings whose classes are hard to separate. A model file holds the
+            kernel, which ``load`` restores.
 
         Raises
         ------
@@ -943,7 +964,9 @@ class EquineGP(Equine):
             is not a float of at least ``MIN_TEMPERATURE`` (1e-3) that float32
             (float64 under a float64 default dtype) holds as a finite value,
             ``device`` is not a device this machine has, or ``feature_names`` or
-            ``label_names`` is not None or a list of strings.
+            ``label_names`` is not None or a list of strings. If ``length_scale`` is
+            not None or a float from 1e-6 to 1e6 (beartype refuses another type first
+            unless Python runs with ``-O``).
         """
         _require_init_arguments(
             embedding_model, init_temperature, device, feature_names, label_names
@@ -953,6 +976,13 @@ class EquineGP(Equine):
         if num_classes < 2:
             raise ValueError(f"num_classes must be at least 2, got {num_classes}.")
         _positive_int(num_random_features, "num_random_features")
+        if length_scale is not None and not (
+            isinstance(length_scale, float) and 1e-6 <= length_scale <= 1e6
+        ):
+            raise ValueError(
+                "length_scale must be a float from 1e-6 to 1e6, such as 4.0, or None "
+                f"for sqrt(emb_out_dim) / 2; got {length_scale!r}."
+            )
         super().__init__(
             embedding_model,
             device=device,
@@ -981,6 +1011,7 @@ class EquineGP(Equine):
             self.feature_scale,
             self.mean_field_factor,
             self.ridge_penalty,
+            length_scale,
         )
         # Moves the temperature buffer and the Laplace head onto the model's device.
         self.to(self.device)

@@ -284,7 +284,7 @@ def test_training_and_calibration_run_under_any_grad_mode(build, context, made) 
     the context or inside it, a refused train_model call leaves the fit as it was,
     and train_model and calibration run, store no inference tensor or autograd
     history, and leave a model with another temperature that predicts."""
-    model, x, y = build(data=overlapping_dataset(240, seed=0))
+    model, x, y = build(data=overlapping_dataset(240, seed=0), seed=1)
     if isinstance(model, eq.EquineGP):
         opt = torch.optim.SGD(model.parameters(), lr=0.05)
         loss = torch.nn.CrossEntropyLoss()
@@ -397,7 +397,7 @@ def test_a_temperature_float32_cannot_hold_is_refused_after_a_cast(build) -> Non
 def test_calibration_refuses_a_temperature_it_cannot_start_from(build) -> None:
     """Calibration refuses a NaN temperature before anything changes, naming the
     repair; following it, the model calibrates."""
-    model, x, y = build(data=overlapping_dataset(240, seed=0))
+    model, x, y = build(data=overlapping_dataset(240, seed=0), seed=1)
     model.temperature.fill_(math.nan)
     with pytest.raises(
         ValueError, match=rf"^Cannot calibrate: {_UNUSABLE}nan{_REPAIR}calibrate\.$"

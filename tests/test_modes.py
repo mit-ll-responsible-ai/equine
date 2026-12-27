@@ -17,11 +17,14 @@ an entry point makes reports eval mode, and its result equals the one computed a
 ``model.eval()``.
 """
 
+import copy
+
 import pytest
 import torch
 from builders import quick_gp, quick_protonet
 from conftest import BasicEmbeddingModel, RecordingEmbedding, assert_valid_prediction
 from golden_data import CLASSES, FEATURES, overlapping_dataset, separable_dataset
+from torch.nn.utils.parametrizations import spectral_norm
 
 import equine as eq
 
@@ -371,6 +374,40 @@ def test_frozen_embedding_stays_frozen(build, entry_point):
     entry_point(model, x, y)
     assert model.training is False
     assert model.embedding_model.training is True
+
+
+@pytest.mark.parametrize("frozen", ["embedding", "first-block"])
+@pytest.mark.parametrize("build", [_protonet_with, _gp_with], ids=["protonet", "gp"])
+def test_train_model_keeps_frozen_submodules_in_eval_mode(build, frozen):
+    """``train_model`` runs a submodule whose parameters are all frozen in eval mode:
+    its dropout is off and its BatchNorm statistics stay bit for bit as they were. A
+    block with trainable parameters runs in training mode."""
+    embedding = torch.nn.Sequential(
+        *(
+            torch.nn.Sequential(
+                spectral_norm(torch.nn.Linear(width, CLASSES)),
+                torch.nn.BatchNorm1d(CLASSES),
+                torch.nn.Dropout(0.5),
+            )
+            for width in (FEATURES, CLASSES)
+        )
+    )
+    (embedding if frozen == "embedding" else embedding[0]).requires_grad_(False)
+    before = copy.deepcopy(embedding.state_dict())
+    modes: list[list[bool]] = [[], []]
+    for block, seen in zip(embedding, modes):
+        block[2].register_forward_pre_hook(
+            lambda m, _, seen=seen: seen.append(m.training)
+        )
+    build(lambda: torch.nn.Sequential(embedding))
+    after = embedding.state_dict()
+    changed = [name for name in before if not torch.equal(before[name], after[name])]
+    assert modes[0] and not any(modes[0])
+    if frozen == "embedding":
+        assert not any(modes[1]) and not changed
+    else:
+        assert modes[1][0] and "1.1.running_mean" in changed
+        assert all(name.startswith("1.") for name in changed)
 
 
 class MergingLinear(torch.nn.Linear):

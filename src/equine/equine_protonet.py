@@ -642,11 +642,13 @@ class Protonet(torch.nn.Module):
         Build the model head, the layer between the embedding model's output and the
         embeddings that the class distances are computed on: a
         ``torch.nn.Linear(emb_out_dim, emb_out_dim)`` with weight ``I`` and bias 0,
-        built without drawing random numbers. ``train_model`` trains it with the
-        embedding model. It computes in the dtype of its input (its weight and bias
-        are cast to that dtype), under ``torch.autocast`` too; until it is trained,
-        it returns a finite input unchanged. An input whose last dimension is not
-        ``emb_out_dim`` raises ``ValueError``.
+        built without drawing random numbers and without ``requires_grad``.
+        ``train_model`` trains it when no parameter of the model requires grad, as
+        with a frozen embedding model; ``model_head.requires_grad_(True)`` trains it
+        together with the embedding model. It computes in the dtype of its input (its
+        weight and bias are cast to that dtype), under ``torch.autocast`` too; until
+        it is trained, it returns a finite input unchanged. An input whose last
+        dimension is not ``emb_out_dim`` raises ``ValueError``.
 
         Parameters
         ----------
@@ -666,7 +668,7 @@ class Protonet(torch.nn.Module):
             head.weight.zero_()
             head.weight.diagonal().fill_(1)
             head.bias.zero_()
-        return head
+        return head.requires_grad_(False)
 
     def compute_embeddings(self, X: torch.Tensor) -> torch.Tensor:
         """
@@ -1401,7 +1403,7 @@ class EquineProtonet(Equine):
         device: str = "cpu",
         feature_names: list[str] | None = None,
         label_names: list[str] | None = None,
-        ood_distance: str = "rmd_sq",
+        ood_distance: str = "rmd_sqrt",
         pred_cov_type: CovType | None = None,
         ood_cov_type: CovType | None = None,
         min_kde_samples: int | None = None,
@@ -1443,12 +1445,12 @@ class EquineProtonet(Equine):
         label_names : list[str], optional
             List of strings of the names of the labels (ex ["streaming", "voip", ...])
         ood_distance : str, optional
-            The OOD statistic, by default ``"rmd_sq"``. With ``relative_mahal``:
-            the squared Mahalanobis distance to the predicted class prototype
-            minus the squared Mahalanobis distance to the mean of the support
-            embeddings; without it, the Mahalanobis distance to the predicted
-            class prototype. ``"rmd_sqrt"``: with ``relative_mahal`` it subtracts
-            the distances themselves; without it, both values give the same
+            The OOD statistic, by default ``"rmd_sqrt"``. With ``relative_mahal``:
+            the Mahalanobis distance to the predicted class prototype minus the
+            Mahalanobis distance to the mean of the support embeddings; without
+            it, the Mahalanobis distance to the predicted class prototype.
+            ``"rmd_sq"``: with ``relative_mahal`` it subtracts the squared
+            distances; without it, both values give the same
             scores. Both are computed without the temperature. A model file
             without this setting loads as ``"rmd_sqrt"``. With
             ``relative_mahal``, the outlier-score KDEs are fitted for the
@@ -1781,7 +1783,8 @@ class EquineProtonet(Equine):
         calibration_lr: float = 0.01,
     ) -> dict[str, Any]:
         """
-        Train or fine-tune an EquineProtonet model.
+        Train or fine-tune an EquineProtonet model: the parameters that require grad,
+        or the model head when none does (see ``Protonet.create_model_head``).
 
         Parameters
         ----------
@@ -1969,8 +1972,12 @@ class EquineProtonet(Equine):
         if calib_y.device.type != "cpu":
             model_calib_y = calib_y.to(self.device)
 
+        head = self.model.model_head
+        frozen = not any(p.requires_grad for p in self.parameters())
         try:
             self.train()
+            if frozen:
+                head.requires_grad_(True)
 
             if restart is not None:
                 # init_temperature in _temperature_dtype of the buffer's dtype.
@@ -2064,6 +2071,9 @@ class EquineProtonet(Equine):
                 self.model.__dict__.pop(name, None)
             self.outlier_score_kde, self._outlier_grids = OrderedDict(), {}
             raise
+        finally:
+            if frozen:
+                head.requires_grad_(False)
 
     def _fit_settings(self) -> dict[str, tuple[Any, Any]]:
         """

@@ -2917,7 +2917,12 @@ _EXAMPLE = r"input_example is not a tensor of shape \(0, \.\.\.\) .*" + _RESAVE
         ),
         pytest.param(
             *_P,
-            lambda ckpt: _first_nan(ckpt["model_head_save"]["weight"]),
+            lambda ckpt: ckpt.update(
+                model_head_save={
+                    "weight": torch.full((3, 3), torch.nan),
+                    "bias": torch.zeros(3),
+                }
+            ),
             r"model_head_save\['weight'\] holds NaN .*; train a new model",
             id="nan-head-weight",
         ),

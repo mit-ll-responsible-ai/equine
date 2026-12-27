@@ -8,8 +8,8 @@
   mean in the relative-Mahalanobis OOD score, which 0.1.8 fixed at DIAGONAL
   (`None` keeps DIAGONAL). Saved only when not the default. The best pair
   depends on the data, and some can score OOD examples as less unusual than the
-  test set: of 124 models trained on the toy and VNAT data, the OOD AUROC fell
-  below 0.5 on 90 with DIAGONAL and FULL, on 70 or more with a UNIT
+  test set: of 126 models trained on the toy and VNAT data, the OOD AUROC fell
+  below 0.5 on 85 with DIAGONAL and FULL, on 45 or more with a UNIT
   `pred_cov_type`, and on at most 4 with any other pair (#349).
 - **`update_support(calib_x=, calib_y=)`**: an explicit calibration set for
   the outlier scores, so the whole support is kept and the split is
@@ -394,17 +394,14 @@
   positive-definite matrix; EQUINE 0.1.8 saved a model whose precision matrix
   could not be inverted, and its first prediction then failed or used a
   covariance that was not that matrix's inverse.
-- **Protonet OOD statistic.** With `relative_mahal=True` (the
-  default), a new `EquineProtonet` scores OOD on the squared Mahalanobis
-  distance to the predicted class's prototype minus the squared Mahalanobis
-  distance to the mean of the support embeddings; EQUINE 0.1.8 subtracted the
-  distances themselves. The squared distances are computed without the
-  temperature, like the distances the outlier-score KDEs are fitted on; with
-  `use_temperature=True` the temperature still scales the class
-  probabilities. OOD scores of new models differ from 0.1.8's on the same
-  data and stay in [0, 1]. The new `EquineProtonet` parameter `ood_distance`
-  selects the statistic: `"rmd_sq"` (the default) or `"rmd_sqrt"` (0.1.8's
-  difference of the distances, also computed without the temperature). `save`
+- **Protonet OOD statistic.** The new `EquineProtonet` parameter
+  `ood_distance` selects the statistic used with `relative_mahal=True` (the
+  default): `"rmd_sqrt"` (the default, as in EQUINE 0.1.8) is the Mahalanobis
+  distance to the predicted class's prototype minus the Mahalanobis distance
+  to the mean of the support embeddings, and `"rmd_sq"` is the difference of
+  the squared distances. Both are computed without the temperature, like the
+  distances the outlier-score KDEs are fitted on; with `use_temperature=True`
+  the temperature still scales the class probabilities. `save`
   writes the setting; a model file without it, which includes every file
   `equine.upgrade` writes from an EQUINE 0.1.x file, loads as `"rmd_sqrt"`.
   `load` builds the model from the file's settings and then sets
@@ -1028,11 +1025,13 @@
   not have a grad_fn), or `ValueError` (optimizer got an empty parameter list)
   for an embedding model without parameters (#256). The head is now a
   `torch.nn.Linear(emb_out_dim, emb_out_dim)` with weight `I` and bias 0,
-  built without drawing random numbers, and `train_model` trains it with the
-  embedding model. It computes in the dtype of the embedding model's output,
-  under `torch.autocast` too. Until it is trained it returns that output
-  unchanged (for finite values), as the `Identity` did; models trained with
-  `train_model` change. `save()`
+  built without drawing random numbers. `train_model` trains it when no
+  parameter of the model requires grad, as with a frozen embedding model, and
+  together with a trainable embedding model only after
+  `model.model.model_head.requires_grad_(True)` (#432). It computes in the
+  dtype of the embedding model's output, under `torch.autocast` too. Until it
+  is trained it returns that output unchanged (for finite values), as the
+  `Identity` did. `save()`
   writes no head weights when the head equals, dtype included, the one
   `create_model_head` builds in the default dtype (as for a model given its
   support by `update_support` alone), and `equine.upgrade` writes none for a

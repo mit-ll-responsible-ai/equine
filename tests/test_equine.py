@@ -702,45 +702,138 @@ def test_a_gp_pickled_without_an_input_example_predicts(tmp_path, vis_support) -
         loaded.predict(x > 0)
 
 
-def test_a_protonet_refuses_x_whose_examples_embed_to_more_than_one_row() -> None:
-    model, x, _ = quick_protonet()
-    with pytest.raises(ValueError, match=r"pass X with examples of shape \(6,\)"):
-        model.predict(x[:5].unsqueeze(1).repeat(1, 2, 1))
+@pytest.mark.parametrize("kind", ["protonet", "gp"])
+def test_examples_with_an_extra_dimension_are_refused(kind) -> None:
+    """Examples of shape (2, 6), which the embedding model maps to two rows each, are
+    refused by predict, forward, update_support and calibration naming the argument
+    and the shape (6,) of the model's examples; the model stays as it was."""
+    model, x, y = (quick_protonet if kind == "protonet" else quick_gp)()
+    size = {"calib_frac": 0.2} if kind == "protonet" else {"support_size": 5}
+    before = model_state(model)
+    x = x.unsqueeze(1).repeat(1, 2, 1)
+    for name, call in {
+        "X": lambda: model.predict(x),
+        " X": lambda: model(x),
+        "support_x": lambda: model.update_support(x, y, **size),
+        "calib_x": lambda: model.calibrate_temperature(x, y),
+    }.items():
+        message = rf"of {name.strip()}, not one row per example; pass {name.strip()} "
+        with pytest.raises(
+            ValueError, match=message + r"with examples of shape \(6,\)"
+        ):
+            call()
+        assert_model_unchanged(model, before)
 
 
-@pytest.mark.parametrize("episodes", [None, 2, 0], ids=["X", "episodes", "no-episodes"])
-def test_examples_of_the_support_shape_that_embed_to_more_rows_name_the_embedding(
-    episodes,
+@pytest.mark.parametrize(
+    "case", ["protonet", "gp", "protonet-episodes", "protonet-no-episodes", "gp-train"]
+)
+def test_an_embedding_that_gives_rows_an_extra_dimension_is_refused(case) -> None:
+    """An embedding model whose output a forward hook gives an extra dimension is
+    refused by predict, of a batch and of one unbatched example, and by train_model,
+    with or without episodes, naming the argument and the repair in the embedding."""
+    model, x, y = (quick_gp if case.startswith("gp") else quick_protonet)()
+    data, name = torch.utils.data.TensorDataset(x, y), "dataset"
+    calls = [functools.partial(model.train_model, data, 2 if case[9:10] == "e" else 0)]
+    if case == "gp-train":
+        loss, opt = torch.nn.CrossEntropyLoss(), torch.optim.SGD(model.parameters())
+        calls = [functools.partial(model.train_model, data, loss, opt, num_epochs=1)]
+    elif case in ("protonet", "gp"):
+        name, calls = "X", [lambda: model.predict(x), lambda: model.predict(x[0])]
+    model.embedding_model.register_forward_hook(
+        lambda m, i, out: out[..., None, None, :]
+    )
+    message = (
+        rf"of {name}, not one row per example; make it output one row per example\.$"
+    )
+    for call in calls:
+        with pytest.raises(ValueError, match=message):
+            call()
+
+
+class _AddsAChannel(BasicEmbeddingModel):
+    """Embeds examples of shape (1, 6), and a batch of them without the 1."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return super().forward(x.reshape(-1, FEATURES))
+
+
+@pytest.mark.parametrize("kind", ["protonet", "gp"])
+def test_a_batch_without_its_channel_dimension_predicts(kind) -> None:
+    """A model fitted on examples of shape (1, 6), whose embedding model also reads
+    rows of 6 numbers, predicts the same for five examples of either shape."""
+    _, x, y = separable_dataset()
+    model, x, _ = (quick_protonet if kind == "protonet" else quick_gp)(
+        lambda: _AddsAChannel(FEATURES, CLASSES), data=(x[:, None], y)
+    )
+    expected, out = model.predict(x[:5]), model.predict(x[:5, 0])
+    assert torch.equal(out.classes, expected.classes)
+    assert torch.equal(out.ood_scores, expected.ood_scores)
+
+
+@pytest.mark.parametrize("made", ["built", "loaded", "embedding", "head"])
+@pytest.mark.parametrize("kind", ["protonet", "gp"])
+def test_training_a_model_made_under_inference_mode_names_the_repair(
+    kind, made, tmp_path
 ) -> None:
-    """Examples of the support's shape that the embedding model maps to more than one
-    row each, or to rows with an extra dimension, are refused naming the argument,
-    the shape of its examples and the repair in the embedding model: an X whose
-    embedding a forward hook gives an extra dimension, and a dataset that train_model
-    fits with or without episodes."""
-    model, x, y = quick_protonet()
-    name, shape, call = "X", r"\(6,\)", functools.partial(model.predict, x)
-    if episodes is None:
-        model.embedding_model.register_forward_hook(lambda m, i, out: out.unsqueeze(1))
-    else:
-        name, shape = "dataset", r"\(2, 6\)"
-        data = torch.utils.data.TensorDataset(x.unsqueeze(1).repeat(1, 2, 1), y)
-        call = functools.partial(
-            model.train_model, data, episodes, support_size=10, episode_size=30
-        )
-    message = rf"for {name}, whose examples have shape {shape}, not one row per "
-    message += rf"example; make it output one row per example of shape {shape}\.$"
+    """train_model refuses a model built or loaded under ``torch.inference_mode()``,
+    with its embedding model built there or before, or over an embedding model built
+    there, and leaves it as it was; a deep copy trains, and so does the model over
+    that embedding model once it is frozen."""
+    _, x, y = separable_dataset()
+    data = torch.utils.data.TensorDataset(x, y)
+
+    def fit(model):
+        if kind == "protonet":
+            return model.train_model(data, 2, support_size=10, episode_size=30)
+        opt = torch.optim.SGD(model.parameters(), lr=0.05)
+        return model.train_model(data, torch.nn.CrossEntropyLoss(), opt, num_epochs=1)
+
+    build = eq.EquineProtonet if kind == "protonet" else eq.EquineGP
+    sizes = (CLASSES,) if kind == "protonet" else (CLASSES, CLASSES)
+    if made == "loaded":
+        (quick_protonet if kind == "protonet" else quick_gp)()[0].save(tmp_path / "m")
+    embedding = BasicEmbeddingModel(FEATURES, CLASSES)
+    with torch.inference_mode():
+        if made != "head":
+            embedding = BasicEmbeddingModel(FEATURES, CLASSES)
+        model = build(embedding, *sizes) if made in ("built", "head") else None
+        if made == "loaded":
+            model = eq.load_equine_model(tmp_path / "m")
+    if made == "embedding":
+        model = build(embedding, *sizes)
+    before = model_state(model)
+    part = "model" if made == "head" else "embedding_model"
+    optimizer = "" if kind == "protonet" else ", with an optimizer over its parameters"
+    message = rf"train_model cannot train {part}\..* train copy\.deepcopy\(model\)"
+    message += rf"{optimizer}\.$"
     with pytest.raises(ValueError, match=message):
-        call()
+        fit(model)
+    assert_model_unchanged(model, before)
+    trained = [copy.deepcopy(model)]
+    if made == "embedding":
+        embedding.requires_grad_(False)
+        trained.append(model)
+    for repaired in trained:
+        fit(repaired)
+        assert_valid_prediction(repaired.predict(x), len(x), CLASSES)
 
 
-@pytest.mark.parametrize("name", ["support_x", "calib_x"])
-def test_update_support_names_the_argument_its_calibration_rows_come_from(name) -> None:
-    """Calibration rows whose embedding a forward hook gives an extra dimension are
-    refused naming support_x when calib_frac splits them off it, else calib_x."""
+@pytest.mark.parametrize(("name", "rows"), [("support_x", 24), ("calib_x", 120)])
+def test_update_support_names_the_argument_its_calibration_rows_come_from(
+    name, rows
+) -> None:
+    """Calibration rows, the only batch of ``rows``, whose embedding a forward hook
+    gives an extra dimension are refused naming support_x when calib_frac splits them
+    off it, else calib_x."""
     model, x, y = quick_protonet()
-    model.embedding_model.register_forward_hook(lambda m, i, out: out.unsqueeze(1))
+    model.embedding_model.register_forward_hook(
+        lambda m, i, out: out.unsqueeze(1) if len(out) == rows else out
+    )
     calib = dict(calib_frac=0.2) if name == "support_x" else dict(calib_x=x, calib_y=y)
-    with pytest.raises(ValueError, match=f"for {name}, .* not one row per example"):
+    with pytest.raises(
+        ValueError, match=rf"for the {rows} example\(s\) of {name}, not"
+    ):
         model.update_support(x, y, **calib)
 
 

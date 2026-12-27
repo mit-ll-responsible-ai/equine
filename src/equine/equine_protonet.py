@@ -1180,17 +1180,6 @@ class Protonet(torch.nn.Module):
         X_embed = self._embeddings(X, name)
         if X_embed.shape == torch.Size([self.emb_out_dim]):
             X_embed = X_embed.unsqueeze(dim=0)  # handle single examples
-        if X_embed.dim() != 2:
-            support = next(iter(self.support.values()))
-            shape = X.shape[1:] if X.dim() >= support.dim() else X.shape
-            fix = f"pass {name} with examples"
-            if shape == support.shape[1:]:
-                fix = "make it output one row per example"
-            raise ValueError(
-                f"The embedding model outputs shape {tuple(X_embed.shape)} for {name}, "
-                f"whose examples have shape {tuple(shape)}, not one row per example; "
-                f"{fix} of shape {tuple(support.shape[1:])}."
-            )
         distances = self.compute_distance(
             X_embed, self.prototypes, self.covariance, _name=name
         )
@@ -1222,6 +1211,9 @@ class Protonet(torch.nn.Module):
         each example independently of the others in its batch, the chunked
         embeddings equal those of one pass up to rounding.
 
+        The embedding model runs under the caller's ``torch.autocast``; the prototypes,
+        the global moments and the covariance are computed with autocast off.
+
         Parameters
         ----------
         support : OrderedDict
@@ -1245,28 +1237,27 @@ class Protonet(torch.nn.Module):
             for label, x in support.items()
         )
 
+        device_type = torch.device(self.device).type
+
         def embedded(x: torch.Tensor) -> torch.Tensor:
             if self.training or x.dim() == 0 or len(x) < 2**15:
                 return self._embeddings(x, _name)
             cuts = list(range(2**14, len(x) - 2**14 + 1, 2**14))
-            return torch.cat([self._embeddings(c, _name) for c in x.tensor_split(cuts)])
+            chunks = [self._embeddings(c, _name) for c in x.tensor_split(cuts)]
+            with _autocast_off(device_type):
+                return torch.cat(chunks)
 
         self.support_embeddings = OrderedDict(
             (label, embedded(x)) for label, x in moved.items()
         )
         self.support = moved
 
-        self.prototypes: torch.Tensor = self.compute_prototypes()
-        if _global_moments:
-            self.compute_global_moments()
-
-        if self.training is False:
+        with _autocast_off(device_type):
+            self.prototypes: torch.Tensor = self.compute_prototypes()
+            if _global_moments:
+                self.compute_global_moments()
             self.covariance: torch.Tensor = self.compute_covariance(
-                cov_type=self.pred_cov_type
-            )
-        else:
-            self.covariance: torch.Tensor = self.compute_covariance(
-                cov_type=self.cov_type
+                cov_type=self.cov_type if self.training else self.pred_cov_type
             )
         self.__dict__.pop("_covariances_rounded_to", None)
         self._fitted_weights = None if self.training else self._weights_fingerprint()
@@ -1528,7 +1519,6 @@ class EquineProtonet(Equine):
         self._outlier_grids: dict[
             int, tuple[tuple[bytes, bytes, float], _OutlierGrid]
         ] = {}
-        self.model_summary: dict[str, Any] = dict()
         self.use_temperature: bool = use_temperature
         self.init_temperature = init_temperature
         self.register_buffer("temperature", _initial_temperature(self.init_temperature))
@@ -1800,7 +1790,8 @@ class EquineProtonet(Equine):
             fewer than 2 calibration examples (with ``min_kde_samples`` None; otherwise
             such a class shares the pooled KDE) or too few training examples (more than
             ``support_size`` when ``num_episodes`` is positive, ``support_size``
-            otherwise); or, with ``use_temperature``, if ``init_temperature`` is not
+            otherwise); if a parameter was made under ``torch.inference_mode()`` (see
+            ``Equine``); or, with ``use_temperature``, if ``init_temperature`` is not
             one the constructor accepts (``model.init_temperature = 1.0`` is); the
             model is then unchanged. An ``int`` ``calib_frac`` raises it under
             ``python -O`` only.
@@ -1900,6 +1891,7 @@ class EquineProtonet(Equine):
                 )
 
         self.validate_feature_label_names(X.shape[-1], len(labels))
+        self._require_no_inference_parameters()
 
         train_x, calib_x, train_y, calib_y = stratified_train_test_split(
             X.detach(), Y.detach(), test_size=calib_frac

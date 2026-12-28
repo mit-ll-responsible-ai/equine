@@ -28,7 +28,6 @@ from .equine import (
     EquineOutput,
     _apply_to_stored_tensors,
     _eval_mode,
-    _temperature_dtype,
 )
 from .registry import _describe_error, _positive_int, _truncate
 from .utils import (
@@ -87,8 +86,10 @@ from .utils import (
     _require_tensor,
     _require_weights_dict,
     _require_whole_number_labels,
+    _restart_temperature,
     _restored_on_failure,
     _rows_from_sort,
+    _set_temperature,
     _shown,
     _state_dict_mismatch,
     _support_from_file,
@@ -1853,11 +1854,7 @@ class EquineProtonet(Equine):
                 "diagonal covariance needs 2 examples per class."
             )
         _require_fraction(calib_frac, "calib_frac")
-        restart = None
-        if self.use_temperature:
-            restart = _initial_temperature(
-                self.init_temperature, "model.init_temperature"
-            )
+        restart = _restart_temperature(self) if self.use_temperature else None
         _require_instance(loss_fn, Callable, "loss_fn", _LOSS_EXAMPLE)
         _require_instance(
             opt_class,
@@ -1924,9 +1921,7 @@ class EquineProtonet(Equine):
                 head.requires_grad_(True)
 
             if restart is not None:
-                # init_temperature in _temperature_dtype of the buffer's dtype.
-                dtype = _temperature_dtype(self.temperature.dtype)
-                self.temperature = restart.to(dtype).to(self.temperature.device)
+                _set_temperature(self, restart)
 
             optimizer = opt_class(self.parameters())
 
@@ -2097,9 +2092,10 @@ class EquineProtonet(Equine):
         Warns
         -----
         UserWarning
-            If no temperature has the lowest NLL, because the model classifies every
-            example correctly or predicts them no better than equal probabilities do;
-            the model then stays as it was.
+            If the model classifies every example correctly, or predicts them so badly
+            that the best temperature makes the class probabilities nearly equal, which
+            one example with a far too large value can cause; the model then
+            stays as it was.
         """
         _require_calibration_examples(calib_x, calib_y)
         if len(self.model.support) == 0:

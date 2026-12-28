@@ -104,15 +104,20 @@
   EQUINE 0.1.8 the methods took a fixed number of small steps, so a call with
   the default settings barely moved the temperature (from 1.00 to 1.01 on an
   `EquineProtonet` whose best temperature was 2.5 to 3, #435), and
-  `EquineProtonet.train_model` with `use_temperature` moved it to 1.02. When the
-  model classifies every example correctly, as is common with few examples, or
-  predicts them no better than by guessing, there is no such temperature: it
-  stays as it was, with a `UserWarning`. Otherwise
+  `EquineProtonet.train_model` with `use_temperature` moved it to 1.02. The
+  temperature stays as it was, with a `UserWarning`, when the model classifies
+  every example correctly, as is common with few examples, or when the best one is
+  higher and would leave the largest probability of the median example within 5% of
+  an equal share. A model no better than guessing causes that, and so can one far too large
+  value, such as a sentinel of 1e9 (#453). Otherwise
   `EquineProtonet.calibrate_temperature` also sets `use_temperature` to True;
   without it, `predict` ignored the temperature it had fitted. Models calibrated
   anew give different probabilities, and an `EquineGP` also different
   `ood_scores`, which are the entropy of its probabilities; saved models keep
   theirs.
+- `EquineGP.train_model` sets the temperature to `init_temperature` again, as
+  `EquineProtonet.train_model` does with `use_temperature`. EQUINE 0.1.8 kept
+  the temperature calibrated on the weights before the training (#453).
 - **Python 3.11–3.15.** EQUINE requires Python 3.11 or later and supports
   Python 3.15 (EQUINE 0.1.8 supported 3.9 and later; 3.9 and 3.10 are end of
   life). On Python 3.15 it requires torch `>= 2.15`.
@@ -639,13 +644,13 @@
 - `EquineGP` and `EquineProtonet` refuse an `init_temperature` below 1e-3, NaN,
   or too large for float32 (float64 under a float64 default dtype), where EQUINE
   0.1.8 built models that predicted NaN or, below 0, reversed the class ranking.
-  `EquineProtonet.train_model` with `use_temperature`, which restarts the
-  temperature from `init_temperature`, refuses the same values before anything
-  changes, naming `model.init_temperature`; EQUINE 0.1.8 restarted from any
-  value. Loading still accepts a file's `init_temperature` below 1e-3 (the
+  `EquineGP.train_model`, and `EquineProtonet.train_model` with
+  `use_temperature`, which restart the temperature from `init_temperature`, refuse
+  the same values before anything changes, naming `model.init_temperature`; the
+  Protonet of EQUINE 0.1.8 restarted from any value. Loading still accepts a file's `init_temperature` below 1e-3 (the
   constructor, a subclass's included, receives 1.0 and the loaded model holds
   the file's value), so a model loaded from such a file needs
-  `model.init_temperature = 1.0` before `train_model` with `use_temperature`;
+  `model.init_temperature = 1.0` before such a `train_model`;
   `save()` and loading refuse one that is not finite and above 0.
 - `brier_score`, `brier_skill_score`, `expected_calibration_error`,
   `generate_model_metrics` and `generate_model_summary` refuse labels that are
@@ -981,7 +986,7 @@
 - The temperature is float32, or float64 in a float64 or complex128 model,
   whatever the model's dtype: when the model is built (also under a float16 or
   bfloat16 default dtype), after a cast such as `half()` or
-  `to(torch.complex64)`, when `EquineProtonet.train_model` restarts it, and when
+  `to(torch.complex64)`, when `train_model` restarts it, and when
   a model is loaded; a float16 or bfloat16 model's file holds a float32
   temperature. EQUINE 0.1.8 kept it in the model's dtype: `half()` made an
   `EquineGP`'s temperature of 1e5 infinite, so every prediction was uniform,

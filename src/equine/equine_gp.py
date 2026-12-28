@@ -72,7 +72,9 @@ from .utils import (
     _require_stored_support,
     _require_support,
     _require_whole_number_labels,
+    _restart_temperature,
     _restored_on_failure,
+    _set_temperature,
     _support_from_file,
     _train_summary_from_file,
     _unembedded_support,
@@ -1099,9 +1101,10 @@ class EquineGP(Equine):
         Raises
         ------
         ValueError
-            If ``num_epochs`` or ``batch_size`` is not a positive integer, or
-            ``vis_support`` is True and ``support_size`` is not; ``loss_fn`` is not
-            callable, ``opt`` is not a ``torch.optim.Optimizer``, ``scheduler`` is not
+            If ``num_epochs`` or ``batch_size`` is not a positive integer,
+            ``init_temperature`` is not one the constructor accepts
+            (``model.init_temperature = 1.0`` is), or ``vis_support`` is True and
+            ``support_size`` is not; ``loss_fn`` is not callable, ``opt`` is not a ``torch.optim.Optimizer``, ``scheduler`` is not
             an ``LRScheduler`` or None, or ``val_metrics`` is not an iterable or None
             (beartype refuses these first unless Python runs with ``-O``);
             ``val_metrics`` is given without a ``validation_dataset``, or holds an
@@ -1150,9 +1153,10 @@ class EquineGP(Equine):
         loader draws no number from the global random number generator, nor does
         the pass over the labels of ``validation_dataset`` before training.
 
-        The training parameters are set after the argument checks and after
-        ``val_metrics`` are moved to the device; an error before that leaves the
-        model unchanged. If anything raises after that (an epoch, the rebuild, a
+        The training parameters are set, and ``temperature`` is set to
+        ``init_temperature``, after the argument checks and after ``val_metrics`` are
+        moved to the device; an error before that leaves the model unchanged. If
+        anything raises after that (an epoch, the rebuild, a
         validation pass, the scheduler, ``update_support`` or the train summary),
         ``KeyboardInterrupt`` included, the error propagates and the model counts as
         untrained: its training parameters are cleared, its precision matrix is
@@ -1162,6 +1166,7 @@ class EquineGP(Equine):
         """
         _positive_int(num_epochs, "num_epochs")
         _positive_int(batch_size, "batch_size")
+        restart = _restart_temperature(self)
         optim = torch.optim
         _require_instance(loss_fn, Callable, "loss_fn", _LOSS_EXAMPLE)
         _require_instance(opt, optim.Optimizer, "opt", "a torch.optim.Optimizer")
@@ -1272,6 +1277,7 @@ class EquineGP(Equine):
 
         self.model.set_training_params(num_data, batch_size)
         try:
+            _set_temperature(self, restart)
             train_loss: list[float] = []
             for epoch in tqdm(range(num_epochs)):
                 self._train_unfrozen()  # wrapper and inner module together
@@ -1668,10 +1674,9 @@ class EquineGP(Equine):
         """
         Set ``temperature`` to the one from ``MIN_TEMPERATURE`` (1e-3) up at which the
         class probabilities of ``predict`` have the lowest NLL on the given examples,
-        which should not be training examples. ``train_model`` does not call it;
-        ``temperature`` stays at ``init_temperature`` until it is called. Computes in
-        eval mode, in batches of 256 examples, and restores the previous training
-        modes.
+        which should not be training examples. ``train_model`` does not call it, and
+        sets ``temperature`` to ``init_temperature`` again. Computes in eval mode, in
+        batches of 256 examples, and restores the previous training modes.
 
         Parameters
         ----------
@@ -1695,9 +1700,10 @@ class EquineGP(Equine):
         Warns
         -----
         UserWarning
-            If no temperature has the lowest NLL, because the model classifies every
-            example correctly or predicts them no better than equal probabilities do;
-            the temperature stays as it was.
+            If the model classifies every example correctly, or predicts them so badly
+            that the best temperature makes the class probabilities nearly equal, which
+            one example with a far too large value can cause; the
+            temperature stays as it was.
         """
         _require_calibration_examples(calib_x, calib_y)
         self._require_trained_for("calibrate_temperature")

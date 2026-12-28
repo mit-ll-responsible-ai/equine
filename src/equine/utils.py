@@ -950,13 +950,15 @@ def _require_calibration_examples(calib_x: torch.Tensor, calib_y: torch.Tensor) 
 
 
 def _best_temperature(
-    logits: torch.Tensor, columns: torch.Tensor, highest: float
+    logits: torch.Tensor, columns: torch.Tensor, highest: float, current: float
 ) -> float | None:
     """
     The temperature ``T`` from ``MIN_TEMPERATURE`` to ``highest`` with the lowest
     cross-entropy between ``logits / T`` and the class ``columns``, by bisection in
-    float64 on the CPU; None when every row's column has its largest logit, or when
-    the logits predict the columns no better than equal probabilities do.
+    float64 on the CPU; None when every row's column has its largest logit, when the
+    logits predict the columns no better than equal probabilities do, or when it is
+    above ``current`` and the largest probability of the median row would be within 5%
+    of an equal share.
     """
     logits = logits.detach().cpu().to(torch.float64)
     # Each row's largest logit is 0 from here on, which leaves its softmax as it was.
@@ -977,7 +979,9 @@ def _best_temperature(
             high = middle
         else:
             low = middle
-    return min(math.exp(high), highest)
+    best = min(math.exp(high), highest)
+    share = (logits / best).softmax(dim=1).amax(dim=1).median() * logits.shape[1]
+    return best if best <= current or share >= 1.05 else None
 
 
 def _fit_temperature(
@@ -987,18 +991,38 @@ def _fit_temperature(
     one, warn, leave it as it is and return False."""
     dtypes = (model.temperature.dtype, torch.float32)
     highest = min(torch.finfo(dtype).max for dtype in dtypes)
-    best = _best_temperature(logits, columns, highest)
+    best = _best_temperature(logits, columns, highest, model.temperature.item())
     if best is None:
         _warn_at_caller(
-            f"The temperature stays at {model.temperature.item():g}: no temperature "
-            "gives the calibration examples the lowest NLL, because the model "
-            "classifies all of them correctly, or no better than by guessing. To fit "
-            "one, call calibrate_temperature with more examples, not used for training."
+            f"The temperature stays at {model.temperature.item():g}: the model "
+            "classifies every calibration example correctly, or predicts them so badly "
+            "that the best temperature makes the class probabilities nearly equal, "
+            "which one example with a far too large value can cause. To fit one, call "
+            "calibrate_temperature with more examples, not used for training, and "
+            "without such values."
         )
         return False
-    with torch.inference_mode(False):
-        model.temperature = torch.full_like(model.temperature, best)
+    _set_temperature(model, torch.full_like(model.temperature, best))
     return True
+
+
+def _set_temperature(model: Equine, value: torch.Tensor) -> None:
+    """Make ``model.temperature`` an ordinary tensor holding ``value`` on its device; a
+    temperature that is a Parameter stays the same object."""
+    held = model.temperature
+    with torch.inference_mode(False):
+        value = value.detach().to(held.device, copy=True)
+        if isinstance(held, torch.nn.Parameter):
+            held.data = value
+        else:
+            model.temperature = value
+
+
+def _restart_temperature(model: Equine) -> torch.Tensor:
+    """``model.init_temperature`` as ``_initial_temperature`` builds it, in
+    ``_temperature_dtype`` of the dtype of ``model.temperature``."""
+    dtype = _temperature_dtype(model.temperature.dtype)
+    return _initial_temperature(model.init_temperature, "model.init_temperature", dtype)
 
 
 def _require_support(support: Mapping[Any, Any], method: str, train_call: str) -> None:
@@ -1296,14 +1320,18 @@ def _divided_by_temperature(
     return quotient
 
 
-def _initial_temperature(value: object, name: str = "init_temperature") -> torch.Tensor:
+def _initial_temperature(
+    value: object, name: str = "init_temperature", dtype: torch.dtype | None = None
+) -> torch.Tensor:
     """``value`` as the (1,) CPU temperature a model starts from, in
-    ``_temperature_dtype`` of the default dtype. A value that is not a float (an int
-    or a bool is refused) of at least ``MIN_TEMPERATURE`` that this dtype holds as a
-    finite value is refused with a ValueError that calls it ``name``."""
-    dtype = _temperature_dtype(torch.get_default_dtype())
+    ``_temperature_dtype`` of the default dtype, then cast to ``dtype`` if given. A
+    value that is not a float (an int or a bool is refused) of at least
+    ``MIN_TEMPERATURE`` that the last of these dtypes holds as a finite value is
+    refused with a ValueError that calls it ``name``."""
+    default = _temperature_dtype(torch.get_default_dtype())
+    dtype = dtype or default
     if isinstance(value, float) and value >= MIN_TEMPERATURE:
-        built = torch.tensor([value], dtype=dtype, device="cpu")
+        built = torch.tensor([value], dtype=default, device="cpu").to(dtype)
         if math.isfinite(built.item()):
             return built
     raise ValueError(

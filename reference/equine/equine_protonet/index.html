@@ -2229,14 +2229,14 @@
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">113</span>
-<span class="normal">114</span>
-<span class="normal">115</span>
+                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">115</span>
 <span class="normal">116</span>
 <span class="normal">117</span>
 <span class="normal">118</span>
 <span class="normal">119</span>
-<span class="normal">120</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">CovType</span><span class="p">(</span><span class="n">Enum</span><span class="p">):</span>
+<span class="normal">120</span>
+<span class="normal">121</span>
+<span class="normal">122</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">CovType</span><span class="p">(</span><span class="n">Enum</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Enum class for covariance types used in EQUINE.</span>
 <span class="sd">    """</span>
@@ -2298,9 +2298,7 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1350</span>
-<span class="normal">1351</span>
-<span class="normal">1352</span>
+                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1352</span>
 <span class="normal">1353</span>
 <span class="normal">1354</span>
 <span class="normal">1355</span>
@@ -4082,7 +4080,18 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="normal">3131</span>
 <span class="normal">3132</span>
 <span class="normal">3133</span>
-<span class="normal">3134</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@beartype</span>
+<span class="normal">3134</span>
+<span class="normal">3135</span>
+<span class="normal">3136</span>
+<span class="normal">3137</span>
+<span class="normal">3138</span>
+<span class="normal">3139</span>
+<span class="normal">3140</span>
+<span class="normal">3141</span>
+<span class="normal">3142</span>
+<span class="normal">3143</span>
+<span class="normal">3144</span>
+<span class="normal">3145</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@beartype</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">EquineProtonet</span><span class="p">(</span><span class="n">Equine</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    A class representing an EQUINE model that utilizes protonets and (optionally) relative Mahalanobis distances</span>
@@ -5433,8 +5442,8 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="sd">        Save all model parameters to a file.</span>
 
 <span class="sd">        The embedding model is stored as a *recipe* (registered architecture</span>
-<span class="sd">        name plus constructor arguments) and a ``state_dict``, so the file holds</span>
-<span class="sd">        only data. A model head equal, dtype included, to the one</span>
+<span class="sd">        name plus constructor arguments) and a ``state_dict`` taken in eval mode, so</span>
+<span class="sd">        the file holds only data. A model head equal, dtype included, to the one</span>
 <span class="sd">        ``Protonet.create_model_head`` builds is not stored; ``load`` builds it</span>
 <span class="sd">        again, in the default dtype at load time.</span>
 
@@ -5539,20 +5548,24 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
                 <span class="sa">f</span><span class="s2">"the support </span><span class="si">{</span><span class="n">_truncate</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">support</span><span class="p">)),</span><span class="w"> </span><span class="mi">80</span><span class="p">)</span><span class="si">}</span><span class="s2">; refit "</span>
                 <span class="s2">"the outlier scores with EquineProtonet.update_support"</span><span class="p">,</span>
             <span class="p">)</span>
-        <span class="n">checkpoint</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_to_checkpoint</span><span class="p">()</span>
-        <span class="n">_require_stored_support</span><span class="p">(</span><span class="n">checkpoint</span><span class="p">[</span><span class="s2">"support"</span><span class="p">],</span> <span class="s2">"EquineProtonet.update_support"</span><span class="p">)</span>
-        <span class="n">_checked_temperature</span><span class="p">(</span><span class="n">checkpoint</span><span class="p">,</span> <span class="s2">"save"</span><span class="p">)</span>
-        <span class="n">_require_finite_weights</span><span class="p">(</span><span class="n">checkpoint</span><span class="p">[</span><span class="s2">"model_head_save"</span><span class="p">],</span> <span class="s2">"model_head_save"</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>
-        <span class="n">fitted</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">_fitted_weights</span>
-        <span class="k">with</span> <span class="n">_eval_mode</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="p">):</span>
-            <span class="n">current</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">_weights_fingerprint</span><span class="p">()</span>
-        <span class="k">if</span> <span class="n">fitted</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">fitted</span> <span class="o">!=</span> <span class="n">current</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="n">_model_file</span><span class="o">.</span><span class="n">_cannot_save</span><span class="p">(</span>
-                <span class="s2">"the embedding model, model head or support"</span><span class="p">,</span>
-                <span class="s2">"differs from that of the last eval-mode fit, or no fit is recorded; "</span>
-                <span class="s2">"refit with EquineProtonet.update_support or train_model, then save"</span><span class="p">,</span>
+        <span class="k">with</span> <span class="n">_eval_mode</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+            <span class="n">checkpoint</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_to_checkpoint</span><span class="p">()</span>
+            <span class="n">_require_stored_support</span><span class="p">(</span>
+                <span class="n">checkpoint</span><span class="p">[</span><span class="s2">"support"</span><span class="p">],</span> <span class="s2">"EquineProtonet.update_support"</span>
             <span class="p">)</span>
-        <span class="n">_model_file</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">checkpoint</span><span class="p">)</span>
+            <span class="n">_checked_temperature</span><span class="p">(</span><span class="n">checkpoint</span><span class="p">,</span> <span class="s2">"save"</span><span class="p">)</span>
+            <span class="n">_require_finite_weights</span><span class="p">(</span>
+                <span class="n">checkpoint</span><span class="p">[</span><span class="s2">"model_head_save"</span><span class="p">],</span> <span class="s2">"model_head_save"</span><span class="p">,</span> <span class="kc">True</span>
+            <span class="p">)</span>
+            <span class="n">fitted</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">_fitted_weights</span>
+            <span class="k">if</span> <span class="n">fitted</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">fitted</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">_weights_fingerprint</span><span class="p">():</span>
+                <span class="k">raise</span> <span class="n">_model_file</span><span class="o">.</span><span class="n">_cannot_save</span><span class="p">(</span>
+                    <span class="s2">"the embedding model, model head or support"</span><span class="p">,</span>
+                    <span class="s2">"differs from that of the last eval-mode fit, or no fit is "</span>
+                    <span class="s2">"recorded; refit with EquineProtonet.update_support or "</span>
+                    <span class="s2">"train_model, then save"</span><span class="p">,</span>
+                <span class="p">)</span>
+            <span class="n">_model_file</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">checkpoint</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_to_checkpoint</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
 <span class="w">        </span><span class="sd">"""Build the checkpoint dictionary that ``save`` writes and ``_from_checkpoint`` reads."""</span>
@@ -5589,6 +5602,7 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
             <span class="s2">"equine_format_version"</span><span class="p">:</span> <span class="n">EQUINE_FORMAT_VERSION</span><span class="p">,</span>
             <span class="o">**</span><span class="n">_embedding_checkpoint</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">embedding_model</span><span class="p">),</span>
             <span class="s2">"feature_names"</span><span class="p">:</span> <span class="n">_plain_names</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">feature_names</span><span class="p">,</span> <span class="s2">"feature_names"</span><span class="p">),</span>
+            <span class="s2">"frozen"</span><span class="p">:</span> <span class="n">_frozen_parameters</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">embedding_model</span><span class="p">),</span>
             <span class="s2">"label_names"</span><span class="p">:</span> <span class="n">_plain_names</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">label_names</span><span class="p">,</span> <span class="s2">"label_names"</span><span class="p">),</span>
             <span class="s2">"model_head_save"</span><span class="p">:</span> <span class="n">head</span><span class="p">,</span>
             <span class="s2">"outlier_kde"</span><span class="p">:</span> <span class="p">{</span>
@@ -5623,7 +5637,8 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="sd">        file's ``model_head_save``, in their stored dtypes; when it is empty, the head</span>
 <span class="sd">        stays as ``Protonet.create_model_head`` builds it (the identity). The file's</span>
 <span class="sd">        support is embedded as ``update_support`` embeds it, a class of 2**15 examples</span>
-<span class="sd">        or more in chunks of 2**14 examples.</span>
+<span class="sd">        or more in chunks of 2**14 examples. Each parameter gets the ``requires_grad``</span>
+<span class="sd">        it had in the saved model.</span>
 
 <span class="sd">        Parameters</span>
 <span class="sd">        ----------</span>
@@ -5636,7 +5651,8 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="sd">            Keyword-only. Use this module as the embedding architecture instead</span>
 <span class="sd">            of rebuilding it from the file's recipe; the file's weights are</span>
 <span class="sd">            loaded into it, and its floating-point tensors take their stored</span>
-<span class="sd">            dtypes. A load that raises leaves its tensors, their ``.grad`` and its</span>
+<span class="sd">            dtypes. A load that raises leaves its tensors, their ``.grad``, their</span>
+<span class="sd">            ``requires_grad`` and its</span>
 <span class="sd">            modes as they were; what its ``set_extra_state`` wrote stays.</span>
 
 <span class="sd">        Returns</span>
@@ -5651,8 +5667,9 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="sd">            As ``EquineGP.load`` raises it.</span>
 <span class="sd">        ValueError</span>
 <span class="sd">            As ``EquineGP.load`` raises it for the file's format, TorchScript,</span>
-<span class="sd">            architecture, ``device``, ``temperature`` and ``train_summary``, and</span>
-<span class="sd">            for a subclass's ``__init__``. If the file's support holds one class.</span>
+<span class="sd">            architecture, ``device``, ``temperature``, ``train_summary`` and</span>
+<span class="sd">            ``frozen``, and for a subclass's ``__init__``. If the file's support holds</span>
+<span class="sd">            one class.</span>
 <span class="sd">            If the file's ``cov_reg_type`` is not None,</span>
 <span class="sd">            ``"epsilon"`` or ``"shared"``, or is ``"shared"`` with a UNIT</span>
 <span class="sd">            ``cov_type`` and ``pred_cov_type`` (a file without ``cov_reg_type``</span>
@@ -5866,6 +5883,7 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
         <span class="n">eq_model</span><span class="o">.</span><span class="n">_fitted_settings</span> <span class="o">=</span> <span class="n">eq_model</span><span class="o">.</span><span class="n">_fit_settings</span><span class="p">()</span>
         <span class="n">eq_model</span><span class="o">.</span><span class="n">train_summary</span> <span class="o">=</span> <span class="p">{</span><span class="o">**</span><span class="n">train_summary</span><span class="p">,</span> <span class="s2">"modelType"</span><span class="p">:</span> <span class="bp">cls</span><span class="o">.</span><span class="vm">__name__</span><span class="p">}</span>
 
+        <span class="n">_freeze_as_saved</span><span class="p">(</span><span class="n">eq_model</span><span class="p">,</span> <span class="n">model_save</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">eq_model</span>
 </code></pre></div></td></tr></table></div>
               </details>
@@ -6117,14 +6135,14 @@ without the tabulated outlier scores.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1635</span>
-<span class="normal">1636</span>
-<span class="normal">1637</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1637</span>
 <span class="normal">1638</span>
 <span class="normal">1639</span>
 <span class="normal">1640</span>
 <span class="normal">1641</span>
-<span class="normal">1642</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__getstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
+<span class="normal">1642</span>
+<span class="normal">1643</span>
+<span class="normal">1644</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__getstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    The state that pickling and ``copy.deepcopy`` copy: the instance dict</span>
 <span class="sd">    without the tabulated outlier scores.</span>
@@ -6475,9 +6493,7 @@ refuses a model file with such settings.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1360</span>
-<span class="normal">1361</span>
-<span class="normal">1362</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1362</span>
 <span class="normal">1363</span>
 <span class="normal">1364</span>
 <span class="normal">1365</span>
@@ -6651,7 +6667,9 @@ refuses a model file with such settings.</p>
 <span class="normal">1533</span>
 <span class="normal">1534</span>
 <span class="normal">1535</span>
-<span class="normal">1536</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+<span class="normal">1536</span>
+<span class="normal">1537</span>
+<span class="normal">1538</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">embedding_model</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span>
     <span class="n">emb_out_dim</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
@@ -6855,9 +6873,7 @@ starts with no tabulated outlier scores.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1644</span>
-<span class="normal">1645</span>
-<span class="normal">1646</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1646</span>
 <span class="normal">1647</span>
 <span class="normal">1648</span>
 <span class="normal">1649</span>
@@ -6876,7 +6892,9 @@ starts with no tabulated outlier scores.</p>
 <span class="normal">1662</span>
 <span class="normal">1663</span>
 <span class="normal">1664</span>
-<span class="normal">1665</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">1665</span>
+<span class="normal">1666</span>
+<span class="normal">1667</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Restore a pickled model; a pickle without ``ood_distance`` uses</span>
 <span class="sd">    ``"rmd_sqrt"``, and one without ``min_kde_samples`` uses None.</span>
@@ -7040,9 +7058,7 @@ the model then stays as it was.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2060</span>
-<span class="normal">2061</span>
-<span class="normal">2062</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2062</span>
 <span class="normal">2063</span>
 <span class="normal">2064</span>
 <span class="normal">2065</span>
@@ -7095,7 +7111,9 @@ the model then stays as it was.</p>
 <span class="normal">2112</span>
 <span class="normal">2113</span>
 <span class="normal">2114</span>
-<span class="normal">2115</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">calibrate_temperature</span><span class="p">(</span>
+<span class="normal">2115</span>
+<span class="normal">2116</span>
+<span class="normal">2117</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">calibrate_temperature</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span> <span class="n">calib_x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">calib_y</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -7275,9 +7293,7 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1677</span>
-<span class="normal">1678</span>
-<span class="normal">1679</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1679</span>
 <span class="normal">1680</span>
 <span class="normal">1681</span>
 <span class="normal">1682</span>
@@ -7318,7 +7334,9 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 <span class="normal">1717</span>
 <span class="normal">1718</span>
 <span class="normal">1719</span>
-<span class="normal">1720</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="normal">1720</span>
+<span class="normal">1721</span>
+<span class="normal">1722</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Generates class probabilities based on the input tensor.</span>
 
@@ -7430,9 +7448,7 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2677</span>
-<span class="normal">2678</span>
-<span class="normal">2679</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2679</span>
 <span class="normal">2680</span>
 <span class="normal">2681</span>
 <span class="normal">2682</span>
@@ -7447,7 +7463,9 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 <span class="normal">2691</span>
 <span class="normal">2692</span>
 <span class="normal">2693</span>
-<span class="normal">2694</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="normal">2694</span>
+<span class="normal">2695</span>
+<span class="normal">2696</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Get the prototypes for the model (the class means of the support embeddings).</span>
 
@@ -7533,9 +7551,7 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2646</span>
-<span class="normal">2647</span>
-<span class="normal">2648</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2648</span>
 <span class="normal">2649</span>
 <span class="normal">2650</span>
 <span class="normal">2651</span>
@@ -7550,7 +7566,9 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 <span class="normal">2660</span>
 <span class="normal">2661</span>
 <span class="normal">2662</span>
-<span class="normal">2663</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_support</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
+<span class="normal">2663</span>
+<span class="normal">2664</span>
+<span class="normal">2665</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_support</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Get the support examples for the model.</span>
 
@@ -7596,7 +7614,8 @@ through the architecture registry. The model head takes the weights in the
 file's <code>model_head_save</code>, in their stored dtypes; when it is empty, the head
 stays as <code>Protonet.create_model_head</code> builds it (the identity). The file's
 support is embedded as <code>update_support</code> embeds it, a class of 2<strong>15 examples
-or more in chunks of 2</strong>14 examples.</p>
+or more in chunks of 2</strong>14 examples. Each parameter gets the <code>requires_grad</code>
+it had in the saved model.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -7655,7 +7674,8 @@ in the file; by default the model lands on the saved device.</p>
                 <p>Keyword-only. Use this module as the embedding architecture instead
 of rebuilding it from the file's recipe; the file's weights are
 loaded into it, and its floating-point tensors take their stored
-dtypes. A load that raises leaves its tensors, their <code>.grad</code> and its
+dtypes. A load that raises leaves its tensors, their <code>.grad</code>, their
+<code>requires_grad</code> and its
 modes as they were; what its <code>set_extra_state</code> wrote stays.</p>
               </div>
             </td>
@@ -7717,8 +7737,9 @@ modes as they were; what its <code>set_extra_state</code> wrote stays.</p>
             <td>
               <div class="doc-md-description">
                 <p>As <code>EquineGP.load</code> raises it for the file's format, TorchScript,
-architecture, <code>device</code>, <code>temperature</code> and <code>train_summary</code>, and
-for a subclass's <code>__init__</code>. If the file's support holds one class.
+architecture, <code>device</code>, <code>temperature</code>, <code>train_summary</code> and
+<code>frozen</code>, and for a subclass's <code>__init__</code>. If the file's support holds
+one class.
 If the file's <code>cov_reg_type</code> is not None,
 <code>"epsilon"</code> or <code>"shared"</code>, or is <code>"shared"</code> with a UNIT
 <code>cov_type</code> and <code>pred_cov_type</code> (a file without <code>cov_reg_type</code>
@@ -7741,14 +7762,7 @@ different labels.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2874</span>
-<span class="normal">2875</span>
-<span class="normal">2876</span>
-<span class="normal">2877</span>
-<span class="normal">2878</span>
-<span class="normal">2879</span>
-<span class="normal">2880</span>
-<span class="normal">2881</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2881</span>
 <span class="normal">2882</span>
 <span class="normal">2883</span>
 <span class="normal">2884</span>
@@ -7804,7 +7818,17 @@ different labels.</p>
 <span class="normal">2934</span>
 <span class="normal">2935</span>
 <span class="normal">2936</span>
-<span class="normal">2937</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@classmethod</span>
+<span class="normal">2937</span>
+<span class="normal">2938</span>
+<span class="normal">2939</span>
+<span class="normal">2940</span>
+<span class="normal">2941</span>
+<span class="normal">2942</span>
+<span class="normal">2943</span>
+<span class="normal">2944</span>
+<span class="normal">2945</span>
+<span class="normal">2946</span>
+<span class="normal">2947</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@classmethod</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">load</span><span class="p">(</span>
     <span class="bp">cls</span><span class="p">,</span>
     <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
@@ -7821,7 +7845,8 @@ different labels.</p>
 <span class="sd">    file's ``model_head_save``, in their stored dtypes; when it is empty, the head</span>
 <span class="sd">    stays as ``Protonet.create_model_head`` builds it (the identity). The file's</span>
 <span class="sd">    support is embedded as ``update_support`` embeds it, a class of 2**15 examples</span>
-<span class="sd">    or more in chunks of 2**14 examples.</span>
+<span class="sd">    or more in chunks of 2**14 examples. Each parameter gets the ``requires_grad``</span>
+<span class="sd">    it had in the saved model.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -7834,7 +7859,8 @@ different labels.</p>
 <span class="sd">        Keyword-only. Use this module as the embedding architecture instead</span>
 <span class="sd">        of rebuilding it from the file's recipe; the file's weights are</span>
 <span class="sd">        loaded into it, and its floating-point tensors take their stored</span>
-<span class="sd">        dtypes. A load that raises leaves its tensors, their ``.grad`` and its</span>
+<span class="sd">        dtypes. A load that raises leaves its tensors, their ``.grad``, their</span>
+<span class="sd">        ``requires_grad`` and its</span>
 <span class="sd">        modes as they were; what its ``set_extra_state`` wrote stays.</span>
 
 <span class="sd">    Returns</span>
@@ -7849,8 +7875,9 @@ different labels.</p>
 <span class="sd">        As ``EquineGP.load`` raises it.</span>
 <span class="sd">    ValueError</span>
 <span class="sd">        As ``EquineGP.load`` raises it for the file's format, TorchScript,</span>
-<span class="sd">        architecture, ``device``, ``temperature`` and ``train_summary``, and</span>
-<span class="sd">        for a subclass's ``__init__``. If the file's support holds one class.</span>
+<span class="sd">        architecture, ``device``, ``temperature``, ``train_summary`` and</span>
+<span class="sd">        ``frozen``, and for a subclass's ``__init__``. If the file's support holds</span>
+<span class="sd">        one class.</span>
 <span class="sd">        If the file's ``cov_reg_type`` is not None,</span>
 <span class="sd">        ``"epsilon"`` or ``"shared"``, or is ``"shared"`` with a UNIT</span>
 <span class="sd">        ``cov_type`` and ``pred_cov_type`` (a file without ``cov_reg_type``</span>
@@ -8019,9 +8046,7 @@ With <code>use_temperature</code>, as <code>forward</code> refuses the temperatu
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2401</span>
-<span class="normal">2402</span>
-<span class="normal">2403</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2403</span>
 <span class="normal">2404</span>
 <span class="normal">2405</span>
 <span class="normal">2406</span>
@@ -8093,7 +8118,9 @@ With <code>use_temperature</code>, as <code>forward</code> refuses the temperatu
 <span class="normal">2472</span>
 <span class="normal">2473</span>
 <span class="normal">2474</span>
-<span class="normal">2475</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">predict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">EquineOutput</span><span class="p">:</span>
+<span class="normal">2475</span>
+<span class="normal">2476</span>
+<span class="normal">2477</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">predict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">EquineOutput</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Predict function for EquineProtonet, inherited and implemented from Equine.</span>
 
 <span class="sd">    Computes in eval mode and leaves the model in the mode the caller had it in (via</span>
@@ -8187,8 +8214,8 @@ With <code>use_temperature</code>, as <code>forward</code> refuses the temperatu
 
         <p>Save all model parameters to a file.</p>
 <p>The embedding model is stored as a <em>recipe</em> (registered architecture
-name plus constructor arguments) and a <code>state_dict</code>, so the file holds
-only data. A model head equal, dtype included, to the one
+name plus constructor arguments) and a <code>state_dict</code> taken in eval mode, so
+the file holds only data. A model head equal, dtype included, to the one
 <code>Protonet.create_model_head</code> builds is not stored; <code>load</code> builds it
 again, in the default dtype at load time.</p>
 
@@ -8284,9 +8311,7 @@ records the cast values when they were those of the fit. Nothing is written.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2696</span>
-<span class="normal">2697</span>
-<span class="normal">2698</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2698</span>
 <span class="normal">2699</span>
 <span class="normal">2700</span>
 <span class="normal">2701</span>
@@ -8408,13 +8433,19 @@ records the cast values when they were those of the fit. Nothing is written.</p>
 <span class="normal">2817</span>
 <span class="normal">2818</span>
 <span class="normal">2819</span>
-<span class="normal">2820</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">save</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">2820</span>
+<span class="normal">2821</span>
+<span class="normal">2822</span>
+<span class="normal">2823</span>
+<span class="normal">2824</span>
+<span class="normal">2825</span>
+<span class="normal">2826</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">save</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Save all model parameters to a file.</span>
 
 <span class="sd">    The embedding model is stored as a *recipe* (registered architecture</span>
-<span class="sd">    name plus constructor arguments) and a ``state_dict``, so the file holds</span>
-<span class="sd">    only data. A model head equal, dtype included, to the one</span>
+<span class="sd">    name plus constructor arguments) and a ``state_dict`` taken in eval mode, so</span>
+<span class="sd">    the file holds only data. A model head equal, dtype included, to the one</span>
 <span class="sd">    ``Protonet.create_model_head`` builds is not stored; ``load`` builds it</span>
 <span class="sd">    again, in the default dtype at load time.</span>
 
@@ -8519,20 +8550,24 @@ records the cast values when they were those of the fit. Nothing is written.</p>
             <span class="sa">f</span><span class="s2">"the support </span><span class="si">{</span><span class="n">_truncate</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">support</span><span class="p">)),</span><span class="w"> </span><span class="mi">80</span><span class="p">)</span><span class="si">}</span><span class="s2">; refit "</span>
             <span class="s2">"the outlier scores with EquineProtonet.update_support"</span><span class="p">,</span>
         <span class="p">)</span>
-    <span class="n">checkpoint</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_to_checkpoint</span><span class="p">()</span>
-    <span class="n">_require_stored_support</span><span class="p">(</span><span class="n">checkpoint</span><span class="p">[</span><span class="s2">"support"</span><span class="p">],</span> <span class="s2">"EquineProtonet.update_support"</span><span class="p">)</span>
-    <span class="n">_checked_temperature</span><span class="p">(</span><span class="n">checkpoint</span><span class="p">,</span> <span class="s2">"save"</span><span class="p">)</span>
-    <span class="n">_require_finite_weights</span><span class="p">(</span><span class="n">checkpoint</span><span class="p">[</span><span class="s2">"model_head_save"</span><span class="p">],</span> <span class="s2">"model_head_save"</span><span class="p">,</span> <span class="kc">True</span><span class="p">)</span>
-    <span class="n">fitted</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">_fitted_weights</span>
-    <span class="k">with</span> <span class="n">_eval_mode</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="p">):</span>
-        <span class="n">current</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">_weights_fingerprint</span><span class="p">()</span>
-    <span class="k">if</span> <span class="n">fitted</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">fitted</span> <span class="o">!=</span> <span class="n">current</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="n">_model_file</span><span class="o">.</span><span class="n">_cannot_save</span><span class="p">(</span>
-            <span class="s2">"the embedding model, model head or support"</span><span class="p">,</span>
-            <span class="s2">"differs from that of the last eval-mode fit, or no fit is recorded; "</span>
-            <span class="s2">"refit with EquineProtonet.update_support or train_model, then save"</span><span class="p">,</span>
+    <span class="k">with</span> <span class="n">_eval_mode</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="n">checkpoint</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_to_checkpoint</span><span class="p">()</span>
+        <span class="n">_require_stored_support</span><span class="p">(</span>
+            <span class="n">checkpoint</span><span class="p">[</span><span class="s2">"support"</span><span class="p">],</span> <span class="s2">"EquineProtonet.update_support"</span>
         <span class="p">)</span>
-    <span class="n">_model_file</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">checkpoint</span><span class="p">)</span>
+        <span class="n">_checked_temperature</span><span class="p">(</span><span class="n">checkpoint</span><span class="p">,</span> <span class="s2">"save"</span><span class="p">)</span>
+        <span class="n">_require_finite_weights</span><span class="p">(</span>
+            <span class="n">checkpoint</span><span class="p">[</span><span class="s2">"model_head_save"</span><span class="p">],</span> <span class="s2">"model_head_save"</span><span class="p">,</span> <span class="kc">True</span>
+        <span class="p">)</span>
+        <span class="n">fitted</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">_fitted_weights</span>
+        <span class="k">if</span> <span class="n">fitted</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">fitted</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">_weights_fingerprint</span><span class="p">():</span>
+            <span class="k">raise</span> <span class="n">_model_file</span><span class="o">.</span><span class="n">_cannot_save</span><span class="p">(</span>
+                <span class="s2">"the embedding model, model head or support"</span><span class="p">,</span>
+                <span class="s2">"differs from that of the last eval-mode fit, or no fit is "</span>
+                <span class="s2">"recorded; refit with EquineProtonet.update_support or "</span>
+                <span class="s2">"train_model, then save"</span><span class="p">,</span>
+            <span class="p">)</span>
+        <span class="n">_model_file</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">checkpoint</span><span class="p">)</span>
 </code></pre></div></td></tr></table></div>
             </details>
     </div>
@@ -8856,9 +8891,7 @@ inputs created under it (see <code>Equine</code>).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1722</span>
-<span class="normal">1723</span>
-<span class="normal">1724</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1724</span>
 <span class="normal">1725</span>
 <span class="normal">1726</span>
 <span class="normal">1727</span>
@@ -9153,7 +9186,9 @@ inputs created under it (see <code>Equine</code>).</p>
 <span class="normal">2016</span>
 <span class="normal">2017</span>
 <span class="normal">2018</span>
-<span class="normal">2019</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
+<span class="normal">2019</span>
+<span class="normal">2020</span>
+<span class="normal">2021</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">train_model</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">dataset</span><span class="p">:</span> <span class="n">TensorDataset</span><span class="p">,</span>
@@ -9721,9 +9756,7 @@ the class and the refusal; the class shares the pooled KDE.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2477</span>
-<span class="normal">2478</span>
-<span class="normal">2479</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2479</span>
 <span class="normal">2480</span>
 <span class="normal">2481</span>
 <span class="normal">2482</span>
@@ -9888,7 +9921,9 @@ the class and the refusal; the class shares the pooled KDE.</p>
 <span class="normal">2641</span>
 <span class="normal">2642</span>
 <span class="normal">2643</span>
-<span class="normal">2644</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update_support</span><span class="p">(</span>
+<span class="normal">2644</span>
+<span class="normal">2645</span>
+<span class="normal">2646</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update_support</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">support_x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">support_y</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
@@ -10098,9 +10133,7 @@ the class and the refusal; the class shares the pooled KDE.</p>
 
               <details class="mkdocstrings-source">
                 <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 464</span>
-<span class="normal"> 465</span>
-<span class="normal"> 466</span>
+                <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 466</span>
 <span class="normal"> 467</span>
 <span class="normal"> 468</span>
 <span class="normal"> 469</span>
@@ -10909,7 +10942,9 @@ the class and the refusal; the class shares the pooled KDE.</p>
 <span class="normal">1272</span>
 <span class="normal">1273</span>
 <span class="normal">1274</span>
-<span class="normal">1275</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@beartype</span>
+<span class="normal">1275</span>
+<span class="normal">1276</span>
+<span class="normal">1277</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@beartype</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">Protonet</span><span class="p">(</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Private class that implements a prototypical neural network for use in EQUINE.</span>
@@ -11907,9 +11942,7 @@ default <code>PRED_COV_TYPE</code> (DIAGONAL).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">473</span>
-<span class="normal">474</span>
-<span class="normal">475</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">475</span>
 <span class="normal">476</span>
 <span class="normal">477</span>
 <span class="normal">478</span>
@@ -11955,7 +11988,9 @@ default <code>PRED_COV_TYPE</code> (DIAGONAL).</p>
 <span class="normal">518</span>
 <span class="normal">519</span>
 <span class="normal">520</span>
-<span class="normal">521</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+<span class="normal">521</span>
+<span class="normal">522</span>
+<span class="normal">523</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">embedding_model</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">,</span>
     <span class="n">emb_out_dim</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span>
@@ -12028,16 +12063,16 @@ module default for it. An <code>epsilon</code> the setter takes is stored as the
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">535</span>
-<span class="normal">536</span>
-<span class="normal">537</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">537</span>
 <span class="normal">538</span>
 <span class="normal">539</span>
 <span class="normal">540</span>
 <span class="normal">541</span>
 <span class="normal">542</span>
 <span class="normal">543</span>
-<span class="normal">544</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">544</span>
+<span class="normal">545</span>
+<span class="normal">546</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Restore a pickled Protonet; a pickle without ``pred_cov_type`` uses the</span>
 <span class="sd">    module default for it. An ``epsilon`` the setter takes is stored as the</span>
@@ -12123,9 +12158,7 @@ module default for it. An <code>epsilon</code> the setter takes is stored as the
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1087</span>
-<span class="normal">1088</span>
-<span class="normal">1089</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1089</span>
 <span class="normal">1090</span>
 <span class="normal">1091</span>
 <span class="normal">1092</span>
@@ -12138,7 +12171,9 @@ module default for it. An <code>epsilon</code> the setter takes is stored as the
 <span class="normal">1099</span>
 <span class="normal">1100</span>
 <span class="normal">1101</span>
-<span class="normal">1102</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_classes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">distances</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="normal">1102</span>
+<span class="normal">1103</span>
+<span class="normal">1104</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_classes</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">distances</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Method to compute predicted classes from distances via a softmax function.</span>
 
@@ -12231,9 +12266,7 @@ Note that this method is only called once per episode, and the resulting tensor 
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">694</span>
-<span class="normal">695</span>
-<span class="normal">696</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">696</span>
 <span class="normal">697</span>
 <span class="normal">698</span>
 <span class="normal">699</span>
@@ -12254,7 +12287,9 @@ Note that this method is only called once per episode, and the resulting tensor 
 <span class="normal">714</span>
 <span class="normal">715</span>
 <span class="normal">716</span>
-<span class="normal">717</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+<span class="normal">717</span>
+<span class="normal">718</span>
+<span class="normal">719</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">compute_covariance</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">cov_type</span><span class="p">:</span> <span class="n">CovType</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Method for generating the (regularized) support example covariance matrix(es) used for calculating distances.</span>
@@ -12406,9 +12441,7 @@ first unless Python runs with <code>-O</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">726</span>
-<span class="normal">727</span>
-<span class="normal">728</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">728</span>
 <span class="normal">729</span>
 <span class="normal">730</span>
 <span class="normal">731</span>
@@ -12450,7 +12483,9 @@ first unless Python runs with <code>-O</code>.</p>
 <span class="normal">767</span>
 <span class="normal">768</span>
 <span class="normal">769</span>
-<span class="normal">770</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_covariance_by_type</span><span class="p">(</span>
+<span class="normal">770</span>
+<span class="normal">771</span>
+<span class="normal">772</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_covariance_by_type</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span> <span class="n">cov_type</span><span class="p">:</span> <span class="n">CovType</span><span class="p">,</span> <span class="n">embedding</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -12662,9 +12697,7 @@ requires grad and holds one is named first.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 935</span>
-<span class="normal"> 936</span>
-<span class="normal"> 937</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"> 937</span>
 <span class="normal"> 938</span>
 <span class="normal"> 939</span>
 <span class="normal"> 940</span>
@@ -12794,7 +12827,9 @@ requires grad and holds one is named first.</p>
 <span class="normal">1064</span>
 <span class="normal">1065</span>
 <span class="normal">1066</span>
-<span class="normal">1067</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="n">X_embed</span><span class="p">,</span> <span class="n">mu</span><span class="p">:</span> <span class="n">X_embed</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="n">mu</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>
+<span class="normal">1067</span>
+<span class="normal">1068</span>
+<span class="normal">1069</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="n">X_embed</span><span class="p">,</span> <span class="n">mu</span><span class="p">:</span> <span class="n">X_embed</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="n">mu</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">compute_distance</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">X_embed</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
@@ -13003,9 +13038,7 @@ requires grad and holds one is named first.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">647</span>
-<span class="normal">648</span>
-<span class="normal">649</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">649</span>
 <span class="normal">650</span>
 <span class="normal">651</span>
 <span class="normal">652</span>
@@ -13017,7 +13050,9 @@ requires grad and holds one is named first.</p>
 <span class="normal">658</span>
 <span class="normal">659</span>
 <span class="normal">660</span>
-<span class="normal">661</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_embeddings</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="normal">661</span>
+<span class="normal">662</span>
+<span class="normal">663</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_embeddings</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Method for calculating model embeddings using both the given embedding model and the added model head.</span>
 
@@ -13054,9 +13089,7 @@ requires grad and holds one is named first.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1265</span>
-<span class="normal">1266</span>
-<span class="normal">1267</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1267</span>
 <span class="normal">1268</span>
 <span class="normal">1269</span>
 <span class="normal">1270</span>
@@ -13064,7 +13097,9 @@ requires grad and holds one is named first.</p>
 <span class="normal">1272</span>
 <span class="normal">1273</span>
 <span class="normal">1274</span>
-<span class="normal">1275</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+<span class="normal">1275</span>
+<span class="normal">1276</span>
+<span class="normal">1277</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">compute_global_moments</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Method to calculate the global moments of the support embeddings for use in OOD score generation"""</span>
     <span class="n">embeddings</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="o">.</span><span class="n">values</span><span class="p">()))</span>
@@ -13121,9 +13156,7 @@ requires grad and holds one is named first.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">671</span>
-<span class="normal">672</span>
-<span class="normal">673</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">673</span>
 <span class="normal">674</span>
 <span class="normal">675</span>
 <span class="normal">676</span>
@@ -13132,7 +13165,9 @@ requires grad and holds one is named first.</p>
 <span class="normal">679</span>
 <span class="normal">680</span>
 <span class="normal">681</span>
-<span class="normal">682</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+<span class="normal">682</span>
+<span class="normal">683</span>
+<span class="normal">684</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@icontract</span><span class="o">.</span><span class="n">require</span><span class="p">(</span><span class="k">lambda</span> <span class="bp">self</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">support_embeddings</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">compute_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Method for computing class prototypes based on given support examples.</span>
@@ -13309,9 +13344,7 @@ than there are classes (<code>N - K &lt; 1</code>), as for an empty
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">841</span>
-<span class="normal">842</span>
-<span class="normal">843</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">843</span>
 <span class="normal">844</span>
 <span class="normal">845</span>
 <span class="normal">846</span>
@@ -13401,7 +13434,9 @@ than there are classes (<code>N - K &lt; 1</code>), as for an empty
 <span class="normal">930</span>
 <span class="normal">931</span>
 <span class="normal">932</span>
-<span class="normal">933</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_shared_covariance</span><span class="p">(</span>
+<span class="normal">933</span>
+<span class="normal">934</span>
+<span class="normal">935</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">compute_shared_covariance</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span> <span class="n">class_cov_dict</span><span class="p">:</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">],</span> <span class="n">cov_type</span><span class="p">:</span> <span class="n">CovType</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -13580,9 +13615,7 @@ it to the model's device.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">614</span>
-<span class="normal">615</span>
-<span class="normal">616</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">616</span>
 <span class="normal">617</span>
 <span class="normal">618</span>
 <span class="normal">619</span>
@@ -13611,7 +13644,9 @@ it to the model's device.</p>
 <span class="normal">642</span>
 <span class="normal">643</span>
 <span class="normal">644</span>
-<span class="normal">645</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">create_model_head</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">emb_out_dim</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">:</span>
+<span class="normal">645</span>
+<span class="normal">646</span>
+<span class="normal">647</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">create_model_head</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">emb_out_dim</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Linear</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Build the model head, the layer between the embedding model's output and the</span>
 <span class="sd">    embeddings that the class distances are computed on: a</span>
@@ -13778,9 +13813,7 @@ one a cast of the fitted model rounded to float16 or bfloat16 (see
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1104</span>
-<span class="normal">1105</span>
-<span class="normal">1106</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1106</span>
 <span class="normal">1107</span>
 <span class="normal">1108</span>
 <span class="normal">1109</span>
@@ -13814,7 +13847,9 @@ one a cast of the fitted model rounded to float16 or bfloat16 (see
 <span class="normal">1137</span>
 <span class="normal">1138</span>
 <span class="normal">1139</span>
-<span class="normal">1140</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span>
+<span class="normal">1140</span>
+<span class="normal">1141</span>
+<span class="normal">1142</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">forward</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">_name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">"X"</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
@@ -13986,9 +14021,7 @@ Python runs with <code>-O</code>.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">772</span>
-<span class="normal">773</span>
-<span class="normal">774</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">774</span>
 <span class="normal">775</span>
 <span class="normal">776</span>
 <span class="normal">777</span>
@@ -14053,7 +14086,9 @@ Python runs with <code>-O</code>.</p>
 <span class="normal">836</span>
 <span class="normal">837</span>
 <span class="normal">838</span>
-<span class="normal">839</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">regularize_covariance</span><span class="p">(</span>
+<span class="normal">839</span>
+<span class="normal">840</span>
+<span class="normal">841</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">regularize_covariance</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">class_cov_dict</span><span class="p">:</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">],</span>
     <span class="n">cov_type</span><span class="p">:</span> <span class="n">CovType</span><span class="p">,</span>
@@ -14222,9 +14257,7 @@ embedding model cannot read them.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1190</span>
-<span class="normal">1191</span>
-<span class="normal">1192</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1192</span>
 <span class="normal">1193</span>
 <span class="normal">1194</span>
 <span class="normal">1195</span>
@@ -14295,7 +14328,9 @@ embedding model cannot read them.</p>
 <span class="normal">1260</span>
 <span class="normal">1261</span>
 <span class="normal">1262</span>
-<span class="normal">1263</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update_support</span><span class="p">(</span>
+<span class="normal">1263</span>
+<span class="normal">1264</span>
+<span class="normal">1265</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update_support</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">support</span><span class="p">:</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">],</span>
     <span class="o">*</span><span class="p">,</span>

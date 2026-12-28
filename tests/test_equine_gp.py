@@ -1,3 +1,4 @@
+import contextlib
 import copy
 import doctest
 import math
@@ -1113,6 +1114,49 @@ def test_a_float64_gp_computes_predict_in_float64() -> None:
     )
     assert output.ood_scores.dtype == torch.float64
     assert torch.equal(output.ood_scores, expected)
+
+
+@pytest.mark.parametrize("metrics", [None, 0, 1], ids=["none", "empty", "one"])
+@pytest.mark.parametrize("fails", [False, True], ids=["trains", "fails"])
+def test_train_model_sums_the_precision_only_where_it_is_read(
+    monkeypatch, metrics, fails
+) -> None:
+    """In 3 epochs of 2 batches, ``train_model`` adds the batches of the pass after the
+    last epoch to the precision matrix and, with ``val_metrics``, those of the epochs
+    before the last. After it, and after one whose loss raises, a training-mode
+    forward adds its batch."""
+    added = []
+    real = eq.equine_gp._Laplace._add_to_precision
+    monkeypatch.setattr(
+        eq.equine_gp._Laplace,
+        "_add_to_precision",
+        lambda self, k: (added.append(len(k)), real(self, k)),
+    )
+    torch.manual_seed(0)
+    x, y = torch.randn(64, 4), torch.arange(64) % 2
+    data = torch.utils.data.TensorDataset(x, y)
+    model = eq.EquineGP(torch.nn.Linear(4, 4), 4, 2, num_random_features=16)
+    validation = {}
+    if metrics is not None:
+        accuracy = torchmetrics.classification.MulticlassAccuracy(num_classes=2)
+        validation = {"validation_dataset": data, "val_metrics": [accuracy] * metrics}
+
+    def loss(logits, labels):
+        if fails:
+            raise RuntimeError("no loss")
+        return torch.nn.functional.cross_entropy(logits, labels)
+
+    opt = torch.optim.SGD(model.parameters(), lr=0.05)
+    with pytest.raises(RuntimeError) if fails else contextlib.nullcontext():
+        model.train_model(data, loss, opt, num_epochs=3, batch_size=32, **validation)
+    if not fails:
+        assert added == [32] * (2 if metrics is None else 6)
+    added.clear()
+    model.model.reset_precision_matrix()
+    model.model.set_training_params(num_data=64, batch_size=32)
+    model.model.train()
+    model.model(x[:32])
+    assert added == [32]
 
 
 def test_a_float32_gp_computes_predict_in_float32() -> None:

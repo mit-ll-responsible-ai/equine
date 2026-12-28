@@ -1,26 +1,21 @@
 # Copyright 2024, MASSACHUSETTS INSTITUTE OF TECHNOLOGY
 # Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
 # SPDX-License-Identifier: MIT
+import pytest
 import torch
 
 import equine as eq
 
 
-def test_the_inverse_of_the_precision_matrix_is_exactly_symmetric(monkeypatch) -> None:
-    """With torch.cholesky_inverse returning its result with each entry above the
-    diagonal moved one step up with torch.nextafter, the inverse of a symmetric
-    positive-definite matrix is exactly symmetric and still its inverse."""
-    inverse = torch.cholesky_inverse
-
-    def rounded(u: torch.Tensor) -> torch.Tensor:
-        inv = inverse(u)
-        upper = torch.triu(torch.ones_like(inv, dtype=torch.bool), 1)
-        return torch.where(upper, torch.nextafter(inv, inv.new_tensor(torch.inf)), inv)
-
-    monkeypatch.setattr(torch, "cholesky_inverse", rounded)
-    torch.manual_seed(0)
-    a = torch.randn(16, 16, dtype=torch.float64)
-    a = a @ a.T + 16 * torch.eye(16, dtype=torch.float64)
-    inv = eq.equine_gp._inverse_via_cholesky(a)
-    assert torch.equal(inv, inv.mT)
-    torch.testing.assert_close(inv @ a, torch.eye(16, dtype=torch.float64))
+@pytest.mark.parametrize("size", [1, 16, 170, 265, 512])
+def test_every_inverse_of_a_precision_matrix_is_exact_and_symmetric(size):
+    """Each of 20 calls returns an exactly symmetric matrix whose product with the
+    precision matrix lies within 1e-9 of the identity."""
+    torch.manual_seed(size)
+    k = torch.randn(2 * size, size, dtype=torch.float64)
+    identity = torch.eye(size, dtype=torch.float64)
+    a = k.T @ k + identity
+    for _ in range(20):
+        inverse = eq.equine_gp._inverse_via_cholesky(a)
+        assert torch.equal(inverse, inverse.mT)
+        torch.testing.assert_close(inverse @ a, identity, rtol=0, atol=1e-9)

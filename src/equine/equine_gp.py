@@ -43,6 +43,7 @@ from .utils import (
     _freeze_as_saved,
     _frozen_parameters,
     _get_shuffle_idxs_by_class,
+    _in_float64,
     _initial_temperature,
     _input_to_model,
     _int_label,
@@ -254,23 +255,20 @@ def _inverse_via_cholesky(a: torch.Tensor) -> torch.Tensor:
     u, info = torch.linalg.cholesky_ex(a)
     if not bool((info == 0).all()):
         raise torch.linalg.LinAlgError("Precision matrix inversion failed!")  # type: ignore
-    inverse = torch.cholesky_inverse(u)
+    inverse = torch.cholesky_solve(torch.eye(len(u), dtype=u.dtype, device=u.device), u)
     return (inverse + inverse.mT) / 2
 
 
 def _jittered(precision: torch.Tensor) -> torch.Tensor:
-    """``precision`` plus a diagonal jitter of 1e-7, in the dtype that ``precision``'s
-    dtype and float64 (float32 on MPS) promote to."""
-    wide = torch.float32 if precision.device.type == "mps" else torch.float64
-    dtype = torch.promote_types(precision.dtype, wide)
-    eye = torch.eye(precision.shape[1], dtype=dtype, device=precision.device)
-    return precision.to(dtype) + 1e-7 * eye
+    """``utils._in_float64(precision)`` plus a diagonal jitter of 1e-7."""
+    wide = _in_float64(precision)
+    return wide + 1e-7 * torch.eye(len(wide), dtype=wide.dtype, device=wide.device)
 
 
 def _covariance_from(precision: torch.Tensor) -> torch.Tensor:
     """
     The inverse of ``_jittered(precision)``, in the dtype that ``precision``'s dtype
-    and float32 promote to.
+    and float32 promote to, on ``precision``'s device.
 
     Raises
     ------
@@ -278,7 +276,8 @@ def _covariance_from(precision: torch.Tensor) -> torch.Tensor:
         As ``_inverse_via_cholesky`` does.
     """
     dtype = torch.promote_types(precision.dtype, torch.float32)
-    return _inverse_via_cholesky(_jittered(precision)).to(dtype)
+    inverse = _inverse_via_cholesky(_jittered(precision))
+    return inverse.to(dtype).to(precision.device)
 
 
 # The dtype each of these _Laplace buffers keeps when a cast gives it dtype d.
@@ -304,9 +303,11 @@ class _Laplace(torch.nn.Module):
 
     random_matrix: torch.Tensor
     covariance: torch.Tensor
-    # Off MPS, the float64 sum the training-mode forwards of a pass add to; precision
-    # is its cast.
+    # The float64 sum the training-mode forwards of a pass add to, on the CPU for a
+    # model on MPS; precision is its cast.
     _wide: torch.Tensor | None = None
+    # Whether training-mode forwards add their batch to the precision matrix.
+    _sums_precision: bool = True
     # The tensor _set_covariance last copied into the covariance buffer.
     _unrounded: torch.Tensor | None = None
     # Zero rows of the shape and dtype of the batches train_model last trained on,
@@ -562,18 +563,12 @@ class _Laplace(torch.nn.Module):
 
     def _add_to_precision(self, k: torch.Tensor) -> None:
         """
-        Add ``k.t() @ k`` to the precision matrix: on MPS in place, in its dtype;
-        elsewhere to ``_wide`` in float64 (complex128 for a complex precision), built
-        from ``precision`` when it is None, and ``precision`` becomes its cast.
+        Add ``k.t() @ k`` to ``_wide``, built from ``precision`` when it is None (see
+        ``utils._in_float64``); ``precision`` becomes its cast.
         """
-        if k.device.type == "mps":
-            k = k.to(self.precision.dtype)
-            self.precision.addmm_(k.t(), k)
-            return
         if self._wide is None:
-            dtype = torch.promote_types(self.precision.dtype, torch.float64)
-            self._wide = self.precision.to(dtype)
-        k = k.to(self._wide.dtype)
+            self._wide = _in_float64(self.precision)
+        k = _in_float64(k)
         if k.device.type == "cpu":
             self._wide += k.t().contiguous() @ k
         else:
@@ -627,7 +622,8 @@ class _Laplace(torch.nn.Module):
 
         if self.training:
             # Detached: the stored precision carries no autograd graph.
-            self._add_to_precision(k.detach())
+            if self._sums_precision:
+                self._add_to_precision(k.detach())
             # Marks any covariance cached since the last reset as stale.
             self.recompute_covariance = True
             self.seen_data += rows
@@ -824,16 +820,19 @@ def _expected_laplace_state(settings: dict[str, Any]) -> dict[str, torch.Tensor]
 def _require_covariance(covariance: torch.Tensor, saving: bool = False) -> None:
     """
     Refuse a floating-point Laplace ``covariance`` unless it is finite, exactly
-    symmetric and, in the dtype it and float32 promote to, has a Cholesky factor:
-    with a ValueError for a model file's, or, with ``saving``, a
-    ``torch.linalg.LinAlgError`` for one about to be written. Whether it is the
-    inverse of the stored precision is not checked.
+    symmetric and positive definite up to rounding: with its dtype's eps times its
+    Frobenius norm, the most that rounding its entries moves an eigenvalue, added to
+    its diagonal, it has a Cholesky factor in float64. It raises a ValueError for a
+    model file's, or, with ``saving``, a ``torch.linalg.LinAlgError`` for one about to
+    be written. Whether it is the inverse of the stored precision is not checked.
     """
-    wide = covariance.to(torch.promote_types(covariance.dtype, torch.float32))
+    wide = _in_float64(covariance)
+    rounding = torch.finfo(covariance.dtype).eps * torch.linalg.matrix_norm(wide)
+    eye = torch.eye(len(wide), dtype=wide.dtype, device=wide.device)
     if (
         bool(torch.isfinite(wide).all())
         and torch.equal(wide, wide.mT)
-        and int(torch.linalg.cholesky_ex(wide).info) == 0
+        and int(torch.linalg.cholesky_ex(wide + rounding * eye).info) == 0
     ):
         return
     if saving:
@@ -1280,8 +1279,13 @@ class EquineGP(Equine):
             _set_temperature(self, restart)
             train_loss: list[float] = []
             for epoch in tqdm(range(num_epochs)):
+                last = epoch == num_epochs - 1
                 self._train_unfrozen()  # wrapper and inner module together
                 self.model.reset_precision_matrix()
+                # Only the validation pass of an epoch before the last reads the sum
+                # of its training pass.
+                validates = val_metrics_outputs is not None
+                self.model._sums_precision = validates and not last
                 epoch_loss = torch.zeros((), dtype=torch.float32, device=self.device)
                 num_batches = 0
                 for xs, labels in train_loader:
@@ -1313,10 +1317,10 @@ class EquineGP(Equine):
                 if scheduler is not None:
                     scheduler.step()
                 self.eval()
-                last = epoch == num_epochs - 1
+                self.model._sums_precision = True
                 if last:
                     self._rebuild_precision(dataset, batch_size)
-                if last or val_metrics_outputs is not None:
+                if last or validates:
                     self._require_usable_precision(last)
                 # compute the validation metrics
                 if (
@@ -1379,6 +1383,7 @@ class EquineGP(Equine):
         """
         self.model.clear_training_params()
         self.eval()
+        self.model._sums_precision = True
         self.model.reset_precision_matrix()
 
     def _rebuild_precision(self, dataset: Dataset[Any], batch_size: int) -> None:

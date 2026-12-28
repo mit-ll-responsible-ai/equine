@@ -340,12 +340,11 @@
 - Assigning another module to `model.embedding_model` raises `AttributeError`
   naming the repair, a new model. EQUINE 0.1.8 took the assignment, and
   `predict` and `train_model` kept using the old module (#452).
-- Requires `torch >= 2.14.1`, which has MPS kernels for the Cholesky
-  inversion and the entropy that `EquineGP` uses, so `EquineGP` trains and
-  predicts on MPS (with EQUINE 0.1.8 and torch 2.6 or 2.9, `EquineGP.predict`
-  raised `NotImplementedError` there). On macOS this means an Apple silicon
-  Mac with macOS 14 or later: torch 2.12 and later publish macOS wheels only
-  for those, so Intel Macs are not supported.
+- Requires `torch >= 2.14.1`, which has an MPS kernel for the entropy that
+  `EquineGP` uses, so `EquineGP` trains and predicts on MPS (with EQUINE 0.1.8
+  and torch 2.6 or 2.9, `EquineGP.predict` raised `NotImplementedError` there).
+  On macOS this means an Apple silicon Mac with macOS 14 or later: torch 2.12 and
+  later publish macOS wheels only for those, so Intel Macs are not supported.
 - `save()` refuses a `train_summary` entry or embedding extra state that is not a
   plain value, a tensor, a `torch.Size` or an `OrderedDict`, and a tensor in either
   that is quantized or carries Python attributes. Dict keys must be `str` or `int`;
@@ -536,16 +535,20 @@
   every random draw after it (the later episodes, the final support and the
   trained model); training whose episodes draw only from smaller classes
   makes the same `torch.randperm` calls.
-- `EquineGP.train_model` adds each batch to the precision matrix in float64 on
-  the CPU and CUDA (see the entry on nearly equal training rows under Fixed), on
-  the CPU from a row-major copy of the transposed features instead of a
-  transposed view and on CUDA with `addmm_`, and on MPS with `addmm_` in the
-  precision's dtype. On macOS, for a float32 model and a 64-row batch with 1,024
+- `EquineGP.train_model` adds each batch to the precision matrix in float64 (see
+  the entry on nearly equal training rows under Fixed), on the CPU from a
+  row-major copy of the transposed features instead of a transposed view and on
+  CUDA with `addmm_`. On macOS, for a float32 model and a 64-row batch with 1,024
   random features, the update on the CPU takes 1.1 ms instead of 2.1 ms. For
-  float64 models, and float32 models on MPS, trained outside autocast, each
-  batch's update can change by rounding, and inverting the precision matrix in
-  `predict` can enlarge the change in the covariance, probabilities and OOD
-  scores (#285).
+  float64 models trained outside autocast, each batch's update can change by
+  rounding, and inverting the precision matrix in `predict` can enlarge the
+  change in the covariance, probabilities and OOD scores (#285).
+- `EquineGP.train_model` adds the batches of an epoch to the precision matrix
+  only when that epoch's validation metrics read it; the pass after the last
+  epoch computes the matrix that `predict` uses. On macOS, 5 epochs on 20,000 to
+  200,000 rows take 1.4 to 2.8 times less time on the CPU than when every epoch
+  adds its batches. On MPS, where the sum now runs on the CPU, one epoch takes 1.6
+  to 2.2 times as long as with EQUINE 0.1.8, and 5 epochs 0.7 to 1.1 times (#455).
 - `EquineProtonet.predict` reads each OOD score from a float64 table of the CDF
   of the predicted class's outlier-score KDE, kept on the model, instead of
   summing a normal CDF over every KDE point. A `predict` that predicts a class
@@ -1370,9 +1373,8 @@
   half precision. Its rounding could leave the precision matrix without
   positive definiteness (bfloat16 after a few epochs, on CPU and MPS), and
   `predict` then raised an error, or under `python -O` returned NaN OOD
-  scores. The update now runs in float64 on the CPU and CUDA (see the entry on
-  nearly equal training rows), and on MPS as an in-place `addmm_` in the
-  precision's dtype; autocast changes neither. When the precision holds NaN or
+  scores. The update now runs in float64 (see the entry on nearly equal training
+  rows), and autocast does not change it. When the precision holds NaN or
   infinite values, as after training that diverged, `predict` raises an error
   that says so, where the inversion could return a NaN or wrong inverse
   without an error (#297).
@@ -1386,14 +1388,16 @@
   `LinAlgError`; one trained in bfloat16 held a bfloat16 covariance, whose
   rounding could make predictive variances negative and probabilities NaN
   (under `python -O` without an error). Now:
-  - On the CPU and CUDA, the precision matrix is summed in float64 on the
-    model's device and stored in its dtype (float32 or wider), and `predict`
-    inverts it in float64 there and casts the covariance to that dtype. This
-    leaves a float64 model's values unchanged; a float32 model's probabilities
-    and OOD scores move in their last digits (up to 2e-5 on 2,000 rows of two
-    Gaussian classes).
-  - On MPS, which has no float64, the precision matrix is summed and inverted
-    in float32, as before.
+  - The precision matrix is summed in float64 on the model's device and stored
+    in its dtype (float32 or wider), and `predict` inverts it in float64 there
+    and casts the covariance to that dtype. The probabilities and OOD scores
+    move in their last digits (a float32 model's by up to 2e-5 on 2,000 rows of
+    two Gaussian classes).
+  - For a model on MPS, which has no float64, both run on the CPU. Summed and
+    inverted in float32, the predictive variances of a GP trained on 200,000
+    rows of two groups were off by up to 4% of the largest one, and now by up to
+    0.2%, as on the CPU; on 1,000,000 such rows the matrix had no Cholesky factor
+    (#455).
   - A cast to float16 or bfloat16 keeps the precision matrix and the
     covariance in float32, and the predictive variance and the mean-field
     scale `sqrt(1 + 25 * variance)` are computed in the covariance's dtype; the
@@ -1401,8 +1405,8 @@
   - `train_model` refuses with `ValueError`, after the rebuild and before each
     validation pass, a model whose precision matrix `predict` could not invert
     (the matrix plus the 1e-7 jitter, in the dtype `predict` inverts it in, has
-    no Cholesky factor: on MPS, for example, the 10,000 rows above; on the CPU,
-    millions of nearly equal rows), and leaves it untrained. The message names
+    no Cholesky factor, as with millions of nearly equal rows), and leaves it
+    untrained. The message names
     the repair, a float64 model: `model.double()`, or on MPS
     `model.cpu().double()`; for a float64 model, whose random features are then
     too large, `model.model.rff.feature_scale.fill_(2.0)`.
@@ -1472,8 +1476,8 @@
   inverted in float64 on the CPU, and `predict` raised on MPS. The scores are
   now computed in float32 or wider, clamped to [0, 1] and returned in the
   probabilities' dtype, and the jitter takes the dtype the precision matrix is
-  inverted in (float64 or wider, float32 on MPS), so `predict` gives the same
-  results under every default (#296).
+  inverted in (float64 or wider), so `predict` gives the same results under
+  every default (#296).
 - Under `python -O`, `EquineProtonet` accepted a `cov_type` or `pred_cov_type`
   that is not a `CovType` member, such as the string `"full"`,
   and `train_model` then raised `ValueError` without a message. The

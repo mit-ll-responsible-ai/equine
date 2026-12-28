@@ -5,6 +5,8 @@
 the calibration examples, or keeps the temperature, with a warning, when there is
 none."""
 
+import contextlib
+import math
 import re
 import warnings
 
@@ -16,6 +18,8 @@ from golden_data import CLASSES, FEATURES, overlapping_dataset
 from torch.utils.data import TensorDataset
 
 import equine as eq
+import equine.utils
+from equine.equine import MIN_TEMPERATURE
 
 
 def _gp(**kwargs):
@@ -80,15 +84,167 @@ def test_calibration_without_a_best_temperature_keeps_it_and_warns(
     y = p.argmax(1) if labels == "predicted" else p.argmin(1)
     before = model_state(model)
     message = (
-        "The temperature stays at 1: no temperature gives the calibration examples the "
-        "lowest NLL, because the model classifies all of them correctly, or no better "
-        "than by guessing. To fit one, call calibrate_temperature with more examples, "
-        "not used for training."
+        "The temperature stays at 1: the model classifies every calibration example "
+        "correctly, or predicts them so badly that the best temperature makes the "
+        "class probabilities nearly equal, which one example with a far too large "
+        "value can cause. To fit one, call calibrate_temperature with more examples, "
+        "not used for training, and without such values."
     )
     with pytest.warns(UserWarning, match=f"^{re.escape(message)}$") as caught:
         model.calibrate_temperature(x, y)
     assert [w.filename for w in caught] == [__file__]
     assert_model_unchanged(model, before)
+
+
+def _shifted(rows: int, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """``rows`` examples of 5 overlapping classes with 7 features, and their labels."""
+    y = torch.arange(rows) % 5
+    x = torch.randn(rows, 7, generator=torch.Generator().manual_seed(seed))
+    return x + 2 * torch.nn.functional.one_hot(y, 7), y
+
+
+def test_one_far_too_large_value_does_not_make_the_probabilities_equal() -> None:
+    """One value of 1e2 to 1e12 in one of 200 calibration examples: calibration keeps
+    the temperature, with a warning, or leaves the largest class probability of new
+    examples 5% above an equal share, and never changes their predicted class."""
+    model = eq.EquineProtonet(torch.nn.Identity(), 7, use_temperature=True)
+    model.update_support(*_shifted(500, 0), calib_frac=0.2)
+    x, _ = _shifted(500, 2)
+    classes, kept = model.predict(x).classes.argmax(1), []
+    for value in (1e2, 1e3, 1e4, 1e5, 1e7, 1e9, 1e12):
+        for row in range(5):
+            calib_x, calib_y = _shifted(200, 1)
+            calib_x[row, 0] = value
+            model.temperature.fill_(1.0)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                model.calibrate_temperature(calib_x, calib_y)
+            assert len(caught) == (model.temperature.item() == 1.0)
+            kept += caught
+            p = model.predict(x).classes
+            assert torch.equal(p.argmax(1), classes)
+            assert p.amax(1).median() * 5 > 1.04, (value, row, model.temperature)
+    assert 5 <= len(kept) <= 30
+
+
+@pytest.mark.parametrize("excess", [0.04, 0.06])
+def test_a_fit_that_leaves_the_probabilities_nearly_equal_is_not_used(excess) -> None:
+    """At the best temperature, 1, half of the examples get the probabilities
+    (1 + excess) / 2 and (1 - excess) / 2: raising the temperature to it from 0.5 is
+    used above 5%."""
+    model, _, _ = quick_protonet()
+    model.temperature.fill_(0.5)
+    right = round(1000 * (1 + excess) / 2)
+    logits = torch.tensor([math.log((1 + excess) / (1 - excess)), 0.0]).expand(1000, 2)
+    y = (torch.arange(1000) >= right).long()
+    used = excess > 0.05
+    with contextlib.nullcontext() if used else pytest.warns(UserWarning):
+        assert equine.utils._fit_temperature(model, logits, y) == used
+    assert model.temperature.item() == pytest.approx(1.0 if used else 0.5, rel=1e-4)
+
+
+def test_the_bad_example_itself_does_not_count_as_a_large_probability() -> None:
+    """Among 200 examples of 100 classes, one with a logit of 3,000 for a wrong class
+    makes the best temperature about 700, where only its own largest probability is
+    far from 0.01: the temperature stays."""
+    model, _, _ = quick_protonet()
+    y = torch.arange(200) % 100
+    logits = 2 * torch.randn(200, 100, generator=torch.Generator().manual_seed(0))
+    logits += 6 * torch.nn.functional.one_hot(y, 100)
+    assert equine.utils._fit_temperature(model, logits, y)
+    model.temperature.fill_(1.0)
+    logits[0] = 3000 * torch.nn.functional.one_hot(torch.tensor(1), 100)
+    with pytest.warns(UserWarning, match="^The temperature stays at 1: "):
+        assert not equine.utils._fit_temperature(model, logits, y)
+
+
+def test_a_lower_temperature_is_used_even_if_the_probabilities_stay_nearly_equal() -> (
+    None
+):
+    """Logits of 1e-6 and 0 have their lowest NLL far below the lowest temperature,
+    which leaves the probabilities within 5% of equal, but less so than 1 does."""
+    model, _, _ = quick_protonet()
+    y = (torch.arange(100) >= 90).long()
+    assert equine.utils._fit_temperature(
+        model, torch.tensor([1e-6, 0.0]).expand(100, 2), y
+    )
+    assert model.temperature.item() == pytest.approx(MIN_TEMPERATURE)
+
+
+@pytest.mark.parametrize("init_temperature", [1.0, 2.0])
+def test_training_an_equine_gp_again_restarts_its_temperature(
+    tmp_path, init_temperature
+) -> None:
+    """train_model sets the temperature of a calibrated EquineGP, saved and loaded, to
+    init_temperature."""
+    data = overlapping_dataset(240, seed=0)
+    model, x, y = quick_gp(data=data, seed=1, init_temperature=init_temperature)
+    model.calibrate_temperature(x, y)
+    model.save(tmp_path / "m.eq")
+    model = eq.load_equine_model(tmp_path / "m.eq")
+    assert model.temperature.item() != init_temperature
+    opt = torch.optim.SGD(model.parameters(), lr=0.05)
+    model.train_model(TensorDataset(x, y), torch.nn.CrossEntropyLoss(), opt, 1)
+    assert model.temperature.item() == init_temperature
+    assert model.temperature.dtype == torch.float32
+
+
+@pytest.mark.parametrize("value", [math.nan, 5e-4, 1e300, 1], ids=str)
+def test_an_equine_gp_refuses_to_train_from_a_bad_init_temperature(value) -> None:
+    """train_model refuses it before anything changes, naming it."""
+    model, x, y = quick_gp()
+    before = model_state(model)
+    model.init_temperature = value
+    opt = torch.optim.SGD(model.parameters(), lr=0.05)
+    with pytest.raises(ValueError, match=r"^model\.init_temperature must be a float"):
+        model.train_model(TensorDataset(x, y), torch.nn.CrossEntropyLoss(), opt, 1)
+    assert_model_unchanged(model, before)
+
+
+@pytest.mark.parametrize("build", [quick_protonet, quick_gp], ids=["protonet", "gp"])
+def test_an_init_temperature_the_models_dtype_lacks_is_refused_first(build) -> None:
+    """With a float64 default dtype, train_model of a float32 model refuses an
+    init_temperature of 1e300 before anything changes."""
+    options = {"use_temperature": True} if build is quick_protonet else {}
+    model, x, y = build(**options)
+    before = model_state(model)
+    model.init_temperature = 1e300
+    data = TensorDataset(x, y)
+    opt = torch.optim.SGD(model.parameters(), lr=0.05)
+    call = {
+        quick_protonet: (data, 5),
+        quick_gp: (data, torch.nn.CrossEntropyLoss(), opt, 1),
+    }
+    torch.set_default_dtype(torch.float64)
+    try:
+        with pytest.raises(ValueError, match=r"finite value of torch\.float32"):
+            model.train_model(*call[build])
+    finally:
+        torch.set_default_dtype(torch.float32)
+    assert_model_unchanged(model, before)
+
+
+@_BOTH
+@pytest.mark.parametrize("requires_grad", [False, True])
+def test_a_temperature_that_is_a_parameter_is_calibrated(build, requires_grad) -> None:
+    """Calibration and training write into the same Parameter, which gets the
+    temperature that a plain one gets."""
+    data = overlapping_dataset(240, seed=0)
+    model, x, y = build(data=data)
+    model.calibrate_temperature(x, y)
+    fitted = model.temperature.item()
+    del model.temperature
+    parameter = torch.nn.Parameter(torch.ones(1), requires_grad=requires_grad)
+    model.temperature = parameter
+    model.calibrate_temperature(x, y)
+    assert model.temperature is parameter
+    assert parameter.requires_grad == requires_grad
+    assert parameter.item() == fitted
+    if isinstance(model, eq.EquineGP):
+        opt = torch.optim.SGD(model.embedding_model.parameters(), lr=0.05)
+        model.train_model(TensorDataset(x, y), torch.nn.CrossEntropyLoss(), opt, 1)
+        assert model.temperature is parameter
+        assert parameter.item() == 1.0
 
 
 def test_a_far_example_that_is_classified_correctly_does_not_move_the_fit() -> None:

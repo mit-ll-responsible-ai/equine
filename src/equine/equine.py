@@ -415,9 +415,10 @@ class Equine(torch.nn.Module, ABC):
         Warns
         -----
         UserWarning
-            If no temperature has the lowest NLL, because the model classifies every
-            example correctly or predicts them no better than equal probabilities do;
-            the model then stays as it was.
+            If the model classifies every example correctly, or predicts them so badly
+            that the best temperature makes the class probabilities nearly equal, which
+            one example with a far too large value can cause; the model then stays as
+            it was.
         """
         raise NotImplementedError
 

@@ -1608,6 +1608,184 @@ def test_a_layer_that_merges_weights_in_eval_mode_saves_in_training_mode(
     assert_predictions_close(model.predict(X), eq.EquineProtonet.load(path).predict(X))
 
 
+@eq.embedding_architecture("equine.tests.merging_lora")
+class _MergingLoRA(torch.nn.Linear):
+    """The train() and forward() of loralib's ``Linear(merge_weights=True)``."""
+
+    def __init__(self) -> None:
+        super().__init__(6, 3)
+        self.weight.requires_grad_(False)
+        self.lora_a = torch.nn.Parameter(0.3 * torch.randn(2, 6))
+        self.lora_b = torch.nn.Parameter(0.3 * torch.randn(3, 2))
+        self.merged = False
+
+    def train(self, mode: bool = True) -> "_MergingLoRA":
+        super().train(mode)
+        if self.merged == mode:
+            self.weight.data += (-1 if mode else 1) * self.lora_b @ self.lora_a
+            self.merged = not mode
+        return self
+
+    def forward(self, x):
+        out = super().forward(x)
+        return out if self.merged else out + x @ (self.lora_b @ self.lora_a).T
+
+
+@pytest.mark.parametrize("mode", ["eval", "train"])
+@pytest.mark.parametrize("supplied", [False, True], ids=["recipe", "supplied"])
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_layer_that_merges_weights_in_eval_mode_loads_as_saved(
+    tmp_path, train, cls, supplied, mode
+) -> None:
+    """A trained model over a merging LoRA layer, saved in eval or in training mode,
+    predicts after a load, into a new or a supplied module, what it predicted."""
+    model, x = train(_MergingLoRA())
+    expected = model.predict(x)
+    getattr(model, mode)()
+    model.save(tmp_path / "m.eq")
+    given = {"embedding_model": _MergingLoRA()} if supplied else {}
+    assert_predictions_close(cls.load(tmp_path / "m.eq", **given).predict(x), expected)
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["unmerged", "merged"])
+def test_a_refused_load_leaves_a_supplied_merging_layer_computing_the_same(
+    tmp_path, merged
+) -> None:
+    """A supplied merging LoRA layer, in training or eval mode, computes the same after
+    a refused load as before it."""
+    train_protonet(_MergingLoRA())[0].save(tmp_path / "m.eq")
+    layer, x = _MergingLoRA().train(not merged), torch.randn(5, 6)
+    expected = layer(x)
+    with pytest.raises(ValueError):
+        eq.EquineGP.load(tmp_path / "m.eq", embedding_model=layer)
+    assert layer.merged == merged
+    assert torch.equal(layer(x), expected)
+
+
+@pytest.mark.parametrize("supplied", [False, True], ids=["recipe", "supplied"])
+@pytest.mark.parametrize("frozen", ["none", "first-layer", "embedding", "all-but-head"])
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_loaded_model_trains_the_parameters_the_saved_one_trains(
+    tmp_path, train, cls, frozen, supplied
+) -> None:
+    """Every parameter of a loaded model has the ``requires_grad`` it had in the saved
+    one; a refused load gives a supplied module its own back."""
+    model, _ = train(eq.MLP(6, [8], 3))
+    if frozen == "first-layer":
+        model.embedding_model.net[0].requires_grad_(False)
+    elif frozen != "none":
+        model.embedding_model.requires_grad_(False)
+    if frozen == "all-but-head":
+        head = model.model.model_head if cls is eq.EquineProtonet else model.model.beta
+        head.requires_grad_(True)
+    model.save(tmp_path / "m.eq")
+    module = eq.MLP(6, [8], 3)
+    module.net[2].requires_grad_(False)
+    given = {"embedding_model": module} if supplied else {}
+    if supplied:
+        other = eq.EquineGP if cls is eq.EquineProtonet else eq.EquineProtonet
+        with pytest.raises(ValueError):
+            other.load(tmp_path / "m.eq", **given)
+        flags = [p.requires_grad for p in module.parameters()]
+        assert flags == [True, True, False, False]
+    loaded = cls.load(tmp_path / "m.eq", **given)
+    flags = [
+        {n: p.requires_grad for n, p in m.named_parameters()} for m in (model, loaded)
+    ]
+    assert flags[0] == flags[1]
+
+
+@pytest.mark.parametrize("frozen", ["net.0.weight", ["net.0.weight"], [1], {}], ids=str)
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_file_whose_frozen_does_not_name_parameters_is_refused(
+    tmp_path, train, cls, frozen
+) -> None:
+    """A ``frozen`` that is not a list of names of the model's parameters is refused
+    naming it, and a supplied module keeps its ``requires_grad``."""
+    path = str(tmp_path / "m.eq")
+    train(eq.MLP(6, [8], 3))[0].save(path)
+    _rewrite(path, frozen=frozen)
+    module = eq.MLP(6, [8], 3)
+    module.net[0].requires_grad_(False)
+    for given in ({}, {"embedding_model": module}):
+        with pytest.raises(ValueError, match="^Model file's frozen is not a list of"):
+            cls.load(path, **given)
+    flags = [p.requires_grad for p in module.parameters()]
+    assert flags == [False, False, True, True]
+
+
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_the_embedding_model_is_not_replaced(tmp_path, train, cls) -> None:
+    """Assigning another embedding model raises an AttributeError naming the repair and
+    changes nothing; assigning the model's own does not raise."""
+    model, x = train(eq.MLP(6, [8], 3))
+    expected = model.predict(x)
+    with pytest.raises(
+        AttributeError, match=f"^{cls.__name__}.*build a new {cls.__name__}"
+    ):
+        model.embedding_model = eq.MLP(6, [8], 3)
+    model.embedding_model = model.embedding_model.to("cpu")
+    model.save(tmp_path / "m.eq")
+    for same in (model, cls.load(tmp_path / "m.eq")):
+        assert_predictions_close(same.predict(x), expected)
+
+
+@pytest.mark.parametrize("trainable", ["old", "new"])
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_model_saves_the_module_it_predicts_with(
+    tmp_path, train, cls, trainable
+) -> None:
+    """A model whose inner module was given another embedding model saves that one,
+    with its ``requires_grad``."""
+    model, x = train(eq.MLP(6, [8], 3))
+    new = eq.MLP(6, [8], 3).eval().requires_grad_(trainable == "new")
+    model.embedding_model.requires_grad_(trainable == "old")
+    if cls is eq.EquineGP:
+        model.model.feature_extractor = new
+    else:
+        model.model.embedding_model = new
+        model.update_support(*_dataset()[0][:], calib_frac=0.2)
+    model.save(tmp_path / "m.eq")
+    loaded = cls.load(tmp_path / "m.eq")
+    assert_predictions_close(loaded.predict(x), model.predict(x))
+    flags = {p.requires_grad for p in loaded.embedding_model.parameters()}
+    assert flags == {trainable == "new"}
+
+
+@eq.embedding_architecture("equine.tests.caches_in_eval")
+class _CachesInEval(torch.nn.Linear):
+    """A linear layer that keeps twice its weight as a buffer in eval mode only."""
+
+    def __init__(self) -> None:
+        super().__init__(6, 3)
+
+    def train(self, mode: bool = True) -> "_CachesInEval":
+        super().train(mode)
+        if mode:
+            self._buffers.pop("doubled", None)
+        else:
+            self.register_buffer("doubled", 2 * self.weight.detach())
+        return self
+
+    def forward(self, x):
+        weight = 2 * self.weight if self.training else self.doubled
+        return torch.nn.functional.linear(x, weight, self.bias)
+
+
+@pytest.mark.parametrize("mode", ["eval", "train"])
+@pytest.mark.parametrize("supplied", [False, True], ids=["recipe", "supplied"])
+@pytest.mark.parametrize("train, cls", TRAINERS)
+def test_a_layer_with_a_buffer_in_eval_mode_only_saves_and_loads(
+    tmp_path, train, cls, supplied, mode
+) -> None:
+    model, x = train(_CachesInEval())
+    expected = model.predict(x)
+    getattr(model, mode)()
+    model.save(tmp_path / "m.eq")
+    given = {"embedding_model": _CachesInEval()} if supplied else {}
+    assert_predictions_close(cls.load(tmp_path / "m.eq", **given).predict(x), expected)
+
+
 def test_an_embedding_buffer_that_is_a_conjugate_view_fits_and_saves(tmp_path) -> None:
     """A complex128 buffer with the conjugate bit set fits, saves and loads."""
 

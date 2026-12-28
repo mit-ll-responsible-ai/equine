@@ -2286,6 +2286,60 @@ def test_upgrade_converts_non_zip_files(tmp_path) -> None:
 _LINEAR_HEAD = {"weight": 2 * torch.eye(3), "bias": torch.ones(3)}
 
 
+@eq.embedding_architecture("equine.tests.scripted_merging")
+class _ScriptedMerging(torch.nn.Linear):
+    """A frozen linear layer with an adapter that eval mode adds to its weight, as
+    loralib's ``merge_weights=True`` does."""
+
+    def __init__(self) -> None:
+        super().__init__(6, 3)
+        self.weight.requires_grad_(False)
+        self.delta = torch.nn.Parameter(torch.full((3, 6), 0.1))
+        self.merged = False
+
+    @torch.jit.unused
+    def train(self, mode: bool = True) -> "_ScriptedMerging":
+        super().train(mode)
+        if self.merged == mode:
+            self.weight.data += -self.delta if mode else self.delta
+            self.merged = not mode
+        return self
+
+    def forward(self, x):
+        out = torch.nn.functional.linear(x, self.weight, self.bias)
+        if self.merged:
+            return out
+        return out + x @ self.delta.t()
+
+
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+@pytest.mark.parametrize("mode", ["eval", "train"])
+@pytest.mark.parametrize("kind", ["protonet", "gp"])
+def test_upgrade_keeps_merged_weights_and_frozen_layers(tmp_path, kind, mode) -> None:
+    """A 0.1.x file of a merging layer, written in eval or training mode, upgrades to a
+    model that predicts the same and trains the same parameters."""
+    if kind == "gp":
+        model, X = _trained_gp(_ScriptedMerging())
+        write = _write_legacy_gp_file
+    else:
+        _, X = _tiny_dataset()
+        model = eq.EquineProtonet(_ScriptedMerging(), 3)
+        model.train_model(_tiny_dataset()[0], 5, support_size=10, episode_size=30)
+        write = _write_legacy_protonet_file
+    model.embedding_model.bias.requires_grad_(False)
+    expected = model.predict(X).classes
+    getattr(model, mode)()
+    path = str(tmp_path / "old.eq")
+    write(model, path)
+    upgrade_model_file(path, _ScriptedMerging(), str(tmp_path / "new.eq"))
+    loaded = eq.load_equine_model(tmp_path / "new.eq")
+    torch.testing.assert_close(loaded.predict(X).classes, expected, rtol=0, atol=1e-5)
+    flags = [
+        {n: p.requires_grad for n, p in m.named_parameters()} for m in (model, loaded)
+    ]
+    assert flags[0] == flags[1]
+
+
 @pytest.mark.filterwarnings("ignore::FutureWarning")
 def test_upgrade_keeps_legacy_linear_head_weights(tmp_path) -> None:
     """A legacy Linear head's weights are kept, without a note, and the upgraded

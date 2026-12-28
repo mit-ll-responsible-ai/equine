@@ -39,7 +39,8 @@ def load_equine_model(
         Keyword-only. Use this module as the embedding architecture instead of
         rebuilding it from the file's recipe; the file's weights are loaded
         into it, and its floating-point tensors take their stored dtypes. A load
-        that raises leaves its tensors, their ``.grad`` and its modes as they were;
+        that raises leaves its tensors, their ``.grad``, their
+        ``requires_grad`` and its modes as they were;
         what its ``set_extra_state`` wrote stays.
 
     Returns

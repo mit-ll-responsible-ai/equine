@@ -7,6 +7,7 @@ by ``train_model`` when nothing else in the model is trainable or the caller unf
 it, and saved and loaded with its weights."""
 
 import copy
+from collections import OrderedDict
 from contextlib import nullcontext
 
 import pytest
@@ -263,6 +264,36 @@ def test_predict_inside_and_outside_cpu_autocast_is_the_same() -> None:
         out = model.predict(x)
     assert torch.equal(out.classes, expected.classes)
     assert torch.equal(out.ood_scores, expected.ood_scores)
+
+
+@pytest.mark.parametrize("pred_cov_type", list(eq.CovType), ids=lambda c: c.name)
+@pytest.mark.parametrize(
+    "dtype", [torch.float32, torch.float16, torch.bfloat16], ids=str
+)
+def test_update_support_inside_and_outside_cpu_autocast_is_the_same(
+    dtype, pred_cov_type
+) -> None:
+    """The support statistics of a float32, float16 or bfloat16 model, one class of
+    2**15 examples embedded in chunks, are the same bits fitted inside CPU autocast
+    to either half-precision dtype as outside it."""
+    x = torch.randn(2**15 + 60, CLASSES, generator=torch.Generator().manual_seed(0))
+    y = torch.cat([torch.zeros(2**15), torch.arange(60) % 2 + 1])
+    x = (x @ torch.tensor([[1, 0.9, 0], [0, 1, 0.9], [0, 0, 1]]) + y[:, None]).to(dtype)
+    support = {k: x[y == k] for k in range(3)}
+
+    def fitted(autocast):
+        embedding = _FirstFeatures()
+        model = eq.EquineProtonet(embedding, CLASSES, pred_cov_type=pred_cov_type)
+        model = model.eval().to(dtype).model
+        with torch.autocast("cpu", autocast) if autocast else nullcontext():
+            model.update_support(OrderedDict(support))
+        return model
+
+    expected = fitted(None)
+    for autocast in (torch.float16, torch.bfloat16):
+        model = fitted(autocast)
+        for name in ("prototypes", "covariance", "global_mean", "global_covariance"):
+            assert torch.equal(getattr(model, name), getattr(expected, name)), name
 
 
 @pytest.mark.parametrize("emb_out_dim", [1, 2, 4])

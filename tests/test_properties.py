@@ -986,24 +986,27 @@ def test_equivariance(kind, labels):
 
 
 @both_kinds
-@given(rows=st.integers(1, 30), count=st.integers(0, 60))
-def test_one_row_per_example(kind, rows, count):
-    """With an embedding model that gives ``count`` rows for every batch, predict and
-    forward of ``rows`` examples refuse with a ValueError naming one row per example,
-    unless ``count`` is ``rows``."""
+@given(rows=st.integers(1, 30), count=st.integers(0, 60), extra=st.integers(0, 2))
+def test_one_row_per_example(kind, rows, count, extra):
+    """With an embedding model that gives ``count`` rows with ``extra`` more dimensions
+    for every batch, predict and forward of ``rows`` examples refuse with a ValueError
+    naming one row per example, unless ``count`` is ``rows`` and ``extra`` is 0."""
     model, x, _ = trained(kind)
     model.embedding_model.register_forward_hook(
-        lambda module, args, out: out[torch.arange(count) % len(out)]
+        lambda module, args, out: out[torch.arange(count) % len(out)].reshape(
+            count, *[1] * extra, -1 if count else out.shape[-1]
+        )
     )
     for function in (model.predict, model.forward):
         refused = pytest.raises(ValueError, match="one row per example")
-        with refused if count != rows else contextlib.nullcontext():
+        with refused if count != rows or extra else contextlib.nullcontext():
             function(x[:rows])
 
 
 ONE_ROW = {
-    "protonet-embedding-keeps-the-first-row": ("protonet", 5, 1),
-    "gp-embedding-keeps-the-first-row": ("gp", 5, 1),
+    "protonet-embedding-keeps-the-first-row": ("protonet", 5, 1, 0),
+    "gp-embedding-keeps-the-first-row": ("gp", 5, 1, 0),
+    "gp-embedding-adds-a-dimension": ("gp", 5, 5, 1),
 }
 test_one_row_per_example_defects = defects(test_one_row_per_example, ONE_ROW)
 

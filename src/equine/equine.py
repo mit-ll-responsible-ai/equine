@@ -209,19 +209,22 @@ class Equine(torch.nn.Module, ABC):
     support examples, when the embedding model raises any error on them but
     ``torch.OutOfMemoryError``. Against the examples an ``EquineGP`` trained on,
     any two floating dtypes count as the same. Both models also refuse examples that
-    their embedding model embeds to another number of rows than examples, and an
-    ``EquineProtonet`` examples it embeds to rows with an extra dimension.
+    their embedding model embeds to another number of rows than examples, or to rows
+    with an extra dimension.
     ``EquineGP.train_model`` and ``calibrate_temperature`` refuse examples that are
     single numbers. A model that has taken in no data (in its first
     ``train_model`` or ``update_support``), and an ``EquineGP`` loaded from a file
     without ``input_example`` and without a support, pass on the embedding model's
-    error as it is, and neither counts the rows that the ``X`` of ``predict``,
+    error as it is, and neither checks the rows that the ``X`` of ``predict``,
     ``forward`` or ``compute_embeddings`` embeds to.
 
     ``train_model`` runs with autograd on under the caller's ``torch.no_grad()`` or
-    ``torch.inference_mode()``, also on inputs created under it. A model created or
-    loaded under ``torch.inference_mode()`` holds inference tensors, and on it
-    ``train_model`` raises torch's ``RuntimeError``.
+    ``torch.inference_mode()``, also on inputs created under it. It refuses a model
+    with a parameter made under ``torch.inference_mode()`` (as when the model is
+    built, loaded, copied, cast or moved there), unless that parameter is one of the
+    embedding model without ``requires_grad``; behind a trainable layer, such a
+    parameter raises torch's ``RuntimeError``. ``copy.deepcopy(model)``, called
+    outside that mode, trains in either case.
 
     ``train_model`` runs the embedding model in training mode, except each submodule
     that has parameters, none of them with ``requires_grad``: it runs in eval mode
@@ -252,6 +255,28 @@ class Equine(torch.nn.Module, ABC):
         self.embedding_model.to(device)
         self.feature_names = feature_names
         self.label_names = label_names
+
+    def _require_no_inference_parameters(self, optimizer: str = "") -> None:
+        """
+        Refuse to train a model with a parameter made under ``torch.inference_mode()``,
+        unless it is one of the embedding model without ``requires_grad``.
+        ``optimizer`` ends the message.
+
+        Raises
+        ------
+        ValueError
+            Naming the parameter and ``copy.deepcopy`` as the repair.
+        """
+        for name, parameter in self.named_parameters():
+            if parameter.is_inference() and (
+                parameter.requires_grad or not name.startswith("embedding_model.")
+            ):
+                raise ValueError(
+                    f"{type(self).__name__}.train_model cannot train {name}, made under "
+                    "torch.inference_mode() (the model was built, loaded, copied, cast "
+                    "or moved there); outside that mode, train copy.deepcopy(model)"
+                    f"{optimizer}."
+                )
 
     def _train_unfrozen(self) -> None:
         """

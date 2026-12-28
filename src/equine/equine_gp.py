@@ -992,7 +992,6 @@ class EquineGP(Equine):
         self.prototypes: torch.Tensor = torch.Tensor()
         self.num_deep_features = emb_out_dim
         self.num_gp_features = emb_out_dim
-        self.normalize_gp_features = True
         self.num_random_features = num_random_features
         self.num_outputs = num_classes
         self.mean_field_factor = 25
@@ -1110,7 +1109,8 @@ class EquineGP(Equine):
             labels on another device than the inputs and not on the CPU;
             ``dataset`` holds no example, or its examples are single numbers or have
             no shape (a list, say); the
-            feature or label names do not match the data or the number of classes;
+            feature or label names do not match the data or the number of classes; a
+            parameter was made under ``torch.inference_mode()`` (see ``Equine``);
             the labels of ``dataset``, or of ``validation_dataset`` when
             ``val_metrics`` is given, are not 1-D, not whole numbers or not class
             indices (0 to ``num_classes - 1``); ``validation_dataset`` holds no
@@ -1220,6 +1220,7 @@ class EquineGP(Equine):
                 "NumPy array, as a TensorDataset does."
             )
         self.validate_feature_label_names(example.shape[-1], self.num_outputs)
+        self._require_no_inference_parameters(", with an optimizer over its parameters")
         _require_whole_number_labels(train_y, None, "dataset labels")
         _require_class_indices(train_y, self.num_outputs, "dataset labels")
         if batch_size > num_data:

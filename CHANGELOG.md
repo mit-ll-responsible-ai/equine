@@ -711,6 +711,8 @@
   that says so.
 - `equine.equine.AnyEquine` (a `TypeVar`) and `equine.equine_gp.BatchType`
   (a type alias), which no EQUINE function used.
+- The attributes `EquineGP.normalize_gp_features`, always True, and
+  `EquineProtonet.model_summary`, always an empty dictionary.
 
 ### Fixed
 - Input the models and utilities cannot use raised errors from torch, Python or
@@ -733,18 +735,18 @@
     `input_example`, still pass on the embedding model's error;
   - an `X`, `support_x`, `calib_x`, `dataset` or `validation_dataset` whose
     examples the embedding model maps to another number of rows than examples,
-    as one that pools the batch does, or an `EquineProtonet`'s maps to rows
-    with an extra dimension; for examples shaped like the support's, the
-    refusal says to make the embedding model output one row per example. The
-    rows are counted for the support, calibration and training inputs, and for
-    the `X` of `predict` and `forward` when the model has a support or the
-    input example it trained on. When such output started after the fit, as
-    with a forward hook added then, EQUINE 0.1.8's `EquineProtonet.forward`
-    and `calibrate_temperature` ran without an error on rows with an extra
-    dimension, giving other probabilities and another temperature than without
-    the hook; on a hook that keeps the first row, `predict` and `forward`
-    returned one row for five examples in both models and
-    `EquineGP.update_support` stored one embedding row per class;
+    as one that pools the batch does, or to rows with an extra dimension. The
+    refusal says to pass examples of the shape the model's have, or, for
+    examples of that shape, to make the embedding model output one row per
+    example. The rows are checked for the support, calibration and training
+    inputs, and for the `X` of `predict` and `forward` when the model has a
+    support or the input example it trained on. When such output started after
+    the fit, as with a forward hook added then, EQUINE 0.1.8's
+    `EquineProtonet.forward` and `calibrate_temperature` ran without an error
+    on rows with an extra dimension, giving other probabilities and another
+    temperature than without the hook; on a hook that keeps the first row,
+    `predict` and `forward` returned one row for five examples in both models
+    and `EquineGP.update_support` stored one embedding row per class;
   - examples without a shape, such as lists or Python numbers, in
     `EquineGP.train_model` (`AttributeError`);
   - inputs of one number per example in `EquineGP.train_model` (`IndexError`)
@@ -1115,8 +1117,12 @@
 - `train_model` and the calibration methods of both classes raised torch's
   `RuntimeError` (`element 0 of tensors does not require grad`) under
   `torch.no_grad()` or `torch.inference_mode()`. They now run under the caller's
-  grad or inference mode, also on inputs created under it. `train_model` does not
-  run on a model created or loaded under `torch.inference_mode()`.
+  grad or inference mode, also on inputs created under it.
+- `train_model` of a model built, loaded, copied, cast or moved under
+  `torch.inference_mode()` raised torch's `RuntimeError`, which names no
+  parameter. It now raises a `ValueError` naming the parameter and the repair,
+  `copy.deepcopy(model)` outside that mode, and leaves the model unchanged. A
+  model over a frozen embedding model made in that mode trains.
 - `EquineGP.train_model` reported each validation metric accumulated over all
   epochs so far instead of for that epoch, failed when a metric was not on the
   model's device, and computed nothing when `val_metrics` was a generator. Each
@@ -1405,6 +1411,9 @@
   above about 2,620 overflowed the scale, and the logits became 0 (uniform
   probabilities). Both are computed in the covariance's dtype with autocast
   off, and the scale is then cast to the logits' dtype.
+- `EquineProtonet.update_support` of a float16 model under bfloat16
+  `torch.autocast`, or the reverse, raised `RuntimeError: Unexpected floating
+  ScalarType`. The prototypes and covariances are now computed with autocast off.
 - `EquineGP.train_model` left a precision matrix built while the weights were
   still training. The matrix is reset at the start of each epoch, and each
   training batch adds its features to it before the optimizer step changes

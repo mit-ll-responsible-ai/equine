@@ -69,6 +69,17 @@ def _named_device(name: str) -> torch.device | None:
         return None
 
 
+def _moved_in_its_dtype(
+    x: torch.Tensor, fn: Callable[[torch.Tensor], torch.Tensor], device: torch.device
+) -> torch.Tensor:
+    """``fn(x)`` in ``x``'s dtype, for an ``fn`` that puts tensors on ``device``; on
+    the CPU when that is MPS, which has no float64."""
+    if device.type == "mps":
+        return x.cpu()
+    moved = fn(x)
+    return moved if moved.dtype == x.dtype else x.to(device)
+
+
 def _apply_to_stored_tensors(
     module: torch.nn.Module,
     fn: Callable[[torch.Tensor], torch.Tensor],
@@ -82,6 +93,8 @@ def _apply_to_stored_tensors(
     ``_apply``, after ``nn.Module._apply`` with the same ``recurse``. It applies ``fn``
     to the plain tensor attributes ``prototypes``, ``covariance``, ``global_mean`` and
     ``global_covariance`` and to every tensor in ``support`` and ``support_embeddings``.
+    A ``covariance`` of one matrix per class (FULL) keeps its dtype, and is on the CPU
+    when the module is on MPS.
 
     ``module.device`` then names the device the tensors are on (that of its
     first parameter, buffer or stored tensor): it is kept as given when it
@@ -95,7 +108,10 @@ def _apply_to_stored_tensors(
     for name in ("prototypes", "covariance", "global_mean", "global_covariance"):
         value = module.__dict__.get(name)
         if isinstance(value, torch.Tensor):
-            moved = fn(value)
+            if name == "covariance" and value.dim() == 3:
+                moved = _moved_in_its_dtype(value, fn, stored[0].device)
+            else:
+                moved = fn(value)
             setattr(module, name, moved)
             stored.append(moved)
     for name in ("support", "support_embeddings"):

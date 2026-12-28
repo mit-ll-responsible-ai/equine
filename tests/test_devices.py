@@ -48,13 +48,14 @@ from golden_data import (
     overlapping_dataset,
     separable_dataset,
 )
+from hypothesis import given, settings, strategies as st
 from torch.overrides import TorchFunctionMode
 from torch.utils._device import _device_constructors
 from torch.utils.data import TensorDataset
 
 import equine as eq
 import equine.utils
-from equine import _model_file
+from equine import _model_file, equine_gp
 from equine.equine import MIN_TEMPERATURE
 from equine.equine_gp import _inverse_via_cholesky
 from equine.upgrade import upgrade_model_file
@@ -677,14 +678,8 @@ def test_gp_trained_on_equal_rows_keeps_a_positive_definite_precision(
     """A float32 GP trained on many equal rows (16,384 in one batch; or 10,000 rows
     of two inputs in batches of 4,096) keeps a precision matrix whose smallest
     eigenvalue is at least 0.99, and predicts OOD scores within 1e-4 of a float64
-    copy on the CPU whose precision matrix is rebuilt on the same rows. On MPS,
-    where the matrix is summed in float32, train_model refuses the model naming
-    ``model.cpu().double()``, and the model repaired that way trains and does the same."""
+    copy on the CPU whose precision matrix is rebuilt on the same rows."""
     model, data, train = _equal_rows_gp(device, x, batch_size, features)
-    if device == "mps":
-        with pytest.raises(ValueError, match=re.escape("call model.cpu().double()")):
-            train()
-        _repair(model, device)
     train()
     assert torch.linalg.eigvalsh(model.model.precision.cpu().double()).min() >= 0.99
     queries = torch.cat([x[:8], 40 * torch.rand(8, 4) - 20])
@@ -725,6 +720,73 @@ def test_gp_whose_precision_has_no_cholesky_factor_is_refused(device, validated)
     assert f"call {repair}, then" in str(refused.value)
     train()
     assert bool(torch.isfinite(model.predict(data.tensors[0][:4]).ood_scores).all())
+
+
+@pytest.mark.parametrize("device", devices())
+def test_gp_variances_on_many_similar_rows_match_float64(device):
+    """After a training pass over 40,960 rows around two points, the predictive
+    variances of a float32 ``_Laplace`` on ``device`` lie within 1.5e-3 of the largest
+    one of those computed in float64 from the features it returned."""
+    torch.manual_seed(0)
+    laplace = eq.equine_gp._Laplace(torch.nn.Identity(), 8, 8, 512, CLASSES, 2.0, 25)
+    laplace.set_training_params(num_data=40960, batch_size=4096)
+    laplace.to(device).train()
+    centers, precision = 3 * torch.randn(2, 8), torch.eye(512, dtype=torch.float64)
+    with torch.no_grad():
+        for _ in range(10):
+            x = centers.repeat(2048, 1) + 0.1 * torch.randn(4096, 8)
+            k = laplace._forward_with_features(x.to(device))[1].cpu().double()
+            precision += k.t() @ k
+        laplace.eval()
+        queries = torch.cat([x[:100], 5 * torch.randn(100, 8)]).to(device)
+        _, k, variances = laplace._forward_with_features(queries)
+    k = k.cpu().double()
+    expected = (k * torch.linalg.solve(precision, k.t()).t()).sum(-1)
+    assert (variances.cpu().double() - expected).abs().max() <= 1.5e-3 * expected.max()
+
+
+@pytest.mark.parametrize("device", devices())
+@given(
+    seed=st.integers(0, 2**32 - 1),
+    size=st.integers(2, 200),
+    rows=st.floats(0, 8.5).map(lambda power: 10**power),
+)
+@settings(deadline=None, max_examples=40)
+def test_a_covariance_predict_uses_can_be_saved(device, seed, size, rows):
+    """A float32 precision matrix ``I + rows * F``, with ``F`` of a random rank and
+    norm 1, either has no Cholesky factor in float64, as ``train_model`` refuses, or
+    gives on ``device`` a covariance that ``_require_covariance`` accepts there and on
+    the CPU."""
+    gen = torch.Generator().manual_seed(seed)
+    f = torch.randn(size, 1 + seed % size, generator=gen, dtype=torch.float64)
+    f = f / torch.linalg.matrix_norm(f, 2)
+    precision = torch.eye(size, dtype=torch.float64) + rows * f @ f.t()
+    precision = precision.float().to(device)
+    if int(torch.linalg.cholesky_ex(equine_gp._jittered(precision)).info) == 0:
+        covariance = equine_gp._covariance_from(precision)
+        assert (covariance.dtype, covariance.device) == (
+            torch.float32,
+            precision.device,
+        )
+        equine_gp._require_covariance(covariance, saving=True)
+        equine_gp._require_covariance(covariance.cpu())
+
+
+@pytest.mark.parametrize("device", devices())
+def test_a_covariance_is_refused_only_beyond_rounding(device):
+    """Of 200 float32 matrices with a smallest eigenvalue of 0 to -2 times eps times
+    their norm, those above -1 times it are accepted and the others are refused."""
+    gen = torch.Generator().manual_seed(0)
+    eps = torch.finfo(torch.float32).eps
+    for share in torch.linspace(0, 2, 200, dtype=torch.float64):
+        q = torch.linalg.qr(torch.randn(4, 4, generator=gen, dtype=torch.float64))[0]
+        values = torch.tensor([-share * eps * 3**0.5, 1, 1, 1], dtype=torch.float64)
+        a = ((q * values) @ q.T).float()
+        a = (a + a.T) / 2
+        wide = a.double()
+        accepted = torch.linalg.eigvalsh(wide)[0] > -eps * torch.linalg.norm(wide)
+        with contextlib.nullcontext() if accepted else pytest.raises(ValueError):
+            equine_gp._require_covariance(a.to(device))
 
 
 def test_gp_refuses_a_non_finite_precision_before_a_validation_pass():
@@ -804,7 +866,7 @@ def test_a_float32_gp_trains_on_mps_under_a_float64_default_dtype():
 def test_gp_linear_algebra_runs_on_the_models_device(device, monkeypatch):
     """Training and predicting run the GP's inversion and entropy on the model's device,
     with no copy elsewhere: no tensor leaves the model's device through ``to`` or
-    ``cpu``."""
+    ``cpu``. For a model on MPS, the inversion runs on the CPU."""
     seen: set[tuple[str, str]] = set()
     moves: set[tuple[str, str]] = set()
 
@@ -825,7 +887,7 @@ def test_gp_linear_algebra_runs_on_the_models_device(device, monkeypatch):
 
     for module, name in (
         (torch.linalg, "cholesky_ex"),
-        (torch, "cholesky_inverse"),
+        (torch, "cholesky_solve"),
         (torch.special, "entr"),
     ):
         monkeypatch.setattr(module, name, recording(getattr(module, name), name))
@@ -834,12 +896,14 @@ def test_gp_linear_algebra_runs_on_the_models_device(device, monkeypatch):
     model, x, _ = _gp(device)
     model.predict(x[:5])
     device_type = torch.device(device).type
+    inverted_on = "cpu" if device_type == "mps" else device_type
     assert {move for move in moves if move[0] == device_type} <= {
-        (device_type, device_type)
+        (device_type, device_type),
+        (device_type, inverted_on),
     }
     assert seen == {
-        ("cholesky_ex", device_type),
-        ("cholesky_inverse", device_type),
+        ("cholesky_ex", inverted_on),
+        ("cholesky_solve", inverted_on),
         ("entr", device_type),
     }
 
@@ -1045,15 +1109,6 @@ def test_gp_train_model_refuses_a_non_finite_precision_matrix(
         if validate:
             assert bool(torch.isfinite(result["val_metrics"][0][0]).all())
         assert_valid_prediction(model.predict(inputs[:5]), 5, CLASSES)
-
-
-def test_gp_inverse_on_the_cpu_is_the_plain_cholesky_inverse():
-    """On the CPU the helper is exactly ``cholesky_ex`` then ``cholesky_inverse``."""
-    torch.manual_seed(0)
-    m = torch.rand(5, 5, dtype=torch.float64)
-    a = m @ m.T + torch.eye(5, dtype=torch.float64)
-    expected = torch.cholesky_inverse(torch.linalg.cholesky_ex(a)[0])
-    assert torch.equal(_inverse_via_cholesky(a), expected)
 
 
 # --- input dtype --------------------------------------------------------------

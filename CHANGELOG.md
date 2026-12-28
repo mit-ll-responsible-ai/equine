@@ -1414,6 +1414,11 @@
 - `EquineProtonet.update_support` of a float16 model under bfloat16
   `torch.autocast`, or the reverse, raised `RuntimeError: Unexpected floating
   ScalarType`. The prototypes and covariances are now computed with autocast off.
+- `train_model` of both classes, called inside `torch.autocast`, trained a poor
+  model without an error: autocast keeps its half-precision copy of each weight
+  until the outermost block ends, so every pass after the first optimizer step
+  used the old weights. The copies are now dropped before each training pass and
+  after the last step (#451).
 - `EquineGP.train_model` left a precision matrix built while the weights were
   still training. The matrix is reset at the start of each epoch, and each
   training batch adds its features to it before the optimizer step changes

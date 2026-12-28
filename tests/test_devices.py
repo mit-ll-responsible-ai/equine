@@ -542,6 +542,45 @@ def test_gp_trained_under_autocast_keeps_a_positive_definite_precision(device):
 
 
 @pytest.mark.parametrize("device", devices())
+@pytest.mark.parametrize("kind", ["protonet", "gp"])
+def test_training_under_autocast_computes_with_the_current_weights(kind, device):
+    """predict, train_model and predict in one bfloat16 autocast block: every output of
+    a linear layer equals the one its current weights give, and in each training pass
+    the first layer's carries a graph."""
+    model, x, y = {"protonet": _protonet, "gp": _gp}[kind](device)
+    layers = [m for m in model.modules() if type(m) is torch.nn.Linear]
+    stale, detached, training_passes = [], [], 0
+
+    def check(layer, args, out):
+        nonlocal training_passes
+        current = [p.detach().to(torch.bfloat16) for p in (layer.weight, layer.bias)]
+        with torch.no_grad():
+            expected = torch.nn.functional.linear(args[0].to(torch.bfloat16), *current)
+        stale.append(not torch.equal(out, expected))
+        if layer is layers[0] and layer.training:
+            training_passes += 1
+            detached.append(not out.requires_grad)
+
+    for layer in layers:
+        layer.register_forward_hook(check)
+    data = torch.utils.data.TensorDataset(x, y)
+    if kind == "protonet":
+        fit = dict(num_episodes=4, support_size=10, episode_size=30)
+    else:
+        opt = torch.optim.SGD(model.parameters(), lr=0.05)
+        fit = dict(loss_fn=torch.nn.CrossEntropyLoss(), opt=opt, num_epochs=2)
+        accuracy = torchmetrics.classification.MulticlassAccuracy(CLASSES)
+        fit |= dict(batch_size=32, validation_dataset=data, val_metrics=[accuracy])
+    with torch.autocast(device, dtype=torch.bfloat16):
+        model.predict(x)
+        model.train_model(data, **fit)
+        model.predict(x)
+    assert training_passes >= 4
+    assert not any(stale), f"{sum(stale)} of {len(stale)} outputs used old weights"
+    assert not any(detached)
+
+
+@pytest.mark.parametrize("device", devices())
 def test_gp_predicts_under_bfloat16_autocast(device):
     """A float32 GP with 1,024 random features predicts finite probabilities under
     bfloat16 autocast, within 0.05 of its float32 predict."""

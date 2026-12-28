@@ -1934,6 +1934,8 @@ class EquineProtonet(Equine):
             )
             for episode in tqdm(range(num_episodes)):
                 optimizer.zero_grad()
+                # Drops the copies of the weights a caller's autocast keeps.
+                torch.clear_autocast_cache()
 
                 support, episode_x, episode_y = sampler.sample(
                     support_size, way, episode_size
@@ -1961,6 +1963,7 @@ class EquineProtonet(Equine):
                 if value.dtype == torch.float64:
                     train_loss = train_loss.double()
                 train_loss[episode] = value.to(train_loss.device)
+            torch.clear_autocast_cache()
             _require_finite_parameters(self, "EquineProtonet.train_model")
 
             self.eval()

@@ -1278,6 +1278,8 @@ class EquineGP(Equine):
                 num_batches = 0
                 for xs, labels in train_loader:
                     opt.zero_grad()
+                    # Drops the copies of the weights a caller's autocast keeps.
+                    torch.clear_autocast_cache()
                     xs = self._input_to_model(xs)
                     labels = labels.to(self.device)
                     yhats = self.model(xs, self.support, "dataset")
@@ -1297,6 +1299,7 @@ class EquineGP(Equine):
                     else:
                         epoch_loss = epoch_loss.to(value.device) + value
                     num_batches += 1
+                torch.clear_autocast_cache()
                 train_loss.append(epoch_loss.item() / num_batches)
                 _require_finite_parameters(self, "EquineGP.train_model")
                 if scheduler is not None:

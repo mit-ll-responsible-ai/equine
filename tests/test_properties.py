@@ -350,16 +350,15 @@ ASSIGNED = st.none() | st.sampled_from([*ASSIGNED, ("epsilon", 0.5)])
 # "column" or "key" on a GP without a support), or the Protonet's support cut to one
 # class ("state"), its first class cut to one example fewer than pred_cov_type needs
 # ("rows"), its examples cut to one feature fewer ("width"), its relative_mahal
-# (even index) or use_temperature set to 1 ("flag"), or 0.1 added to its embedding
-# model's first weight (even index) or a NaN put into its first class's last support
-# row ("embedding"); for either model, emb_out_dim set to 0 (Protonet), or
+# (even index) or use_temperature set to 1 ("flag"); for either model, emb_out_dim set
+# to 0 (Protonet), or
 # num_deep_features, num_random_features or num_outputs (index modulo 3) increased by
 # 1 (GP) ("copy"),
 # feature_names (even index) or label_names set to a string ("names"), or the train
 # summary's modelType set to "Equine" (index modulo 4 is 0) or an entry of it set to
 # an OrderedDict whose _metadata is a list, a torch.Size with a negative size or a
 # nested tensor (1, 2 or 3) ("summary").
-FAULTS = ["state", "rows", "width", "flag", "column", "key", "embedding"]
+FAULTS = ["state", "rows", "width", "flag", "column", "key"]
 FAULTS += ["copy", "names", "summary"]
 FAULTS = st.sampled_from([NAN, -INF, *FAULTS])
 FAULTS = st.tuples(FAULTS, st.integers())
@@ -401,13 +400,6 @@ def spoil(model, fault, index):
         return
     if isinstance(fault, str) and gp:
         return inner.reset_precision_matrix()
-    if fault == "embedding":
-        with torch.no_grad():
-            if index % 2:
-                next(iter(inner.support.values()))[-1].view(-1)[0] = NAN
-            else:
-                next(model.embedding_model.parameters()).view(-1)[0] += 0.1
-        return
     if fault == "flag":
         return setattr(model, ("relative_mahal", "use_temperature")[index % 2], 1)
     if fault == "state":
@@ -558,15 +550,6 @@ ROUND_TRIP = {
     "gp-fractional-support-key": ("gp", {}, None, False, False, ("key", 0)),
     "gp-negative-support-key": ("gp", {}, None, False, False, ("key", 1)),
     "gp-support-key-past-the-classes": ("gp", {}, None, False, False, ("key", 2)),
-    "protonet-embedding-weight-changed": (
-        "protonet",
-        {},
-        None,
-        False,
-        False,
-        ("embedding", 0),
-    ),
-    "protonet-nan-support-row": ("protonet", {}, None, False, False, ("embedding", 1)),
     "zero-emb-out-dim": ("protonet", {}, None, False, False, ("copy", 0)),
     "gp-num-deep-features-assigned": ("gp", {}, None, False, False, ("copy", 0)),
     "gp-num-random-features-assigned": ("gp", {}, None, False, False, ("copy", 1)),

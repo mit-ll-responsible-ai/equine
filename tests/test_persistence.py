@@ -8,7 +8,6 @@ file that stores its embedding as TorchScript is refused. The file-reading
 layer underneath (``load_checkpoint``) is tested in test_safe_loading.py.
 """
 
-import copy
 import enum
 import io
 import json
@@ -17,12 +16,15 @@ import pickle
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import tracemalloc
 import warnings
 from collections import OrderedDict
+from collections.abc import Callable
 from typing import Any
 
+import hypothesis
 import numpy as np
 import pytest
 import torch
@@ -45,6 +47,7 @@ from golden_data import (
     separable_dataset,
     trained_protonet,
 )
+from hypothesis import settings, strategies as st
 from safetensors import safe_open
 from safetensors.torch import save_file
 
@@ -998,11 +1001,6 @@ def test_embedding_with_complex_tensors_round_trips(
         actual = reloaded.predict(X[:8])
         assert torch.equal(actual.classes, expected.classes)
         assert torch.equal(actual.ood_scores, expected.ood_scores)
-    if cls is eq.EquineProtonet:
-        with torch.no_grad():
-            model.embedding_model.lin.weight[0, 0] += 1j
-        with pytest.raises(ValueError, match=_REFIT):
-            model.save(path)
 
 
 @pytest.mark.parametrize(
@@ -1502,79 +1500,167 @@ def test_support_slices_of_one_tensor_round_trip(tmp_path) -> None:
     assert_same(model, eq.EquineProtonet.load(path), X)
 
 
-# --- the fit's record ---------------------------------------------------------------
+# --- changes after the fit ------------------------------------------------------------
 
-_CASTS = {
-    "half": lambda module: module.half(),
-    "bfloat16": lambda module: module.bfloat16(),
-    "half-float": lambda module: module.half().float(),
-    "double": lambda module: module.double(),
+
+@eq.embedding_architecture("equine.tests.gained_and_scaled")
+class _Scaled(torch.nn.Linear):
+    """A linear layer whose output is scaled by a buffer and by its extra state."""
+
+    def __init__(self) -> None:
+        super().__init__(6, 3)
+        self.register_buffer("gain", torch.ones(3))
+        self.scale = 1.0
+
+    def forward(self, x):
+        return super().forward(x) * self.gain * self.scale
+
+    def get_extra_state(self) -> dict[str, float]:
+        return {"scale": self.scale}
+
+    def set_extra_state(self, state: dict[str, float]) -> None:
+        self.scale = state["scale"]
+
+
+def _edit_weight(model: eq.EquineProtonet) -> None:
+    model.embedding_model.weight.data[0, 0] += 0.5
+
+
+def _add_to_support(value: float) -> Callable[[eq.EquineProtonet], None]:
+    return lambda model: next(iter(model.get_support().values()))[0].add_(value)
+
+
+def _refit_in_training_mode(model: eq.EquineProtonet) -> None:
+    model.model.train()
+    model.model.update_support(model.model.support)
+    model.model.eval()
+
+
+_CHANGES = {
+    "weight": _edit_weight,
+    "buffer": lambda model: model.embedding_model.gain.add_(0.5),
+    "extra-state": lambda model: setattr(model.embedding_model, "scale", 1.5),
+    "support": _add_to_support(1.0),
+    "nan-support": _add_to_support(float("nan")),
+    "refit-in-training-mode": _refit_in_training_mode,
+    "half": lambda model: model.half(),
+    "bfloat16": lambda model: model.bfloat16(),
+    "float": lambda model: model.float(),
+    "double": lambda model: model.double(),
+    "inner-half": lambda model: model.model.half(),
+    "embedding-half": lambda model: model.embedding_model.half(),
+    "head-double": lambda model: model.model.model_head.double(),
 }
-_REFIT = r"differs from that of the last eval-mode fit.*EquineProtonet.update_support"
 
 
-def _fine_tune_step(model: eq.EquineProtonet) -> None:
-    """One SGD step of a hand-written fine-tune loop on the embedding model."""
-    dataset, _ = _dataset()
-    x, y = dataset[:]
-    loss = torch.nn.functional.cross_entropy(model(x), y)
-    loss.backward()
-    torch.optim.SGD(model.embedding_model.parameters(), lr=0.1).step()
-
-
-@pytest.mark.parametrize("cast", list(_CASTS))
-@pytest.mark.parametrize("inner", [False, True], ids=["model", "model.model"])
-def test_a_cast_after_the_fit_saves_and_an_edit_before_it_is_refused(
-    tmp_path, cast, inner
+@hypothesis.given(
+    changes=st.lists(st.sampled_from(list(_CHANGES)), max_size=4),
+    pred_cov_type=st.sampled_from(list(eq.CovType)),
+    supplied=st.booleans(),
+)
+@hypothesis.example(["refit-in-training-mode"], eq.CovType.FULL, False)
+@settings(deadline=None, max_examples=60)
+def test_a_loaded_protonet_predicts_the_bits_of_the_saved_one(
+    changes, pred_cov_type, supplied
 ) -> None:
-    """A cast of the fitted model or of ``model.model`` saves, and so do its deep copy
-    and its loaded copy; one fine-tune step before the same cast makes save refuse,
-    naming update_support, and write nothing."""
-    model, _ = train_protonet(BasicEmbeddingModel(6, 3))
-    edited = copy.deepcopy(model)
-    path, refused = str(tmp_path / "m.eq"), tmp_path / "edited.eq"
-    _CASTS[cast](model.model if inner else model)
-    model.save(path)
-    copy.deepcopy(model).save(path)
-    eq.EquineProtonet.load(path).save(path)
-    _fine_tune_step(edited)
-    _CASTS[cast](edited.model if inner else edited)
-    with pytest.raises(ValueError, match=_REFIT):
-        edited.save(str(refused))
-    assert not refused.exists()
+    """Whatever was changed or cast after the fit, the loaded Protonet predicts the
+    bits, in the dtype, that the saved one predicts, or refuses with its message, and
+    so does a model loaded from the loaded one's file."""
 
+    def predicted(model: eq.EquineProtonet) -> list[Any]:
+        try:
+            out = model.predict(x)
+        except ValueError as err:
+            return [str(err)]
+        return [out.classes, out.ood_scores, out.embeddings]
 
-@pytest.mark.skipif(torch.cuda.is_available(), reason="needs a machine without CUDA")
-def test_a_failed_cast_keeps_the_record_of_the_fit(tmp_path) -> None:
-    """A move that raises leaves the record of the fit, and the model saves."""
-    model, _ = train_protonet(BasicEmbeddingModel(6, 3))
-    with pytest.raises((AssertionError, RuntimeError)):
-        model.to("cuda")
-    model.save(str(tmp_path / "m.eq"))
+    torch.manual_seed(0)
+    dataset, x = _dataset()
+    model = eq.EquineProtonet(_Scaled(), 3, pred_cov_type=pred_cov_type)
+    model.update_support(*dataset[:], calib_frac=0.2)
+    for change in changes:
+        _CHANGES[change](model)
+    expected = predicted(model)
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "m.eq")
+        for _ in range(2):
+            model.save(path)
+            given = {"embedding_model": _Scaled()} if supplied else {}
+            model = eq.EquineProtonet.load(path, **given)
+            for a, b in zip(predicted(model), expected, strict=True):
+                if isinstance(b, str):
+                    assert a == b
+                else:
+                    assert a.dtype == b.dtype and torch.equal(a, b)
 
 
 @pytest.mark.parametrize(
-    "cast, saves",
+    "edit",
     [
-        pytest.param(lambda m: m.model.model_head.double(), True, id="head-double"),
-        pytest.param(lambda m: m.embedding_model.double(), True, id="embedding-double"),
-        pytest.param(lambda m: m.embedding_model.half(), False, id="embedding-half"),
+        pytest.param(lambda fit: [], id="list"),
+        pytest.param(lambda fit: {**fit, "more": fit["prototypes"]}, id="more"),
+        pytest.param(lambda fit: {"prototypes": fit["prototypes"]}, id="fewer"),
+        pytest.param(lambda fit: {**fit, "covariance": 1.0}, id="number"),
+        pytest.param(
+            lambda fit: {**fit, "prototypes": fit["prototypes"][:2]}, id="classes"
+        ),
+        pytest.param(
+            lambda fit: {**fit, "global_mean": fit["global_mean"].long()}, id="integers"
+        ),
+        pytest.param(
+            lambda fit: {**fit, "covariance": fit["covariance"][:, :2]}, id="width"
+        ),
+        pytest.param(
+            lambda fit: {**fit, "covariance": fit["covariance"].diag_embed()}, id="full"
+        ),
+        pytest.param(
+            lambda fit: {**fit, "global_mean": fit["global_mean"][:2]}, id="mean"
+        ),
+        pytest.param(
+            lambda fit: {**fit, "global_covariance": fit["global_covariance"][:, :2]},
+            id="global-covariance",
+        ),
     ],
 )
-def test_a_cast_of_a_submodule_alone_saves_unless_it_rounds(
-    tmp_path, cast, saves
-) -> None:
-    """A cast of the head or the embedding model alone reaches no hook of the model:
-    a widening one saves, and a rounding one is refused as an edit is."""
+def test_a_file_whose_fit_does_not_match_its_support_is_refused(tmp_path, edit) -> None:
+    path = str(tmp_path / "m.eq")
+    train_protonet(BasicEmbeddingModel(6, 3))[0].save(path)
+    _rewrite(path, fit=edit(_model_file.read(path)["fit"]))
+    with pytest.raises(ValueError, match="^Model file's fit is not the prototypes, "):
+        eq.EquineProtonet.load(path)
+
+
+@pytest.mark.parametrize("change", ["fewer", "fewer-embedded", "more", "another-order"])
+def test_a_support_of_other_classes_than_its_fit_is_not_saved(tmp_path, change) -> None:
+    """A support whose classes were removed, added or reordered after the fit, with its
+    outlier-score KDEs or also its embeddings, is refused at save; after update_support
+    it saves."""
     model, _ = train_protonet(BasicEmbeddingModel(6, 3))
-    cast(model)
-    path = tmp_path / "m.eq"
-    if saves:
-        model.save(str(path))
+    support, kdes = model.get_support(), model.outlier_score_kde
+    if change == "more":
+        support[7], kdes[7] = support[0], kdes[0]
     else:
-        with pytest.raises(ValueError, match=_REFIT):
-            model.save(str(path))
-        assert not path.exists()
+        rows, kde = support.pop(0), kdes.pop(0)
+        if change == "another-order":
+            support[0], kdes[0] = rows, kde
+        elif change == "fewer-embedded":
+            model.support_embeddings.pop(0)
+    path = tmp_path / "m.eq"
+    with pytest.raises(ValueError, match="the classes of its last fit, in their order"):
+        model.save(path)
+    assert not path.exists()
+    model.update_support(*_dataset()[0][:], calib_frac=0.2)
+    model.save(path)
+
+
+def test_a_file_without_a_fit_loads(tmp_path) -> None:
+    """A file without ``fit``, as ``equine.upgrade`` writes, computes it from its
+    support."""
+    model, x = train_protonet(BasicEmbeddingModel(6, 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    _rewrite(path, fit=...)
+    assert_predictions_close(eq.EquineProtonet.load(path).predict(x), model.predict(x))
 
 
 def test_a_layer_that_merges_weights_in_eval_mode_saves_in_training_mode(
@@ -1805,91 +1891,6 @@ def test_an_embedding_buffer_that_is_a_conjugate_view_fits_and_saves(tmp_path) -
     path = str(tmp_path / "m.eq")
     model.save(path)
     eq.EquineProtonet.load(path).save(path)
-
-
-@pytest.mark.parametrize("change", ["predict-grows-a-cache", "persistent-buffer"])
-def test_a_persistent_buffer_is_compared_and_a_non_persistent_one_is_not(
-    tmp_path, change
-) -> None:
-    """An embedding with a None bias and a None buffer fits. A non-persistent buffer
-    that a predict grows leaves the model saving and loading; a persistent buffer
-    changed after the fit makes save refuse, naming update_support, and write
-    nothing."""
-
-    @eq.embedding_architecture("equine.tests.buffers")
-    class Buffers(torch.nn.Linear):
-        def __init__(self, d: int = 6) -> None:
-            super().__init__(d, 3, bias=False)
-            self.register_buffer("scale", torch.ones(3))
-            self.register_buffer("cache", torch.zeros(0), persistent=False)
-            self.register_buffer("unset", None)
-
-        def forward(self, x):
-            if len(self.cache) < len(x):
-                self.cache = torch.arange(float(len(x)))
-            return super().forward(x) * self.scale
-
-    model, X = train_protonet(Buffers())
-    path = tmp_path / "m.eq"
-    if change == "predict-grows-a-cache":
-        model.predict(torch.rand(200, 6))
-        model.save(str(path))
-        eq.EquineProtonet.load(str(path)).save(str(path))
-        return
-    model.embedding_model.scale.add_(1.0)
-    with pytest.raises(ValueError, match=_REFIT):
-        model.save(str(path))
-    assert not path.exists()
-
-
-def test_an_embedding_with_a_sparse_buffer_fits_and_predicts() -> None:
-    """An embedding whose buffer is a sparse tensor fits and predicts."""
-
-    class SparseBuffer(torch.nn.Linear):
-        def __init__(self) -> None:
-            super().__init__(6, 3)
-            self.register_buffer("mix", torch.eye(3).to_sparse())
-
-        def forward(self, x):
-            return torch.sparse.mm(self.mix, super().forward(x).t()).t()
-
-    model, X = train_protonet(SparseBuffer())
-    assert model.predict(X[:4]).classes.shape == (4, 3)
-
-
-def test_the_record_of_the_fit_tells_support_labels_apart() -> None:
-    """Support labels 1 and 23, and labels 12 and 3, over the same rows give two
-    records."""
-    model, _ = train_protonet(BasicEmbeddingModel(6, 3))
-    rows = list(model.model.support.values())
-    records = []
-    for labels in [(1, 23), (12, 3)]:
-        model.model.support = OrderedDict(zip(labels, rows))
-        records.append(model.model._weights_fingerprint())
-    assert records[0] != records[1]
-
-
-@pytest.mark.parametrize("how", ["unpickled-without-it", "refit-in-training-mode"])
-def test_a_protonet_without_a_record_of_its_fit_saves_after_update_support(
-    tmp_path, how
-) -> None:
-    """A Protonet unpickled without ``_fitted_weights``, or whose ``model.model`` was
-    refitted in training mode, is refused at save, naming update_support, after
-    which it saves."""
-    model, _ = train_protonet(BasicEmbeddingModel(6, 3))
-    if how == "unpickled-without-it":
-        model = pickle.loads(pickle.dumps(model))
-        vars(model.model).pop("_fitted_weights", None)
-    else:
-        model.model.train()
-        model.model.update_support(model.model.support)
-        model.model.eval()
-    path = str(tmp_path / "m.eq")
-    with pytest.raises(ValueError, match=r"or no fit is recorded; refit with Equine"):
-        model.save(path)
-    dataset, _ = _dataset()
-    model.update_support(*dataset[:], calib_frac=0.2)
-    model.save(path)
 
 
 class _ExtraState(eq.SpectralResidualMLP):

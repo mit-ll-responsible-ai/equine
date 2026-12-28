@@ -47,13 +47,18 @@ def _eval_mode(module: torch.nn.Module):
         module.eval()
         yield
     finally:
-        try:
-            for m, training in modes.items():
-                if type(m).train is not torch.nn.Module.train:
-                    m.train(training)
-        finally:
-            for m, training in modes.items():
-                m.training = training
+        _restore_modes(modes)
+
+
+def _restore_modes(modes: dict[torch.nn.Module, bool]) -> None:
+    """Give each module of ``modes`` its mode back, as ``_eval_mode`` describes."""
+    try:
+        for m, training in modes.items():
+            if type(m).train is not torch.nn.Module.train:
+                m.train(training)
+    finally:
+        for m, training in modes.items():
+            m.training = training
 
 
 def _named_device(name: str) -> torch.device | None:
@@ -185,7 +190,8 @@ class Equine(torch.nn.Module, ABC):
     device : str
         The device to train the equine model on (defaults to cpu).
     embedding_model : torch.nn.Module
-        The neural embedding model to enrich with uncertainty quantification.
+        The neural embedding model to enrich with uncertainty quantification. It
+        cannot be replaced by another module (``AttributeError``).
     feature_names : list[str], optional
         List of strings of the names of the tabular features (ex ["duration", "fiat_mean", ...])
     head_layers : int
@@ -277,6 +283,20 @@ class Equine(torch.nn.Module, ABC):
                     "or moved there); outside that mode, train copy.deepcopy(model)"
                     f"{optimizer}."
                 )
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """``torch.nn.Module.__setattr__``, except that replacing ``embedding_model``
+        raises ``AttributeError``."""
+        if name == "embedding_model" and value is not self.__dict__.get(
+            "_modules", {}
+        ).get(name, value):
+            kind = type(self).__name__
+            raise AttributeError(
+                f"{kind}.embedding_model cannot be replaced: the rest of the model was "
+                f"fitted on its embeddings; build a new {kind} over the new embedding "
+                "model and train it."
+            )
+        super().__setattr__(name, value)
 
     def _train_unfrozen(self) -> None:
         """

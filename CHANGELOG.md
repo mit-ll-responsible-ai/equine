@@ -264,7 +264,10 @@
 - **Model files are safetensors files** (#168, #287). `save()` writes the
   tensors as a safetensors file, and the settings, the embedding recipe and the
   train summary as JSON in its header (`equine_format_version` 4; EQUINE 0.1.8
-  wrote none). An `EquineGP` file also stores `input_example`: zero rows of
+  wrote none). The weights are those of eval mode, which a loralib layer with
+  `merge_weights=True` holds merged, and `frozen` names the parameters without
+  `requires_grad`; a loaded model has the same ones, as in 0.1.8 (#452).
+  An `EquineGP` file also stores `input_example`: zero rows of
   the shape of the examples the model trained on, in the dtype the model
   casts its input to, if a model file stores that dtype. Loading refuses an
   `input_example` that is not a tensor of zero rows (shape `(0, ...)`) of a
@@ -332,8 +335,12 @@
   torch has no `torch.jit.load`, and leave the file unchanged.
 - `load_equine_model` accepts `embedding_model` (keyword-only), like
   `EquineProtonet.load` and `EquineGP.load`. A load that raises leaves that
-  module's parameters and buffers (their device, dtype, values and `.grad`) and
-  its submodules' modes as they were; what its `set_extra_state` wrote stays.
+  module's parameters and buffers (their device, dtype, values, `.grad` and
+  `requires_grad`) and its submodules' modes as they were; what its
+  `set_extra_state` wrote stays.
+- Assigning another module to `model.embedding_model` raises `AttributeError`
+  naming the repair, a new model. EQUINE 0.1.8 took the assignment, and
+  `predict` and `train_model` kept using the old module (#452).
 - Requires `torch >= 2.14.1`, which has MPS kernels for the Cholesky
   inversion and the entropy that `EquineGP` uses, so `EquineGP` trains and
   predicts on MPS (with EQUINE 0.1.8 and torch 2.6 or 2.9, `EquineGP.predict`
@@ -792,7 +799,8 @@
   probabilities and OOD scores than the saved one. The fit records a SHA-256 of
   the floating and complex parameters and persistent buffers of the embedding
   model and the model head, in float64 or complex128, and of the support;
-  integer and non-persistent buffers are not compared. A cast of the whole
+  integer and non-persistent buffers and extra state (`get_extra_state`) are not
+  compared. A cast of the whole
   model or of `model.model` (`half()`, `bfloat16()`, `double()`, `float()`,
   `to(device)`) records the cast values when nothing changed before it, so the
   cast model saves as before; a cast of a submodule alone that rounds is

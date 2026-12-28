@@ -50,6 +50,8 @@ from .utils import (
     _embedding_checkpoint,
     _EpisodeSampler,
     _fit_temperature,
+    _freeze_as_saved,
+    _frozen_parameters,
     _get_shuffle_idxs_by_class,
     _initial_temperature,
     _input_to_model,
@@ -2698,8 +2700,8 @@ class EquineProtonet(Equine):
         Save all model parameters to a file.
 
         The embedding model is stored as a *recipe* (registered architecture
-        name plus constructor arguments) and a ``state_dict``, so the file holds
-        only data. A model head equal, dtype included, to the one
+        name plus constructor arguments) and a ``state_dict`` taken in eval mode, so
+        the file holds only data. A model head equal, dtype included, to the one
         ``Protonet.create_model_head`` builds is not stored; ``load`` builds it
         again, in the default dtype at load time.
 
@@ -2804,20 +2806,24 @@ class EquineProtonet(Equine):
                 f"the support {_truncate(str(sorted(self.model.support)), 80)}; refit "
                 "the outlier scores with EquineProtonet.update_support",
             )
-        checkpoint = self._to_checkpoint()
-        _require_stored_support(checkpoint["support"], "EquineProtonet.update_support")
-        _checked_temperature(checkpoint, "save")
-        _require_finite_weights(checkpoint["model_head_save"], "model_head_save", True)
-        fitted = self.model._fitted_weights
-        with _eval_mode(self.model):
-            current = self.model._weights_fingerprint()
-        if fitted is None or fitted != current:
-            raise _model_file._cannot_save(
-                "the embedding model, model head or support",
-                "differs from that of the last eval-mode fit, or no fit is recorded; "
-                "refit with EquineProtonet.update_support or train_model, then save",
+        with _eval_mode(self):
+            checkpoint = self._to_checkpoint()
+            _require_stored_support(
+                checkpoint["support"], "EquineProtonet.update_support"
             )
-        _model_file.write(path, checkpoint)
+            _checked_temperature(checkpoint, "save")
+            _require_finite_weights(
+                checkpoint["model_head_save"], "model_head_save", True
+            )
+            fitted = self.model._fitted_weights
+            if fitted is None or fitted != self.model._weights_fingerprint():
+                raise _model_file._cannot_save(
+                    "the embedding model, model head or support",
+                    "differs from that of the last eval-mode fit, or no fit is "
+                    "recorded; refit with EquineProtonet.update_support or "
+                    "train_model, then save",
+                )
+            _model_file.write(path, checkpoint)
 
     def _to_checkpoint(self) -> dict[str, Any]:
         """Build the checkpoint dictionary that ``save`` writes and ``_from_checkpoint`` reads."""
@@ -2854,6 +2860,7 @@ class EquineProtonet(Equine):
             "equine_format_version": EQUINE_FORMAT_VERSION,
             **_embedding_checkpoint(self.model.embedding_model),
             "feature_names": _plain_names(self.feature_names, "feature_names"),
+            "frozen": _frozen_parameters(self, self.model.embedding_model),
             "label_names": _plain_names(self.label_names, "label_names"),
             "model_head_save": head,
             "outlier_kde": {
@@ -2888,7 +2895,8 @@ class EquineProtonet(Equine):
         file's ``model_head_save``, in their stored dtypes; when it is empty, the head
         stays as ``Protonet.create_model_head`` builds it (the identity). The file's
         support is embedded as ``update_support`` embeds it, a class of 2**15 examples
-        or more in chunks of 2**14 examples.
+        or more in chunks of 2**14 examples. Each parameter gets the ``requires_grad``
+        it had in the saved model.
 
         Parameters
         ----------
@@ -2901,7 +2909,8 @@ class EquineProtonet(Equine):
             Keyword-only. Use this module as the embedding architecture instead
             of rebuilding it from the file's recipe; the file's weights are
             loaded into it, and its floating-point tensors take their stored
-            dtypes. A load that raises leaves its tensors, their ``.grad`` and its
+            dtypes. A load that raises leaves its tensors, their ``.grad``, their
+            ``requires_grad`` and its
             modes as they were; what its ``set_extra_state`` wrote stays.
 
         Returns
@@ -2916,8 +2925,9 @@ class EquineProtonet(Equine):
             As ``EquineGP.load`` raises it.
         ValueError
             As ``EquineGP.load`` raises it for the file's format, TorchScript,
-            architecture, ``device``, ``temperature`` and ``train_summary``, and
-            for a subclass's ``__init__``. If the file's support holds one class.
+            architecture, ``device``, ``temperature``, ``train_summary`` and
+            ``frozen``, and for a subclass's ``__init__``. If the file's support holds
+            one class.
             If the file's ``cov_reg_type`` is not None,
             ``"epsilon"`` or ``"shared"``, or is ``"shared"`` with a UNIT
             ``cov_type`` and ``pred_cov_type`` (a file without ``cov_reg_type``
@@ -3131,4 +3141,5 @@ class EquineProtonet(Equine):
         eq_model._fitted_settings = eq_model._fit_settings()
         eq_model.train_summary = {**train_summary, "modelType": cls.__name__}
 
+        _freeze_as_saved(eq_model, model_save)
         return eq_model

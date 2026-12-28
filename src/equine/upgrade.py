@@ -393,6 +393,19 @@ def _weights_from_archive(
     return weights
 
 
+def _frozen_as_in_archive(
+    scripted: torch.nn.Module, target: torch.nn.Module, current: dict[str, Any]
+) -> list[str]:
+    """A model file's ``frozen``: the parameters of ``target`` without
+    ``requires_grad`` in the archive, and an EquineProtonet's model head."""
+    frozen = {name for name, p in scripted.named_parameters() if not p.requires_grad}
+    names = [name for name, _ in target.named_parameters() if name in frozen]
+    head = [] if "laplace_model_save" in current else ["weight", "bias"]
+    return [f"embedding_model.{name}" for name in names] + [
+        f"model.model_head.{name}" for name in head
+    ]
+
+
 def _require_finite_weights(
     weights: dict[str, Any], target: torch.nn.Module, path: str
 ) -> None:
@@ -949,8 +962,13 @@ def _upgrade(
             "and a model file's temperature is a finite number above 0"
         )
         raise _unconverted(path, reason) from err
+    # In the mode the archive was saved in: a layer that merges weights in eval mode
+    # holds them merged or not to match.
+    embedding_model.train(scripted.training)
     embedding_model.load_state_dict(weights)
+    embedding_model.eval()
     current.update(_embedding_checkpoint(embedding_model))
+    current["frozen"] = _frozen_as_in_archive(scripted, embedding_model, current)
     _match_emb_out_dim(current, embedding_model, notes)
     try:
         _model_file.encode(

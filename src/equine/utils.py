@@ -28,7 +28,13 @@ from torchmetrics.classification import (
 
 from . import _model_file
 from ._model_file import EQUINE_FORMAT_VERSION
-from .equine import MIN_TEMPERATURE, Equine, _eval_mode, _temperature_dtype
+from .equine import (
+    MIN_TEMPERATURE,
+    Equine,
+    _eval_mode,
+    _restore_modes,
+    _temperature_dtype,
+)
 from .equine_output import EquineOutput
 from .registry import (
     _check_plain,
@@ -1607,7 +1613,8 @@ def _recipe_problem(
     and the stored weights must match it in names, shapes and dtype kinds, with
     integer and bool values its dtypes hold (see ``_state_dict_mismatch`` and
     ``_dtype_kind_mismatch``). With ``live``, the module being saved, its submodules
-    must also match the rebuild. A recipe that cannot be built at all raises
+    must also match the rebuild. The rebuild is in eval mode, as the weights are,
+    unless its ``eval()`` raises. A recipe that cannot be built at all raises
     ``build_from_recipe``'s ValueError.
     """
     with torch.device("meta"):
@@ -1619,6 +1626,8 @@ def _recipe_problem(
             f"device, e.g. {_truncate(repr(off_meta[0]), 80)}, so its size cannot be "
             "checked before it is built"
         )
+    with contextlib.suppress(Exception):
+        skeleton.eval()
     try:
         expected = skeleton.state_dict(keep_vars=True)
     except Exception as err:
@@ -1730,8 +1739,10 @@ def _adopt_buffer_dtypes(
 def _load_embedding_weights(
     module: torch.nn.Module, state_dict: Mapping[str, Any]
 ) -> None:
-    """``load_state_dict`` with any failure reported as a bounded ValueError."""
+    """Put ``module`` in eval mode, the mode the file's weights were saved in, then
+    ``load_state_dict``, with any failure reported as a bounded ValueError."""
     try:
+        module.eval()
         module.load_state_dict(state_dict)
     except Exception as err:
         raise ValueError(
@@ -1745,7 +1756,8 @@ def _restored_on_failure(module: Any) -> Iterator[None]:
     """
     When the body raises, give each parameter and buffer of ``module``, if a
     ``torch.nn.Module``, back to its submodule with its device, dtype, values and
-    (a leaf's) ``.grad``, and each submodule its mode; set_extra_state's writes stay.
+    (a leaf's) ``.grad``, and each submodule its mode (see ``_restore_modes``);
+    set_extra_state's writes stay.
     """
     if not isinstance(module, torch.nn.Module):
         yield
@@ -1758,19 +1770,54 @@ def _restored_on_failure(module: Any) -> Iterator[None]:
         if tensor is not None
     ]
     values = [(t, t.data.clone()) for entry in kept for t in entry[2:] if t is not None]
-    modes = [(m, m.training) for m in module.modules()]
+    modes = {m: m.training for m in module.modules()}
     try:
         yield
     except BaseException:
-        for t, data in values:
-            t.data = data
-        for sub, name, tensor, grad in kept:
-            if tensor.is_leaf:
-                tensor.grad = grad
-            setattr(sub, name, tensor)
-        for m, training in modes:
-            m.training = training
+        try:
+            _restore_modes(modes)
+        finally:
+            for t, data in values:
+                t.data = data
+            for sub, name, tensor, grad in kept:
+                if tensor.is_leaf:
+                    tensor.grad = grad
+                setattr(sub, name, tensor)
         raise
+
+
+def _frozen_parameters(model: Equine, embedding: torch.nn.Module) -> list[str]:
+    """
+    The names of the parameters without ``requires_grad``, as a model loaded with
+    ``embedding`` as its embedding model names them.
+    """
+    held = ("embedding_model.", "model.embedding_model.", "model.feature_extractor.")
+    named = [(f"embedding_model.{name}", p) for name, p in embedding.named_parameters()]
+    named += [
+        (name, p) for name, p in model.named_parameters() if not name.startswith(held)
+    ]
+    return [name for name, p in named if not p.requires_grad]
+
+
+def _freeze_as_saved(model: torch.nn.Module, model_save: Mapping[str, Any]) -> None:
+    """
+    Set ``requires_grad`` of each parameter of ``model`` to False if the file's
+    ``frozen`` names it, else True. A file without ``frozen`` leaves them as they are;
+    one that is not a list of parameter names raises a ValueError and changes nothing.
+    """
+    frozen = model_save.get("frozen")
+    if frozen is None:
+        return
+    parameters = dict(model.named_parameters())
+    if not isinstance(frozen, list) or any(
+        type(name) is not str or name not in parameters for name in frozen
+    ):
+        raise ValueError(
+            "Model file's frozen is not a list of names of the model's parameters; "
+            + _FILE_REPAIR
+        )
+    for name, parameter in parameters.items():
+        parameter.requires_grad_(name not in frozen)
 
 
 def _rebuild_embedding(
@@ -1799,6 +1846,7 @@ def _rebuild_embedding(
                 "Model file contains no embedding weights to load into the "
                 "supplied embedding_model (no embedding_state_dict)."
             )
+        embedding_model.eval()
         owned = embedding_model.state_dict(keep_vars=True)
         mismatch = _state_dict_mismatch(owned, state_dict) or _dtype_kind_mismatch(
             owned, state_dict

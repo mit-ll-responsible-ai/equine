@@ -40,6 +40,8 @@ from .utils import (
     _embed,
     _embedding_checkpoint,
     _fit_temperature,
+    _freeze_as_saved,
+    _frozen_parameters,
     _get_shuffle_idxs_by_class,
     _initial_temperature,
     _input_to_model,
@@ -1848,7 +1850,7 @@ class EquineGP(Equine):
 
         The embedding model (the feature extractor) is stored as a *recipe*
         (registered architecture name plus constructor arguments) and a
-        ``state_dict``, so the file holds only data.
+        ``state_dict`` taken in eval mode, so the file holds only data.
 
         Parameters
         ----------
@@ -1895,13 +1897,17 @@ class EquineGP(Equine):
                     "support with EquineGP.update_support",
                 )
         _require_embedded_support(
-            self.embedding_model, self.support, self.device, "EquineGP.update_support"
+            self.model.feature_extractor,
+            self.support,
+            self.device,
+            "EquineGP.update_support",
         )
-        checkpoint = self._to_checkpoint()
-        _require_stored_support(checkpoint["support"], "EquineGP.update_support")
-        _checked_temperature(checkpoint, "save")
-        _require_trained_laplace(checkpoint, saving=True)
-        _model_file.write(path, checkpoint)
+        with _eval_mode(self):
+            checkpoint = self._to_checkpoint()
+            _require_stored_support(checkpoint["support"], "EquineGP.update_support")
+            _checked_temperature(checkpoint, "save")
+            _require_trained_laplace(checkpoint, saving=True)
+            _model_file.write(path, checkpoint)
 
     def _to_checkpoint(self) -> dict[str, Any]:
         """
@@ -1935,8 +1941,9 @@ class EquineGP(Equine):
             ) from err
         save_data: dict[str, Any] = {
             "equine_format_version": EQUINE_FORMAT_VERSION,
-            **_embedding_checkpoint(self.embedding_model),
+            **_embedding_checkpoint(self.model.feature_extractor),
             "feature_names": _plain_names(self.feature_names, "feature_names"),
+            "frozen": _frozen_parameters(self, self.model.feature_extractor),
             "label_names": _plain_names(self.label_names, "label_names"),
             "laplace_model_save": laplace_sd,
             "num_data": self.model.num_data,
@@ -1967,7 +1974,8 @@ class EquineGP(Equine):
         Loading runs no code from the file: it is a safetensors file (see
         ``utils.load_checkpoint``) and the embedding model is rebuilt from its recipe
         through the architecture registry. ``support_embeddings`` and ``prototypes``
-        are computed from the file's support with the file's weights.
+        are computed from the file's support with the file's weights. Each parameter
+        gets the ``requires_grad`` it had in the saved model.
 
         Parameters
         ----------
@@ -1980,7 +1988,8 @@ class EquineGP(Equine):
             Keyword-only. Use this module as the embedding architecture instead
             of rebuilding it from the file's recipe; the file's weights are
             loaded into it, and its floating-point tensors take their stored
-            dtypes. A load that raises leaves its tensors, their ``.grad`` and its
+            dtypes. A load that raises leaves its tensors, their ``.grad``, their
+            ``requires_grad`` and its
             modes as they were; what its ``set_extra_state`` wrote stays.
 
         Returns
@@ -2014,7 +2023,8 @@ class EquineGP(Equine):
             ``__init__`` does not take a setting of the file that
             ``EquineGP.__init__`` takes. If the file's ``input_example`` is not a
             tensor of shape ``(0, ...)`` and of a dtype a model file stores, real
-            unless the model's parameters are complex.
+            unless the model's parameters are complex, or its ``frozen`` is not a list
+            of names of the model's parameters.
         """
         model_save = _load_checkpoint_for_device(path, device)
         with _restored_on_failure(embedding_model):
@@ -2140,4 +2150,5 @@ class EquineGP(Equine):
         except Exception as err:
             raise _unembedded_support(err, embedding_model is not None) from err
 
+        _freeze_as_saved(eq_model, model_save)
         return eq_model

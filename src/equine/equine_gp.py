@@ -642,7 +642,7 @@ class _Laplace(torch.nn.Module):
             if self.recompute_covariance:
                 self._refresh_covariance()
 
-            with torch.no_grad(), _autocast_off(k.device.type):
+            with _autocast_off(k.device.type):
                 # The diagonal of k @ covariance @ k.T * ridge_penalty, in the
                 # covariance's dtype, with autocast off on k's device type.
                 kc = k.to(self.covariance.dtype)
@@ -1338,15 +1338,16 @@ class EquineGP(Equine):
                     for metric in val_metrics:
                         metric.reset()
                     finite = torch.ones((), dtype=torch.bool, device=self.device)
-                    for xs_val, labels_val in val_loader:
-                        xs_val = self._input_to_model(xs_val)
-                        labels_val = labels_val.to(self.device)
-                        yhats_val = self.model(
-                            xs_val, self.support, "validation_dataset"
-                        )
-                        finite &= torch.isfinite(yhats_val).all()
-                        for metric in val_metrics:
-                            metric.update(yhats_val, labels_val)
+                    with torch.no_grad():
+                        for xs_val, labels_val in val_loader:
+                            xs_val = self._input_to_model(xs_val)
+                            labels_val = labels_val.to(self.device)
+                            yhats_val = self.model(
+                                xs_val, self.support, "validation_dataset"
+                            )
+                            finite &= torch.isfinite(yhats_val).all()
+                            for metric in val_metrics:
+                                metric.update(yhats_val, labels_val)
                     if not bool(finite):
                         raise ValueError(
                             "The logits of validation_dataset hold NaN or infinite "
@@ -1759,7 +1760,8 @@ class EquineGP(Equine):
         -------
         torch.Tensor
             Logits divided by ``temperature``, shape (examples, classes), in float32
-            for a float16 or bfloat16 model.
+            for a float16 or bfloat16 model. In eval mode, their gradient includes
+            that of the predictive variance.
 
         Raises
         ------

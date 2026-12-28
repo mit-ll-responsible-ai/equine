@@ -1112,7 +1112,8 @@ class Protonet(torch.nn.Module):
         embeddings equal those of one pass up to rounding.
 
         The embedding model runs under the caller's ``torch.autocast``; the prototypes,
-        the global moments and the covariance are computed with autocast off.
+        the global moments and the covariance are computed with autocast off, and are
+        ordinary tensors also under ``torch.inference_mode()``.
 
         Parameters
         ----------
@@ -1152,7 +1153,7 @@ class Protonet(torch.nn.Module):
         )
         self.support = moved
 
-        with _autocast_off(device_type):
+        with torch.inference_mode(False), _autocast_off(device_type):
             self.prototypes: torch.Tensor = self.compute_prototypes()
             if _global_moments:
                 self.compute_global_moments()
@@ -1928,12 +1929,12 @@ class EquineProtonet(Equine):
             return_dict["train_loss"] = train_loss.tolist()
             return return_dict
         except BaseException:
-            self.eval()
             self.model.support = OrderedDict()
             self.model.support_embeddings = OrderedDict()
             for name in _FIT:
                 self.model.__dict__.pop(name, None)
             self.outlier_score_kde, self._outlier_grids = OrderedDict(), {}
+            self.eval()
             raise
         finally:
             if frozen:

@@ -127,6 +127,41 @@ def test_equine_gp_save_load(random_dataset) -> None:
     use_save_load_model_tests(model, X)
 
 
+def test_forward_has_the_gradient_of_its_logits() -> None:
+    """In eval mode, the gradient of ``forward`` with respect to its input is the one
+    that central differences give, also with a covariance that ``predict`` computed
+    under ``torch.inference_mode()``."""
+    model, x, _ = quick_gp(
+        lambda: torch.nn.Sequential(torch.nn.Linear(FEATURES, 8), torch.nn.Tanh()),
+        emb_out_dim=8,
+        dtype=torch.float64,
+    )
+    with torch.inference_mode():
+        model.predict(x)
+    assert torch.autograd.gradcheck(model, x[:5].clone().requires_grad_())
+
+
+def test_train_model_builds_a_graph_only_to_train() -> None:
+    """The eval-mode passes of ``train_model`` (validation, the precision matrix, the
+    support) run without autograd."""
+    embedding = BasicEmbeddingModel(FEATURES, CLASSES)
+    graphs: dict[bool, list[bool]] = {True: [], False: []}
+    embedding.register_forward_hook(
+        lambda module, _, out: graphs[module.training].append(out.requires_grad)
+    )
+    model = eq.EquineGP(embedding, CLASSES, CLASSES, num_random_features=16)
+    dataset = separable_dataset()[0]
+    model.train_model(
+        dataset,
+        *_sgd(model),
+        num_epochs=2,
+        validation_dataset=dataset,
+        val_metrics=[torchmetrics.classification.MulticlassAccuracy(CLASSES)],
+        vis_support=True,
+    )
+    assert all(graphs[True]) and graphs[False] and not any(graphs[False])
+
+
 def test_validation_metrics_are_reset_between_epochs() -> None:
     dataset, x, y = separable_dataset()
     # float labels, like the dataset test_equine_gp_train_from_scratch_with_validation passes

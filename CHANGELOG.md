@@ -1424,6 +1424,16 @@
   above about 2,620 overflowed the scale, and the logits became 0 (uniform
   probabilities). Both are computed in the covariance's dtype with autocast
   off, and the scale is then cast to the logits' dtype.
+- In eval mode, `EquineGP.forward` returns the GP mean divided by
+  `sqrt(1 + 25 * variance)`, and autograd treated the variance as a constant, so
+  the gradient was not that of the returned logits. In one example it was off by
+  68% in the median, and for 5% of the inputs it pointed away from the true one.
+  The gradient now includes the variance's, so input attribution through
+  `forward` is exact; the logits are unchanged. On macOS, with 1,024 random
+  features, a forward and backward pass takes 1.1 to 2 times as long. Autograd
+  keeps one more tensor of shape (examples, random features), or two more in
+  float32 for a float16 or bfloat16 model. `train_model` runs its validation pass
+  without autograd (#457).
 - `EquineProtonet.update_support` of a float16 model under bfloat16
   `torch.autocast`, or the reverse, raised `RuntimeError: Unexpected floating
   ScalarType`. The prototypes and covariances are now computed with autocast off.

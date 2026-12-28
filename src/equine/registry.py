@@ -554,9 +554,7 @@ def embedding_architecture(name: str) -> Callable[[type[_M]], type[_M]]:
     check calls ``state_dict()`` on that meta-device module, so a
     ``get_extra_state`` it defines must not read tensor values either. Every tensor the
     module owns must also be in its ``state_dict``; a non-persistent buffer must not be
-    sized from a constructor argument. ``EquineProtonet.save`` does not notice extra
-    state that changed after the last fit: when the change affects the output, call
-    ``update_support`` before ``save``.
+    sized from a constructor argument.
 
     Every architectural choice must be a constructor argument. ``save()`` rebuilds the
     recipe the same way and refuses a module it cannot rebuild, comparing the rebuild's

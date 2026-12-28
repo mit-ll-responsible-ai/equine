@@ -69,6 +69,10 @@ def _named_device(name: str) -> torch.device | None:
         return None
 
 
+# The tensors of a Protonet that update_support computes and predict reads.
+_FIT = ("prototypes", "covariance", "global_mean", "global_covariance")
+
+
 def _moved_in_its_dtype(
     x: torch.Tensor, fn: Callable[[torch.Tensor], torch.Tensor], device: torch.device
 ) -> torch.Tensor:
@@ -91,8 +95,8 @@ def _apply_to_stored_tensors(
     ``nn.Module._apply``, which ``to``, ``cpu``, ``cuda`` and the dtype casts call,
     reaches parameters and buffers only. The model classes call this from their
     ``_apply``, after ``nn.Module._apply`` with the same ``recurse``. It applies ``fn``
-    to the plain tensor attributes ``prototypes``, ``covariance``, ``global_mean`` and
-    ``global_covariance`` and to every tensor in ``support`` and ``support_embeddings``.
+    to the plain tensor attributes named in ``_FIT`` and to every tensor in ``support``
+    and ``support_embeddings``.
     A ``covariance`` of one matrix per class (FULL) keeps its dtype, and is on the CPU
     when the module is on MPS.
 
@@ -105,7 +109,7 @@ def _apply_to_stored_tensors(
     instead, or on the CPU when this process lacks ``device``.
     """
     stored: list[torch.Tensor] = []
-    for name in ("prototypes", "covariance", "global_mean", "global_covariance"):
+    for name in _FIT:
         value = module.__dict__.get(name)
         if isinstance(value, torch.Tensor):
             if name == "covariance" and value.dim() == 3:

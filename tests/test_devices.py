@@ -119,20 +119,26 @@ def test_save_load_round_trip(build, device, tmp_path):
 
 
 @pytest.mark.parametrize("device", devices())
-def test_a_protonet_moved_after_its_fit_saves_until_its_embedding_changes(
-    device, tmp_path
+@pytest.mark.parametrize("pred_cov_type", list(eq.CovType), ids=str)
+def test_a_protonet_moved_and_changed_after_its_fit_loads_as_it_predicts(
+    device, pred_cov_type, tmp_path
 ):
-    """A Protonet fitted on the CPU and moved to ``device`` keeps the record of its
-    fit, which is the CPU one, and saves; after one changed embedding weight, save
-    refuses."""
-    model, _, _ = _protonet("cpu")
-    moved = copy.deepcopy(model).to(device)
-    assert moved.model._fitted_weights == model.model._fitted_weights
-    moved.save(str(tmp_path / "m.eq"))
+    """A Protonet fitted on the CPU, moved to ``device`` and given another embedding
+    weight loads there predicting the same bits, and on the CPU the same up to
+    rounding."""
+    model, x, _ = _protonet("cpu", pred_cov_type=pred_cov_type)
+    model.to(device)
     with torch.no_grad():
-        next(moved.embedding_model.parameters()).view(-1)[0] += 0.1
-    with pytest.raises(ValueError, match="differs from that of the last eval-mode"):
-        moved.save(str(tmp_path / "edited.eq"))
+        next(model.embedding_model.parameters()).view(-1)[0] += 0.1
+    expected = model.predict(x[:5])
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    for loaded in (eq.load_equine_model(path), eq.EquineProtonet.load(path, device)):
+        actual = loaded.predict(x[:5])
+        assert torch.equal(actual.classes, expected.classes)
+        assert torch.equal(actual.ood_scores, expected.ood_scores)
+    on_cpu = eq.EquineProtonet.load(path, "cpu").predict(x[:5])
+    assert_predictions_close(expected, on_cpu)
 
 
 @pytest.mark.parametrize("device", devices())
@@ -1997,6 +2003,24 @@ def test_gp_train_model_with_vis_support_refuses_labels_on_another_device_first(
     assert_model_unchanged(model, before)
     train(x.to("mps") if device == "mps" else x, y)
     assert [len(rows) for rows in model.get_support().values()] == [5] * CLASSES
+
+
+@pytest.mark.accelerator
+@_NEEDS_MPS
+@pytest.mark.parametrize("name", ["prototypes", "covariance", "global_mean"])
+def test_a_float64_fit_is_refused_on_mps_naming_the_cpu(tmp_path, name):
+    """A file whose ``fit`` holds a float64 tensor other than a FULL covariance is
+    refused on MPS, requested or recorded in the file, and loads on the CPU."""
+    model, x, _ = _protonet("mps")
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    checkpoint = _model_file.read(path)
+    checkpoint["fit"][name] = checkpoint["fit"][name].double()
+    _model_file.write(path, checkpoint)
+    for device in (None, "mps"):
+        with pytest.raises(ValueError, match="float64 tensor, which mps does not.*cpu"):
+            eq.EquineProtonet.load(path, device)
+    assert_valid_prediction(eq.EquineProtonet.load(path, "cpu").predict(x), len(x), 3)
 
 
 @pytest.mark.accelerator

@@ -784,27 +784,16 @@
   where they are and move labels on another device to the model's. EQUINE 0.1.8
   raised torch's `RuntimeError` in the first case and `TypeError: Cannot
   convert a MPS Tensor to float64 dtype` in the second.
-- `EquineProtonet.save()` refuses a model whose embedding model, model head or
-  support changed after its last eval-mode fit (`update_support`, `train_model`
-  or `load`), as after a step of a hand-written fine-tune loop or a support row
-  edited through the dictionary `get_support()` returns, naming
-  `update_support` and `train_model`, and writes nothing. EQUINE 0.1.8 saved
-  such a model, and the loaded model embedded the support with the changed
-  weights but kept the saved outlier-score KDEs, so it predicted other class
-  probabilities and OOD scores than the saved one. The fit records a SHA-256 of
-  the floating and complex parameters and persistent buffers of the embedding
-  model and the model head, in float64 or complex128, and of the support;
-  integer and non-persistent buffers and extra state (`get_extra_state`) are not
-  compared. A cast of the whole
-  model or of `model.model` (`half()`, `bfloat16()`, `double()`, `float()`,
-  `to(device)`) records the cast values when nothing changed before it, so the
-  cast model saves as before; a cast of a submodule alone that rounds is
-  refused as an edit is. A model unpickled from an earlier EQUINE, or whose
-  `model.model` was last fitted in training mode, holds no record and is
-  refused until `update_support`. Each eval-mode fit, load and save computes
-  the hash once, and each cast of the model twice; on macOS one hash took 0.09
-  to 0.22 s with a support of 20,000 rows of 1,024 float32 features and an
-  embedding model of 1 to 112 MiB, on the CPU or MPS.
+- A model file of an `EquineProtonet` holds the prototypes, covariances and
+  global moments that `predict` reads, and the loaded model uses them, so it
+  predicts what the saved one predicted, in every dtype and also when the
+  embedding model's weights, buffers or extra state (`get_extra_state`), or the
+  support, changed after the last fit (#452). EQUINE 0.1.8 computed them again
+  from the support with the changed weights but kept the saved outlier-score
+  KDEs, so the loaded model predicted other class probabilities and OOD scores.
+  A file without them, as `equine.upgrade` writes, loads as before. `save()`
+  refuses a support whose classes were removed, added or reordered after the
+  fit, naming `update_support`.
 - `EquineGP.save()` refuses a support label that is not a class index of the
   model (`0.5`, `-1` or `7` on a 3-class model, added through the dictionary
   `get_support()` returns), naming it and `update_support`, and writes

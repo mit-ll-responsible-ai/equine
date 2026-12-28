@@ -212,13 +212,15 @@ def _load_checkpoint_for_device(
     The tensors stay on the CPU; the loader builds the model from them and
     moves it to ``device``. An explicit ``device`` is checked as
     ``map_location`` is: before the file is opened, and against the dtypes
-    of the tensors the file holds.
+    of the tensors the file holds, except those of an ``EquineProtonet``'s ``fit``,
+    whose float64 FULL covariance stays on the CPU for a model on MPS.
     """
     if device is not None:
         _require_device({"device": device}, what="The requested device")
     checkpoint = load_checkpoint(path)
     if device is not None:
-        _require_supported_dtypes(_unique_tensors(checkpoint), torch.device(device))
+        tensors = _unique_tensors({**checkpoint, "fit": None})
+        _require_supported_dtypes(tensors, torch.device(device))
     return checkpoint
 
 

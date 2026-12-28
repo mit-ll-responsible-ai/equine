@@ -5,12 +5,11 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import hashlib
 import inspect
 import math
 import os
 from collections import OrderedDict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from datetime import datetime
 from enum import Enum
 from typing import Any, Self, cast
@@ -25,6 +24,7 @@ from tqdm import tqdm
 
 from . import _model_file
 from .equine import (
+    _FIT,
     Equine,
     EquineOutput,
     _apply_to_stored_tensors,
@@ -85,6 +85,7 @@ from .utils import (
     _require_size_copy,
     _require_stored_support,
     _require_support,
+    _require_supported_dtypes,
     _require_tensor,
     _require_weights_dict,
     _require_whole_number_labels,
@@ -472,9 +473,6 @@ class Protonet(torch.nn.Module):
     Private class that implements a prototypical neural network for use in EQUINE.
     """
 
-    # The _weights_fingerprint the last eval-mode update_support took; None without one.
-    _fitted_weights: bytes | None = None
-
     def __init__(
         self,
         embedding_model: torch.nn.Module,
@@ -556,58 +554,11 @@ class Protonet(torch.nn.Module):
 
         ``to``, ``cpu``, ``cuda`` and the dtype casts call it. Moving the model moves
         every tensor the Protonet keeps and updates its ``device``; a FULL
-        ``covariance`` stays in float64 (see ``equine._apply_to_stored_tensors``). It
-        casts in ``_cast_keeping_fit``.
+        ``covariance`` stays in float64 (see ``equine._apply_to_stored_tensors``).
         """
-        with self._cast_keeping_fit():
-            super()._apply(fn, recurse)
-            _apply_to_stored_tensors(self, fn, recurse)
+        super()._apply(fn, recurse)
+        _apply_to_stored_tensors(self, fn, recurse)
         return self
-
-    @contextlib.contextmanager
-    def _cast_keeping_fit(self) -> Iterator[None]:
-        """Run a cast with ``_fitted_weights`` None, then set it to the fingerprint
-        taken after the cast if the one before it matched, else to its prior value."""
-        fitted = self._fitted_weights
-        kept = fitted is not None and fitted == self._weights_fingerprint()
-        self._fitted_weights = None
-        try:
-            yield
-        finally:
-            self._fitted_weights = fitted
-        if kept:
-            self._fitted_weights = self._weights_fingerprint()
-
-    def _weights_fingerprint(self) -> bytes | None:
-        """
-        A sha256 of the support's labels, then of the shape, dtype and values of the
-        floating and complex parameters and persistent buffers and each class's rows,
-        each moved to the CPU, made dense, with its conjugate and negative bits
-        resolved, then cast to float64 or complex128 if floating or complex; None if
-        one of them is on the meta device.
-        """
-        digest = hashlib.sha256()
-        tensors = [
-            t
-            for m in self.modules()
-            for name, t in [*m._parameters.items(), *m._buffers.items()]
-            if t is not None
-            and name not in m._non_persistent_buffers_set
-            and (t.is_floating_point() or t.is_complex())
-        ]
-        digest.update(repr(list(self.support)).encode())
-        tensors += self.support.values()
-        for t in tensors:
-            if t.is_meta:
-                return None
-            t = t.detach().to("cpu").resolve_conj().resolve_neg()
-            if t.layout != torch.strided:
-                t = t.to_dense()
-            if t.is_floating_point() or t.is_complex():
-                t = t.to(torch.promote_types(t.dtype, torch.float64))
-            digest.update(repr((tuple(t.shape), t.dtype)).encode())
-            digest.update(t.contiguous().reshape(-1).view(torch.uint8).numpy().data)
-        return digest.digest()
 
     def create_model_head(self, emb_out_dim: int) -> torch.nn.Linear:
         """
@@ -1151,8 +1102,7 @@ class Protonet(torch.nn.Module):
         The global moments of the support embeddings (used for the OOD score)
         are computed whatever mode the caller left the model in (via
         ``train()``/``eval()``). The covariance type depends on the
-        mode: ``pred_cov_type`` in eval mode, ``cov_type`` in training mode. It sets
-        ``_fitted_weights`` to ``_weights_fingerprint()`` in eval mode, None otherwise.
+        mode: ``pred_cov_type`` in eval mode, ``cov_type`` in training mode.
 
         In eval mode, a class of 2**15 examples or more is embedded in chunks of
         2**14 examples starting at each multiple of 2**14, the last chunk taking the
@@ -1209,7 +1159,6 @@ class Protonet(torch.nn.Module):
             self.covariance: torch.Tensor = self.compute_covariance(
                 cov_type=self.cov_type if self.training else self.pred_cov_type
             )
-        self._fitted_weights = None if self.training else self._weights_fingerprint()
 
     @icontract.require(lambda self: len(self.support_embeddings) > 0)
     def compute_global_moments(self) -> None:
@@ -1222,6 +1171,47 @@ class Protonet(torch.nn.Module):
             OrderedDict({0: self.global_covariance}), OOD_COV_TYPE, "epsilon"
         )[0]
         self.global_mean: torch.Tensor = torch.mean(embeddings, dim=0)
+
+
+def _take_fit(model: Protonet, fit: object) -> None:
+    """
+    Give ``model``, which holds its support, the tensors of a model file's ``fit``
+    entry, a FULL covariance on the CPU for a model on MPS.
+
+    Raises
+    ------
+    ValueError
+        If ``fit`` is not a dictionary of the names in ``_FIT`` to floating-point
+        tensors of the shapes ``update_support`` computes for that support, the
+        ``covariance`` for ``cov_type`` or ``pred_cov_type``, or a tensor to move has a
+        dtype that the model's device lacks.
+    """
+    shapes = {name: [getattr(model, name).shape] for name in _FIT}
+    classes, width = model.prototypes.shape
+    shapes["covariance"] = [
+        (classes, width, width) if cov_type == CovType.FULL else (classes, width)
+        for cov_type in (model.cov_type, model.pred_cov_type)
+    ]
+    if not (
+        isinstance(fit, dict)
+        and fit.keys() == shapes.keys()
+        and all(
+            isinstance(value, torch.Tensor)
+            and value.is_floating_point()
+            and value.shape in shapes[name]
+            for name, value in fit.items()
+        )
+    ):
+        raise ValueError(
+            "Model file's fit is not the prototypes, covariance and global moments of "
+            "its support; " + _FILE_REPAIR
+        )
+    device = torch.device(model.device)
+    for name, value in fit.items():
+        if device.type != "mps" or value.dim() != 3:
+            _require_supported_dtypes([value], device)
+            value = value.to(device)
+        setattr(model, name, value)
 
 
 def _require_examples_per_class(
@@ -1613,16 +1603,6 @@ class EquineProtonet(Equine):
         state["_outlier_grids"] = {}
         super().__setstate__(state)
 
-    def _apply(
-        self, fn: Callable[[torch.Tensor], torch.Tensor], recurse: bool = True
-    ) -> EquineProtonet:
-        """``Equine._apply``, run within the model's ``Protonet._cast_keeping_fit``."""
-        inner = self._modules.get("model")
-        fit = inner._cast_keeping_fit() if isinstance(inner, Protonet) else None
-        with fit or contextlib.nullcontext():
-            super()._apply(fn, recurse)
-        return self
-
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         """
         Generates class probabilities based on the input tensor.
@@ -1951,8 +1931,7 @@ class EquineProtonet(Equine):
             self.eval()
             self.model.support = OrderedDict()
             self.model.support_embeddings = OrderedDict()
-            fitted = ("prototypes", "covariance", "global_mean", "global_covariance")
-            for name in fitted:
+            for name in _FIT:
                 self.model.__dict__.pop(name, None)
             self.outlier_score_kde, self._outlier_grids = OrderedDict(), {}
             raise
@@ -2639,9 +2618,11 @@ class EquineProtonet(Equine):
 
         The embedding model is stored as a *recipe* (registered architecture
         name plus constructor arguments) and a ``state_dict`` taken in eval mode, so
-        the file holds only data. A model head equal, dtype included, to the one
-        ``Protonet.create_model_head`` builds is not stored; ``load`` builds it
-        again, in the default dtype at load time.
+        the file holds only data. The prototypes, covariances and global moments that
+        ``predict`` reads are stored as they are, so the loaded model predicts what
+        this one predicts, also when its weights changed after its last fit. A model
+        head equal, dtype included, to the one ``Protonet.create_model_head`` builds is
+        not stored; ``load`` builds it again, in the default dtype at load time.
 
         Parameters
         ----------
@@ -2659,6 +2640,7 @@ class EquineProtonet(Equine):
             with fewer examples than ``pred_cov_type`` needs (2, or 1 when it is
             UNIT); the embedding model raises on the first example of a class of the
             support; the support's classes hold examples of different shapes; the
+            support does not hold the classes of its last fit, in their order; the
             outlier-score KDEs and the support hold different labels; the
             embedding model is not a registered architecture; an outlier-score KDE
             has unequal weights; ``model.epsilon`` is not 0, or a number that
@@ -2669,13 +2651,9 @@ class EquineProtonet(Equine):
             ``label_names`` is a string; its
             ``train_summary`` is not a dictionary whose ``modelType`` is the name of
             its class; its temperature is not a finite value above 0; a
-            tensor of the model head holds a NaN or infinite value; the model
-            holds a value a model file does not store (see ``equine._model_file``);
-            or the floating and complex parameters and persistent buffers of the
-            embedding model and head in eval mode, or the support, differ from the
-            last eval-mode fit's (``update_support``, ``train_model`` or ``load``),
-            or no such fit is recorded. A cast of the model or of ``model.model``
-            records the cast values when they were those of the fit. Nothing is written.
+            tensor of the model head holds a NaN or infinite value; or the model
+            holds a value a model file does not store (see ``equine._model_file``).
+            Nothing is written.
         RuntimeError
             If the model has no support examples (neither ``train_model`` nor
             ``update_support`` has run).
@@ -2737,6 +2715,15 @@ class EquineProtonet(Equine):
             self.device,
             "EquineProtonet.update_support",
         )
+        support, embedded = self.model.support, self.model.support_embeddings
+        if list(support) != list(embedded) or len(support) != len(
+            self.model.prototypes
+        ):
+            raise _model_file._cannot_save(
+                "the support",
+                "does not hold the classes of its last fit, in their order; refit it "
+                "with EquineProtonet.update_support",
+            )
         if set(self.outlier_score_kde) != set(self.model.support):
             raise _model_file._cannot_save(
                 "outlier_score_kde",
@@ -2753,14 +2740,6 @@ class EquineProtonet(Equine):
             _require_finite_weights(
                 checkpoint["model_head_save"], "model_head_save", True
             )
-            fitted = self.model._fitted_weights
-            if fitted is None or fitted != self.model._weights_fingerprint():
-                raise _model_file._cannot_save(
-                    "the embedding model, model head or support",
-                    "differs from that of the last eval-mode fit, or no fit is "
-                    "recorded; refit with EquineProtonet.update_support or "
-                    "train_model, then save",
-                )
             _model_file.write(path, checkpoint)
 
     def _to_checkpoint(self) -> dict[str, Any]:
@@ -2798,6 +2777,7 @@ class EquineProtonet(Equine):
             "equine_format_version": EQUINE_FORMAT_VERSION,
             **_embedding_checkpoint(self.model.embedding_model),
             "feature_names": _plain_names(self.feature_names, "feature_names"),
+            "fit": {name: getattr(self.model, name).detach() for name in _FIT},
             "frozen": _frozen_parameters(self, self.model.embedding_model),
             "label_names": _plain_names(self.label_names, "label_names"),
             "model_head_save": head,
@@ -2833,8 +2813,9 @@ class EquineProtonet(Equine):
         file's ``model_head_save``, in their stored dtypes; when it is empty, the head
         stays as ``Protonet.create_model_head`` builds it (the identity). The file's
         support is embedded as ``update_support`` embeds it, a class of 2**15 examples
-        or more in chunks of 2**14 examples. Each parameter gets the ``requires_grad``
-        it had in the saved model.
+        or more in chunks of 2**14 examples; the prototypes, covariances and global
+        moments are the file's, or computed from those embeddings for a file without
+        them. Each parameter gets the ``requires_grad`` it had in the saved model.
 
         Parameters
         ----------
@@ -2878,7 +2859,8 @@ class EquineProtonet(Equine):
             number that float32 holds as a finite value above 0. If a tensor of the
             file's ``model_head_save`` holds a
             NaN or infinite value, or its ``outlier_kde`` and ``support`` hold
-            different labels.
+            different labels. If the file's ``fit`` does not match its support (see
+            ``_take_fit``).
         """
         model_save = _load_checkpoint_for_device(path, device)
         with _restored_on_failure(embedding_model):
@@ -3072,6 +3054,8 @@ class EquineProtonet(Equine):
             raise _unembedded_support(
                 err, supplied and not eq_model.model.support
             ) from err
+        if "fit" in model_save:
+            _take_fit(eq_model.model, model_save["fit"])
 
         eq_model.feature_names = model_save.get("feature_names")
         eq_model.label_names = model_save.get("label_names")

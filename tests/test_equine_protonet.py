@@ -461,7 +461,7 @@ def test_predict_fail_before_training(random_dataset):
         random_dataset
     )
 
-    model = eq.EquineProtonet(embedding_model, num_classes)
+    model = eq.EquineProtonet(embedding_model, num_classes + 1)
     with pytest.raises(ValueError):
         model(X)
     with pytest.raises(ValueError):
@@ -475,7 +475,7 @@ def test_equine_protonet_save_load(random_dataset) -> None:
         random_dataset
     )
 
-    model = eq.EquineProtonet(embedding_model, num_classes, relative_mahal=False)
+    model = eq.EquineProtonet(embedding_model, num_classes + 1, relative_mahal=False)
     model.train_model(dataset, num_episodes=2, **train_kwargs)
 
     use_save_load_model_tests(model, X)

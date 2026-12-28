@@ -255,7 +255,7 @@ def random_dataset(draw):
 def use_basic_embedding_model(random_dataset):
     dataset, num_classes, train_kwargs = random_dataset
     X, _ = dataset.tensors
-    embedding_model = BasicEmbeddingModel(X.shape[1], num_classes)
+    embedding_model = BasicEmbeddingModel(X.shape[1], num_classes + 1)
     return dataset, num_classes, X, embedding_model, train_kwargs
 
 

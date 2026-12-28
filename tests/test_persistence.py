@@ -2690,7 +2690,7 @@ def _refuse_construction(self, *args, **kwargs) -> None:
     raise AssertionError("the model was constructed before its settings were checked")
 
 
-@pytest.mark.parametrize("e, n, c", [(3, 16, 3), (8, 4, 2), (5, 5, 2), (1, 3, 2)])
+@pytest.mark.parametrize("e, n, c", [(3, 16, 3), (8, 4, 2), (5, 5, 2), (3, 6, 2)])
 def test_expected_laplace_state_matches_the_model(e, n, c) -> None:
     """The settings-derived expectation matches what EquineGP builds exactly."""
     model = eq.EquineGP(torch.nn.Identity(), e, c, num_random_features=n)
@@ -4342,36 +4342,62 @@ def test_a_protonet_loaded_from_a_file_pickles(
         assert torch.equal(out.ood_scores, expected.ood_scores)
 
 
-def _one_class_gp_checkpoint(model) -> dict:
+def _shrunk_gp_checkpoint(model, name: str, size: int) -> dict:
+    """``model``'s checkpoint with the setting ``name`` and the Laplace weights of that
+    size cut to ``size``."""
     ckpt = model._to_checkpoint()
-    ckpt["settings"]["num_classes"] = 1
-    for key in ("beta.weight", "beta.bias"):
-        ckpt["laplace_model_save"][key] = ckpt["laplace_model_save"][key][:1]
+    ckpt["settings"][name] = size
+    laplace = ckpt["laplace_model_save"]
+    for key in {
+        "num_classes": ("beta.weight", "beta.bias"),
+        "emb_out_dim": ("random_matrix", "normalize.weight", "normalize.bias", "rff.W"),
+    }[name]:
+        laplace[key] = laplace[key][:size]
+    laplace["random_matrix"] = laplace["random_matrix"][:, : len(laplace["rff.W"])]
     return ckpt
 
 
-def test_gp_file_with_one_class_is_refused(tmp_path) -> None:
+_TOO_SMALL = pytest.mark.parametrize(
+    "name, size, message",
+    [
+        ("num_classes", 1, "num_classes must be at least 2, got 1"),
+        (
+            "emb_out_dim",
+            2,
+            r"emb_out_dim must be at least 3, got 2: .* has 3 or more outputs\.",
+        ),
+    ],
+)
+
+
+@_TOO_SMALL
+def test_gp_file_with_a_size_too_small_is_refused(
+    tmp_path, name, size, message
+) -> None:
     model, _ = train_gp(BasicEmbeddingModel(6, 3))
-    path = str(tmp_path / "one_class.eq")
-    _model_file.write(path, _one_class_gp_checkpoint(model))
+    path = str(tmp_path / "small.eq")
+    _model_file.write(path, _shrunk_gp_checkpoint(model, name, size))
     for loader in (eq.EquineGP.load, eq.load_equine_model):
-        with pytest.raises(ValueError, match="num_classes must be at least 2, got 1"):
+        with pytest.raises(ValueError, match=message):
             loader(path)
 
 
+@_TOO_SMALL
 @pytest.mark.filterwarnings("ignore::FutureWarning")
-def test_upgrade_refuses_a_one_class_gp_file(tmp_path) -> None:
+def test_upgrade_refuses_a_gp_file_with_a_size_too_small(
+    tmp_path, name, size, message
+) -> None:
     from equine.upgrade import upgrade_model_file
 
     model, _ = train_gp(BasicEmbeddingModel(6, 3))
-    ckpt = _one_class_gp_checkpoint(model)
+    ckpt = _shrunk_gp_checkpoint(model, name, size)
     del ckpt["equine_format_version"]
     del ckpt["embedding_recipe"], ckpt["embedding_state_dict"]
     ckpt["embed_jit_save"] = archive_buffer(model.embedding_model)
     old = tmp_path / "old.eq"
     torch.save(ckpt, str(old))
     before = old.read_bytes()
-    with pytest.raises(ValueError, match="num_classes must be at least 2, got 1"):
+    with pytest.raises(ValueError, match=message):
         upgrade_model_file(str(old), BasicEmbeddingModel(6, 3))
     assert old.read_bytes() == before
     assert sorted(p.name for p in tmp_path.iterdir()) == ["old.eq"]

@@ -53,7 +53,7 @@ def test_equine_gp_train_from_scratch_with_temperature(random_dataset) -> None:
         random_dataset
     )
 
-    model = eq.EquineGP(embedding_model, num_classes, num_classes)
+    model = eq.EquineGP(embedding_model, num_classes + 1, num_classes)
     loss_fn, optimizer = _sgd(model)
     before = model.temperature.item()
     assert before == 1.0, "init_temperature defaults to 1.0"
@@ -76,7 +76,7 @@ def test_equine_gp_train_from_scratch_with_scheduler(random_dataset) -> None:
         random_dataset
     )
 
-    model = eq.EquineGP(embedding_model, num_classes, num_classes)
+    model = eq.EquineGP(embedding_model, num_classes + 1, num_classes)
     loss_fn, optimizer = _sgd(model)
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, 2)
     train_dict = model.train_model(
@@ -96,7 +96,7 @@ def test_equine_gp_train_from_scratch_with_validation(random_dataset) -> None:
         random_dataset
     )
 
-    model = eq.EquineGP(embedding_model, num_classes, num_classes)
+    model = eq.EquineGP(embedding_model, num_classes + 1, num_classes)
     loss_fn, optimizer = _sgd(model)
     _ = model.train_model(
         dataset,
@@ -120,7 +120,7 @@ def test_equine_gp_save_load(random_dataset) -> None:
         random_dataset
     )
 
-    model = eq.EquineGP(embedding_model, num_classes, num_classes)
+    model = eq.EquineGP(embedding_model, num_classes + 1, num_classes)
     loss_fn, optimizer = _sgd(model)
     model.train_model(dataset, loss_fn, optimizer, num_epochs=2)
 
@@ -1587,15 +1587,20 @@ def test_equine_gp_refuses_non_positive_sizes(
         eq.EquineGP(torch.nn.Identity(), **kwargs)
 
 
-def test_equine_gp_refuses_one_class(bounded_random_ortho) -> None:
-    with pytest.raises(ValueError, match="num_classes must be at least 2, got 1"):
-        eq.EquineGP(
-            torch.nn.Identity(), emb_out_dim=4, num_classes=1, num_random_features=8
-        )
-    model = eq.EquineGP(
-        torch.nn.Identity(), emb_out_dim=4, num_classes=2, num_random_features=8
-    )
-    assert model.num_outputs == 2
+@pytest.mark.parametrize(
+    "size, name, least",
+    [(1, "num_classes", 2), (1, "emb_out_dim", 3), (2, "emb_out_dim", 3)],
+)
+def test_equine_gp_refuses_sizes_it_cannot_learn_with(
+    bounded_random_ortho, size, name, least
+) -> None:
+    kwargs = {"emb_out_dim": 3, "num_classes": 2, "num_random_features": 8}
+    with pytest.raises(
+        ValueError, match=f"{name} must be at least {least}, got {size}"
+    ):
+        eq.EquineGP(torch.nn.Identity(), **{**kwargs, name: size})
+    model = eq.EquineGP(torch.nn.Identity(), **kwargs)
+    assert (model.num_deep_features, model.num_outputs) == (3, 2)
 
 
 @pytest.mark.parametrize("label_dtype", [torch.float32, torch.long])

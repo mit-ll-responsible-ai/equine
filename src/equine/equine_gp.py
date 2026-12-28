@@ -780,8 +780,8 @@ def _require_examples_in(dataset: object) -> int:
 def _expected_laplace_state(settings: dict[str, Any]) -> dict[str, torch.Tensor]:
     """
     The ``_Laplace`` state_dict that ``EquineGP(embedding, **settings)`` builds,
-    feature extractor excluded, as meta tensors (names and shapes, no data). For a
-    ``num_classes`` of 1, which ``EquineGP`` refuses, the shapes of a one-class model.
+    feature extractor excluded, as meta tensors (names and shapes, no data). Sizes that
+    ``EquineGP`` refuses as too small get the shapes that such a model would have.
 
     Plain arithmetic mirroring ``EquineGP.__init__`` (which always builds ``_Laplace``
     with ``num_gp_features == emb_out_dim`` and normalized GP features),
@@ -932,7 +932,7 @@ class EquineGP(Equine):
         embedding_model : torch.nn.Module
             Neural Network feature embedding.
         emb_out_dim : int
-            The number of deep features from the feature embedding.
+            The number of deep features from the feature embedding, at least 3.
         num_classes : int
             The number of output classes this model predicts, at least 2.
         num_random_features : int
@@ -960,8 +960,8 @@ class EquineGP(Equine):
         ValueError
             If ``embedding_model`` is not a ``torch.nn.Module`` (beartype refuses it
             first unless Python runs with ``-O``). If ``emb_out_dim``,
-            ``num_classes`` or ``num_random_features`` is not a positive integer, or
-            ``num_classes`` is 1. If ``init_temperature``
+            ``num_classes`` or ``num_random_features`` is not a positive integer,
+            ``emb_out_dim`` is below 3, or ``num_classes`` is 1. If ``init_temperature``
             is not a float of at least ``MIN_TEMPERATURE`` (1e-3) that float32
             (float64 under a float64 default dtype) holds as a finite value,
             ``device`` is not a device this machine has, or ``feature_names`` or
@@ -973,6 +973,12 @@ class EquineGP(Equine):
             embedding_model, init_temperature, device, feature_names, label_names
         )
         _positive_int(emb_out_dim, "emb_out_dim")
+        if emb_out_dim < 3:
+            raise ValueError(
+                f"emb_out_dim must be at least 3, got {emb_out_dim}: normalization maps "
+                "nearly all embeddings of 1 or 2 features to one or two points. Train a "
+                "new model whose embedding model has 3 or more outputs."
+            )
         _positive_int(num_classes, "num_classes")
         if num_classes < 2:
             raise ValueError(f"num_classes must be at least 2, got {num_classes}.")
@@ -2023,14 +2029,15 @@ class EquineGP(Equine):
             If ``device`` is unavailable here, names an index at
             or above its device count, or lacks a dtype the file holds (float64
             on MPS: load such a file with ``device="cpu"``). If the file's
-            ``num_classes`` is 1. If the file's ``temperature`` is missing, or is
-            not a floating-point tensor of shape (1,) holding a finite value above
-            0. If the file's Laplace covariance is not finite, not symmetric, or not
-            positive definite. If the file's ``train_summary`` is not a dictionary
-            with a string ``modelType``, a tensor of its ``laplace_model_save``
-            other than ``precision`` holds a NaN or infinite value, or its
-            ``seen_data`` is not above
-            ``num_data`` minus ``train_batch_size``. If ``cls`` is a subclass whose
+            ``num_classes`` is 1 or its ``emb_out_dim`` below 3. If the file's
+            ``temperature`` is missing, or is not a floating-point tensor of shape (1,)
+            holding a finite value above 0. If the file's Laplace covariance is not
+            finite, not symmetric, or not positive definite. If the file's
+            ``train_summary`` is not a dictionary with a string ``modelType``, a tensor
+            of its ``laplace_model_save`` other than ``precision`` holds a NaN or
+            infinite value, or its ``seen_data`` is not above ``num_data`` minus
+            ``train_batch_size``.
+            If ``cls`` is a subclass whose
             ``__init__`` does not take a setting of the file that
             ``EquineGP.__init__`` takes. If the file's ``input_example`` is not a
             tensor of shape ``(0, ...)`` and of a dtype a model file stores, real

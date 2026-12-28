@@ -33,9 +33,9 @@ def test_unimplemented_errors():
 def test_model_summary(random_dataset) -> None:
     dataset, num_classes, _ = random_dataset
     X, Y = dataset.tensors
-    embedding_model = BasicEmbeddingModel(X.shape[1], num_classes)
+    embedding_model = BasicEmbeddingModel(X.shape[1], num_classes + 1)
 
-    model = eq.EquineGP(embedding_model, num_classes, num_classes)
+    model = eq.EquineGP(embedding_model, num_classes + 1, num_classes)
     loss_fn = torch.nn.CrossEntropyLoss()
     optimizer = torch.optim.SGD(
         model.parameters(),

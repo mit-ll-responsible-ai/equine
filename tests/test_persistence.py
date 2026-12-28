@@ -3722,6 +3722,21 @@ def test_an_embedding_whose_to_raises_at_load_is_refused_by_both_loaders(
         ),
         *(
             pytest.param(
+                train_gp,
+                lambda model, name=name, value=value: setattr(model.model, name, value),
+                rf"model\.model\.{name} \({re.escape(repr(value))}\) is not stored in a "
+                rf"model file, and a loaded model has {built}; assign {built}, then save\.$",
+                lambda model, name=name, built=built: setattr(model.model, name, built),
+                id=f"head-{name}-{value}",
+            )
+            for name, value, built in (
+                ("mean_field_factor", 0.5, 25),
+                ("ridge_penalty", 0.5, 1),
+                ("ridge_penalty", torch.ones(2), 1),
+            )
+        ),
+        *(
+            pytest.param(
                 train,
                 lambda model, name=name, names=names: setattr(model, name, names),
                 rf"model\.{name} is the string '{names}', not a list of strings; "
@@ -3763,10 +3778,11 @@ def test_save_refuses_what_load_refuses_naming_the_repair(
     class has examples its embedding model raises on, whose support's classes hold
     examples of different shapes (over an embedding model that reads both), whose
     num_deep_features, num_random_features or emb_out_dim differs from the size its
-    modules have, whose feature_names or label_names is a string, or whose
-    model.model.cov_type is not a CovType, refuses to save and writes nothing; after
-    the repair the message names it saves a file that loads and predicts as it
-    does."""
+    modules have, whose feature_names or label_names is a string, whose
+    model.model.cov_type is not a CovType, or whose model.model has another
+    mean_field_factor or ridge_penalty than a loaded one, refuses to save and writes
+    nothing; after the repair the message names it saves a file that loads and
+    predicts as it does."""
     model, X = train(BasicEmbeddingModel(6, 3))
     change(model)
     path = str(tmp_path / "m.eq")

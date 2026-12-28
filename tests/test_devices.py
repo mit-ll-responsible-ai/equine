@@ -717,7 +717,8 @@ def test_gp_whose_precision_has_no_cholesky_factor_is_refused(device, validated)
     with pytest.raises(ValueError, match="needs a trained model"):
         model.predict(data.tensors[0][:4])
     repair = _repair(model, device)
-    assert f"call {repair}, then" in str(refused.value)
+    text = f"call {repair}, then train_model again with a new optimizer."
+    assert text in str(refused.value)
     train()
     assert bool(torch.isfinite(model.predict(data.tensors[0][:4]).ood_scores).all())
 
@@ -1149,6 +1150,22 @@ def test_a_gp_fitted_in_float64_and_cast_to_float32_loads_on_mps(tmp_path) -> No
     assert _model_file.read(path)["input_example"].dtype == torch.float32
     out = eq.EquineGP.load(path, device="mps").predict(x.float().to("mps"))
     assert_valid_prediction(out, len(x), CLASSES)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not HAS_MPS, reason=MPS_STATUS)
+def test_a_gp_used_in_float64_and_then_moved_to_mps_round_trips(tmp_path) -> None:
+    """A GP that predicted in float64 on the CPU before its cast to float32 and move to
+    MPS saves a file that both loaders load onto MPS and that predicts as it does."""
+    model, x, _ = quick_gp(dtype=torch.float64, vis_support=True)
+    model.predict(x)
+    expected = model.float().to("mps").predict(x)
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    for loaded in (eq.EquineGP.load(path), eq.load_equine_model(path)):
+        output = loaded.predict(x)
+        assert torch.equal(output.classes, expected.classes)
+        assert torch.equal(output.ood_scores, expected.ood_scores)
 
 
 @pytest.mark.accelerator

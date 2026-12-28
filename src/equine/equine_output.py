@@ -32,7 +32,8 @@ class EquineOutput:
     ``X_held_out`` holds familiar examples that ``train_model`` did not see. Each
     score is the share of them whose variance is at most that of the example in
     ``X``. When ``X_held_out`` holds a few hundred examples, about 5% of other
-    familiar examples score above 0.95.
+    familiar examples score above 0.95; more do when many examples have equal
+    variances, as with a few yes/no features.
 
     >>> known = model.predict(X_held_out).variances.sort().values
     >>> rank = torch.searchsorted(known, model.predict(X).variances, right=True)

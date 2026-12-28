@@ -1415,7 +1415,8 @@
     no Cholesky factor, as with millions of nearly equal rows), and leaves it
     untrained. The message names
     the repair, a float64 model: `model.double()`, or on MPS
-    `model.cpu().double()`; for a float64 model, whose random features are then
+    `model.cpu().double()`, with a new optimizer; for a float64 model, whose
+    random features are then
     too large, `model.model.rff.feature_scale.fill_(2.0)`.
   - The update's cost is in the entry on the precision update under Changed.
 - Under float16 or bfloat16 `torch.autocast`, `predict` and `forward` of a
@@ -1434,6 +1435,12 @@
   keeps one more tensor of shape (examples, random features), or two more in
   float32 for a float16 or bfloat16 model. `train_model` runs its validation pass
   without autograd (#457).
+- `EquineGP.save` did not store a `mean_field_factor` or `ridge_penalty` assigned
+  to `model.model`, and the loaded model predicted with 25 and 1, without a
+  warning. `save` now refuses such a model, naming both values.
+- An `EquineGP` cast or moved under `torch.inference_mode()` raised torch's
+  `RuntimeError` when it predicted outside that mode. It now predicts as one cast
+  or moved outside it does.
 - `EquineProtonet.update_support` of a float16 model under bfloat16
   `torch.autocast`, or the reverse, raised `RuntimeError: Unexpected floating
   ScalarType`. The prototypes and covariances are now computed with autocast off.

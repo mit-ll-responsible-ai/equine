@@ -308,7 +308,7 @@ class _Laplace(torch.nn.Module):
     _wide: torch.Tensor | None = None
     # Whether training-mode forwards add their batch to the precision matrix.
     _sums_precision: bool = True
-    # The tensor _set_covariance last copied into the covariance buffer.
+    # The tensor _set_covariance last made the covariance buffer from.
     _unrounded: torch.Tensor | None = None
     # Zero rows of the shape and dtype of the batches train_model last trained on,
     # or the input_example of the model file it was loaded from.
@@ -446,13 +446,16 @@ class _Laplace(torch.nn.Module):
 
     def _set_covariance(self, unrounded: torch.Tensor) -> None:
         """
-        Copy ``unrounded`` into the ``covariance`` buffer, cast to the buffer's dtype,
-        keep it for ``_unrounded_covariance`` (the buffer itself when the dtypes are
-        equal), and set ``recompute_covariance`` to False.
+        Make the ``covariance`` buffer an ordinary contiguous tensor holding
+        ``unrounded``, cast to the buffer's dtype, keep ``unrounded`` for
+        ``_unrounded_covariance`` (the buffer itself when the dtypes are equal), and set
+        ``recompute_covariance`` to False.
         """
-        covariance = self.covariance
-        with torch.no_grad():
-            covariance.copy_(unrounded)
+        with torch.inference_mode(False):
+            covariance = unrounded.to(
+                self.covariance, copy=True, memory_format=torch.contiguous_format
+            )
+        self.covariance = covariance
         self._unrounded = (
             covariance if covariance.dtype == unrounded.dtype else unrounded
         )
@@ -463,8 +466,8 @@ class _Laplace(torch.nn.Module):
         The covariance the next prediction uses, before it is cast to the
         ``covariance`` buffer's dtype: ``_covariance_from(precision)`` when
         ``recompute_covariance`` is True; otherwise the tensor ``_set_covariance``
-        kept, if it casts to the buffer exactly, or else the buffer. The module is
-        not changed.
+        kept, if it casts to the buffer exactly and the buffer is not on MPS, or else
+        the buffer. The module is not changed.
 
         Raises
         ------
@@ -475,9 +478,9 @@ class _Laplace(torch.nn.Module):
         if self.recompute_covariance:
             return _covariance_from(self.precision)
         kept = self._unrounded
-        if kept is not None and torch.equal(kept.to(covariance), covariance):
-            return kept
-        return covariance
+        if kept is None or covariance.device.type == "mps":
+            return covariance
+        return kept if torch.equal(kept.to(covariance), covariance) else covariance
 
     def set_training_params(self, num_data: int, batch_size: int) -> None:
         """
@@ -753,6 +756,8 @@ def _batch_loader(
 
 
 _DEFAULT_NUM_RANDOM_FEATURES = 1024
+# The _Laplace settings that a model file does not store.
+_HEAD_SETTINGS = {"mean_field_factor": 25, "ridge_penalty": 1}
 _SINGLE_NUMBERS = (
     "dataset's examples are single numbers; pass inputs of shape (examples, "
     "features), such as TensorDataset(inputs.unsqueeze(1), labels)."
@@ -1003,8 +1008,8 @@ class EquineGP(Equine):
         self.num_gp_features = emb_out_dim
         self.num_random_features = num_random_features
         self.num_outputs = num_classes
-        self.mean_field_factor = 25
-        self.ridge_penalty = 1
+        self.mean_field_factor: int = _HEAD_SETTINGS["mean_field_factor"]
+        self.ridge_penalty: int = _HEAD_SETTINGS["ridge_penalty"]
         self.feature_scale: float = 2.0
         self.init_temperature = init_temperature
         self.register_buffer("temperature", _initial_temperature(self.init_temperature))
@@ -1430,9 +1435,10 @@ class EquineGP(Equine):
         built when ``rebuilt``, else this epoch's training pass's) that holds a NaN or
         infinite value, or whose ``_jittered`` copy, the matrix ``predict`` inverts,
         has no Cholesky factor. The message names the repair: for the second,
-        ``model.double()``, or ``model.cpu().double()`` on MPS, and for a float64 or
-        complex128 precision matrix ``model.model.rff.feature_scale.fill_`` with
-        ``EquineGP.feature_scale`` or a larger value.
+        ``model.double()``, or ``model.cpu().double()`` on MPS, with a new optimizer,
+        and for a float64 or complex128 precision matrix
+        ``model.model.rff.feature_scale.fill_`` with ``EquineGP.feature_scale`` or a
+        larger value.
         """
         precision = self.model.precision
         if not bool(torch.isfinite(precision).all()):
@@ -1466,7 +1472,8 @@ class EquineGP(Equine):
             mps = precision.device.type == "mps"
             raise ValueError(
                 f"{cause}Train a float64 model: call "
-                f"model.{'cpu().' if mps else ''}double(), then train_model again."
+                f"model.{'cpu().' if mps else ''}double(), then train_model again with "
+                "a new optimizer."
             )
 
     def update_support(
@@ -1887,9 +1894,10 @@ class EquineGP(Equine):
             ``label_names`` is a string, its ``train_summary`` is not a dictionary
             whose ``modelType`` is the name of its class, its ``num_deep_features``,
             ``num_random_features`` or ``num_outputs`` is not the size of its
-            ``_Laplace``, its temperature is not a finite value above 0, a tensor of its
-            ``_Laplace`` other than the precision matrix holds a NaN or infinite
-            value, or its ``seen_data`` is not above ``num_data`` minus
+            ``_Laplace``, the ``mean_field_factor`` of its ``_Laplace`` is not 25 or the
+            ``ridge_penalty`` not 1, its temperature is not a finite value above 0, a
+            tensor of its ``_Laplace`` other than the precision matrix holds a NaN or
+            infinite value, or its ``seen_data`` is not above ``num_data`` minus
             ``train_batch_size`` (as after ``model.model.reset_precision_matrix()``).
             Nothing is written.
         RuntimeError
@@ -1908,6 +1916,14 @@ class EquineGP(Equine):
         _require_size_copy(self, "num_deep_features", self.model.random_matrix.shape[1])
         _require_size_copy(self, "num_random_features", self.model.precision.shape[0])
         _require_size_copy(self, "num_outputs", self.model.beta.weight.shape[0])
+        for name, built in _HEAD_SETTINGS.items():
+            value = getattr(self.model, name)
+            if not isinstance(value, (int, float)) or value != built:
+                raise _model_file._cannot_save(
+                    f"model.model.{name}",
+                    f"({_truncate(repr(value), 40)}) is not stored in a model file, and "
+                    f"a loaded model has {built}; assign {built}, then save",
+                )
         for label in self.support:
             if _int_label(label) not in range(self.num_outputs):
                 raise _model_file._cannot_save(

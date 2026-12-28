@@ -1323,6 +1323,13 @@
   one-class model file raises it too. Calls that could run before and now
   raise include constructing, training and saving a one-class `EquineGP`,
   and loading a one-class file (#281).
+- `EquineGP` normalizes each embedding, which maps nearly all those of 1 or 2
+  features to one or two points. On well-separated classes, a model with an
+  `emb_out_dim` of 1 predicted at chance; one of 2 separated two classes in 21 of
+  24 trainings and three classes in 6. `EquineGP` now raises `ValueError` for an
+  `emb_out_dim` below 3, and so does loading or upgrading a model file with one.
+  To replace such a model, train one whose embedding model has 3 or more outputs
+  (#456).
 - `EquineProtonet.update_support` could merge labels with the same integer
   part, such as 0 and 0.5, into one class without an error, and so could
   `train_model` under `python -O`. Both now raise `ValueError` before the

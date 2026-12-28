@@ -1539,7 +1539,9 @@ changed since the file was saved).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/registry.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">646</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">644</span>
+<span class="normal">645</span>
+<span class="normal">646</span>
 <span class="normal">647</span>
 <span class="normal">648</span>
 <span class="normal">649</span>
@@ -1602,9 +1604,7 @@ changed since the file was saved).</p>
 <span class="normal">706</span>
 <span class="normal">707</span>
 <span class="normal">708</span>
-<span class="normal">709</span>
-<span class="normal">710</span>
-<span class="normal">711</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">build_from_recipe</span><span class="p">(</span><span class="n">recipe</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">:</span>
+<span class="normal">709</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">build_from_recipe</span><span class="p">(</span><span class="n">recipe</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Instantiate a registered architecture from a recipe read out of a model file.</span>
 
@@ -1707,9 +1707,7 @@ constructor ignores the meta device), and do not read tensor values
 check calls <code>state_dict()</code> on that meta-device module, so a
 <code>get_extra_state</code> it defines must not read tensor values either. Every tensor the
 module owns must also be in its <code>state_dict</code>; a non-persistent buffer must not be
-sized from a constructor argument. <code>EquineProtonet.save</code> does not notice extra
-state that changed after the last fit: when the change affects the output, call
-<code>update_support</code> before <code>save</code>.</p>
+sized from a constructor argument.</p>
 <p>Every architectural choice must be a constructor argument. <code>save()</code> rebuilds the
 recipe the same way and refuses a module it cannot rebuild, comparing the rebuild's
 submodules (their names, classes and, for torch's and EQUINE's own layers,
@@ -1896,9 +1894,7 @@ errors of <code>register_embedding_architecture</code>.</p>
 <span class="normal">603</span>
 <span class="normal">604</span>
 <span class="normal">605</span>
-<span class="normal">606</span>
-<span class="normal">607</span>
-<span class="normal">608</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">embedding_architecture</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">type</span><span class="p">[</span><span class="n">_M</span><span class="p">]],</span> <span class="nb">type</span><span class="p">[</span><span class="n">_M</span><span class="p">]]:</span>
+<span class="normal">606</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">embedding_architecture</span><span class="p">(</span><span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">type</span><span class="p">[</span><span class="n">_M</span><span class="p">]],</span> <span class="nb">type</span><span class="p">[</span><span class="n">_M</span><span class="p">]]:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Class-decorator form of ``register_embedding_architecture``.</span>
 
@@ -1922,9 +1918,7 @@ errors of <code>register_embedding_architecture</code>.</p>
 <span class="sd">    check calls ``state_dict()`` on that meta-device module, so a</span>
 <span class="sd">    ``get_extra_state`` it defines must not read tensor values either. Every tensor the</span>
 <span class="sd">    module owns must also be in its ``state_dict``; a non-persistent buffer must not be</span>
-<span class="sd">    sized from a constructor argument. ``EquineProtonet.save`` does not notice extra</span>
-<span class="sd">    state that changed after the last fit: when the change affects the output, call</span>
-<span class="sd">    ``update_support`` before ``save``.</span>
+<span class="sd">    sized from a constructor argument.</span>
 
 <span class="sd">    Every architectural choice must be a constructor argument. ``save()`` rebuilds the</span>
 <span class="sd">    recipe the same way and refuses a module it cannot rebuild, comparing the rebuild's</span>
@@ -2052,7 +2046,9 @@ built by a registered architecture.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/registry.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">624</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">622</span>
+<span class="normal">623</span>
+<span class="normal">624</span>
 <span class="normal">625</span>
 <span class="normal">626</span>
 <span class="normal">627</span>
@@ -2069,9 +2065,7 @@ built by a registered architecture.</p>
 <span class="normal">638</span>
 <span class="normal">639</span>
 <span class="normal">640</span>
-<span class="normal">641</span>
-<span class="normal">642</span>
-<span class="normal">643</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">embedding_recipe</span><span class="p">(</span><span class="n">module</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">641</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">embedding_recipe</span><span class="p">(</span><span class="n">module</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">Module</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Return the recipe recorded on ``module``, if any.</span>
 
@@ -2352,7 +2346,9 @@ is already registered under a different name, or <code>name</code> is empty.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/registry.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">611</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">609</span>
+<span class="normal">610</span>
+<span class="normal">611</span>
 <span class="normal">612</span>
 <span class="normal">613</span>
 <span class="normal">614</span>
@@ -2360,9 +2356,7 @@ is already registered under a different name, or <code>name</code> is empty.</p>
 <span class="normal">616</span>
 <span class="normal">617</span>
 <span class="normal">618</span>
-<span class="normal">619</span>
-<span class="normal">620</span>
-<span class="normal">621</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">registered_architectures</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
+<span class="normal">619</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">registered_architectures</span><span class="p">()</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">str</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    List the embedding architecture names registered in this process.</span>
 

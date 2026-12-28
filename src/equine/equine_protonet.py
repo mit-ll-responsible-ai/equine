@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import inspect
 import math
@@ -52,6 +53,7 @@ from .utils import (
     _freeze_as_saved,
     _frozen_parameters,
     _get_shuffle_idxs_by_class,
+    _in_float64,
     _initial_temperature,
     _input_to_model,
     _label_mask,
@@ -553,17 +555,10 @@ class Protonet(torch.nn.Module):
         ``nn.Module._apply``, extended to the support, its embeddings, the prototypes and the covariances.
 
         ``to``, ``cpu``, ``cuda`` and the dtype casts call it. Moving the model moves
-        every tensor the Protonet keeps and updates its ``device`` (see
-        ``equine._apply_to_stored_tensors``). When a FULL ``covariance`` is float16 or
-        bfloat16 before ``fn``, the Protonet records that dtype as
-        ``_covariances_rounded_to`` unless it already holds a record;
-        ``compute_distance`` refuses FULL covariances while the record is held, and
-        ``update_support`` removes it. It casts in ``_cast_keeping_fit``.
+        every tensor the Protonet keeps and updates its ``device``; a FULL
+        ``covariance`` stays in float64 (see ``equine._apply_to_stored_tensors``). It
+        casts in ``_cast_keeping_fit``.
         """
-        cov = self.__dict__.get("covariance")
-        if isinstance(cov, torch.Tensor) and cov.dim() == 3:
-            if cov.dtype in (torch.float16, torch.bfloat16):
-                self.__dict__.setdefault("_covariances_rounded_to", cov.dtype)
         with self._cast_keeping_fit():
             super()._apply(fn, recurse)
             _apply_to_stored_tensors(self, fn, recurse)
@@ -684,16 +679,6 @@ class Protonet(torch.nn.Module):
         """
         return torch.stack([e.mean(dim=0) for e in self.support_embeddings.values()])
 
-    def _working_dtype(self) -> torch.dtype:
-        """
-        The dtype the covariances are built in: the one that the support embeddings'
-        dtype and float32 promote to, or the default dtype without a support.
-        """
-        embeddings = next(iter(self.support_embeddings.values()), None)
-        if embeddings is None:
-            return torch.get_default_dtype()
-        return torch.promote_types(embeddings.dtype, torch.float32)
-
     @icontract.require(lambda self: len(self.support_embeddings) > 0)
     def compute_covariance(self, cov_type: CovType) -> torch.Tensor:
         """
@@ -732,6 +717,10 @@ class Protonet(torch.nn.Module):
         """
         Select the appropriate covariance matrix type based on cov_type.
 
+        A FULL covariance is float64, on the CPU for a model on MPS (which has no
+        float64); the others are in the dtype that the embedding's and float32 promote
+        to, on the model's device.
+
         Parameters
         ----------
         cov_type : CovType
@@ -760,17 +749,12 @@ class Protonet(torch.nn.Module):
                 f"A {cov_type.value!r} covariance needs at least 2 examples per "
                 f"class; got {embedding.shape[0]}."
             )
-        embedding = embedding.to(torch.promote_types(embedding.dtype, torch.float32))
         if cov_type == CovType.FULL:
-            class_covariance = torch.cov(embedding.T)
-        elif cov_type == CovType.DIAGONAL:
-            class_covariance = torch.var(embedding, dim=0)
-        else:
-            class_covariance = torch.ones(
-                self.emb_out_dim, dtype=self._working_dtype(), device=self.device
-            )
-
-        return class_covariance
+            return torch.atleast_2d(torch.cov(_in_float64(embedding).T))
+        embedding = embedding.to(torch.promote_types(embedding.dtype, torch.float32))
+        if cov_type == CovType.DIAGONAL:
+            return torch.var(embedding, dim=0)
+        return torch.ones(self.emb_out_dim, dtype=embedding.dtype, device=self.device)
 
     def regularize_covariance(
         self,
@@ -805,37 +789,29 @@ class Protonet(torch.nn.Module):
             Python runs with ``-O``.
         """
         _require_cov_type(cov_type)
-        like = {"dtype": self._working_dtype(), "device": self.device}
-        if cov_type == CovType.FULL:
-            regularization = torch.diag(
-                self.epsilon * torch.ones(self.emb_out_dim, **like)
-            )
-        elif cov_type == CovType.DIAGONAL:
-            regularization = self.epsilon * torch.ones(self.emb_out_dim, **like)
-        else:
-            regularization = torch.zeros(self.emb_out_dim, **like)
 
-        if cov_reg_type == "shared":
-            if cov_type != CovType.FULL and cov_type != CovType.DIAGONAL:
-                return class_cov_dict
+        def plus_epsilon(cov: torch.Tensor) -> torch.Tensor:
+            if cov_type == CovType.FULL:
+                eye = torch.eye(len(cov), dtype=cov.dtype, device=cov.device)
+                return cov + self.epsilon * eye
+            return cov + self.epsilon
 
+        if cov_type == CovType.UNIT:
+            _require_cov_reg_type(cov_reg_type)
+        elif cov_reg_type == "shared":
             shared_covariance = self.compute_shared_covariance(class_cov_dict, cov_type)
 
             for label in self.support_embeddings:
                 num_class_support = self.support_embeddings[label].shape[0]
                 lamb = num_class_support / (num_class_support + 1)
 
-                class_cov_dict[label] = (
-                    lamb * class_cov_dict[label]
-                    + (1 - lamb) * shared_covariance
-                    + regularization
+                class_cov_dict[label] = plus_epsilon(
+                    lamb * class_cov_dict[label] + (1 - lamb) * shared_covariance
                 )
 
         elif cov_reg_type == "epsilon":
             for label in class_cov_dict.keys():
-                class_cov_dict[label] = (
-                    class_cov_dict[label].to(self.device) + regularization
-                )
+                class_cov_dict[label] = plus_epsilon(class_cov_dict[label])
         else:
             _require_cov_reg_type(cov_reg_type)
 
@@ -883,11 +859,7 @@ class Protonet(torch.nn.Module):
             than there are classes (``N - K < 1``), as for an empty
             ``class_cov_dict`` or classes of one support embedding each.
         """
-        if cov_type == CovType.FULL:
-            shape = (self.emb_out_dim, self.emb_out_dim)
-        elif cov_type == CovType.DIAGONAL:
-            shape = (self.emb_out_dim,)
-        else:
+        if cov_type not in (CovType.DIAGONAL, CovType.FULL):
             shown = (
                 f"CovType.{cov_type.name}"
                 if isinstance(cov_type, CovType)
@@ -914,17 +886,8 @@ class Protonet(torch.nn.Module):
                 f"{list(self.support_embeddings)}."
             )
 
-        shared_covariance = torch.zeros(
-            shape, dtype=self._working_dtype(), device=self.device
-        )
-        total_support = 0
-        for label, class_covariance in class_cov_dict.items():
-            num_class_support = self.support_embeddings[label].shape[0]
-            total_support += num_class_support
-            shared_covariance = (
-                shared_covariance + (num_class_support - 1) * class_covariance
-            )
-
+        counts = [len(self.support_embeddings[label]) for label in class_cov_dict]
+        total_support = sum(counts)
         if total_support - len(class_cov_dict) < 1:
             raise ValueError(
                 "compute_shared_covariance divides by the number of support examples "
@@ -933,7 +896,9 @@ class Protonet(torch.nn.Module):
                 "covariances of classes with at least 2 support examples."
             )
 
-        return shared_covariance / (total_support - len(class_cov_dict))
+        weighted = [(n - 1) * cov for n, cov in zip(counts, class_cov_dict.values())]
+        pooled = functools.reduce(torch.add, weighted)
+        return pooled / (total_support - len(class_cov_dict))
 
     @icontract.require(lambda X_embed, mu: X_embed.shape[-1] == mu.shape[-1])
     def compute_distance(
@@ -946,6 +911,10 @@ class Protonet(torch.nn.Module):
     ) -> torch.Tensor:
         """
         Method to compute the distances to class prototypes for the given embeddings.
+
+        A full covariance is factored in float64, on any device; the distances are in
+        the dtype that ``X_embed``'s, ``mu``'s and float32 promote to, on
+        ``X_embed``'s device.
 
         Parameters
         ----------
@@ -967,60 +936,44 @@ class Protonet(torch.nn.Module):
         Raises
         ------
         ValueError
-            If ``cov`` is a float16 or bfloat16 full covariance (as after casting a
-            fitted model), or a full one while the model records that a cast rounded
-            its covariances to float16 or bfloat16 (see ``_apply``), or holds a NaN or
-            infinite value, or a distance is NaN or infinite: the embeddings or the
-            prototypes hold a NaN or infinite value, or lie too far apart for the
-            distances' dtype, or a diagonal variance is 0 or below; or if a full
-            ``cov`` is on another device than ``X_embed``. When ``cov`` or a distance
-            holds a NaN or infinite value, a parameter of the embedding model that
-            requires grad and holds one is named first.
+            If ``cov`` holds a NaN or infinite value, or a distance is NaN or
+            infinite: the embeddings or the prototypes hold a NaN or infinite value,
+            or lie too far apart for the distances' dtype, or a diagonal variance is 0
+            or below. A parameter of the embedding model that requires grad and holds
+            a NaN or infinite value is named first.
         torch.linalg.LinAlgError
             If a full covariance does not factor with the largest jitter (see
             ``utils._cholesky_with_jitter``).
         """
         half = cov.dtype in (torch.float16, torch.bfloat16)
-        if half and len(cov.shape) == 3:
-            raise ValueError(
-                f"The covariances are {cov.dtype}, as after casting a fitted model, "
-                f"and a full covariance cannot be factored in {cov.dtype}; "
-                f"{_REFIT_AFTER_CAST}."
-            )
-        rounded = self.__dict__.get("_covariances_rounded_to")
-        if rounded is not None and len(cov.shape) == 3:
-            raise ValueError(
-                f"The covariances were rounded to {rounded} by a cast of the fitted "
-                "model, and a full covariance is not used until it is rebuilt; "
-                f"{_REFIT_AFTER_CAST}."
-            )
-        if len(cov.shape) == 3:
-            _require_one_device(X_embed, cov, "X_embed", "cov")
+        full = cov.dim() == 3
         _queries = torch.unsqueeze(X_embed, 1)  # examples x 1 x dimension
         dtype = torch.promote_types(
-            torch.promote_types(mu.dtype, X_embed.dtype), cov.dtype
+            torch.promote_types(mu.dtype, X_embed.dtype),
+            torch.float32 if full else cov.dtype,
         )
         diff = torch.sub(mu.to(dtype), _queries.to(dtype))
 
-        if len(cov.shape) == 2:  # (diagonal covariance)
+        if not full:  # (diagonal covariance)
             # examples x classes x dimension
             sq_diff = diff**2
             dist = torch.div(sq_diff.to(self.device), cov.to(self.device))
             dist = torch.sum(dist, dim=2)  # examples x classes
             dist = dist.squeeze(dim=1)
             dist = torch.sqrt(dist + self.epsilon)  # examples x classes
-        else:  # len(cov.shape) == 3: (full covariance)
+        else:
             diff = diff.permute(1, 2, 0)  # classes x dimension x examples
             try:
-                factor = _cholesky_with_jitter(cov)
+                factor = _cholesky_with_jitter(_in_float64(cov))
             except torch.linalg.LinAlgError:  # type: ignore
                 self._require_finite_covariance(cov)
                 raise
+            factor = factor.to(dtype).to(diff.device)
             dist = _mahalanobis_from_factor(diff, factor)
             dist = torch.sqrt(dist.permute(1, 0) + self.epsilon)  # examples x classes
             dist = dist.squeeze(dim=1)
         finite = torch.isfinite(dist).all()
-        if len(cov.shape) == 2:
+        if not full:
             finite = finite & torch.isfinite(cov).all()
         if not bool(finite):
             _require_finite_embedding_parameters(self.embedding_model)
@@ -1047,7 +1000,7 @@ class Protonet(torch.nn.Module):
                     "without NaN or infinite values and with embeddings within the "
                     f"range of {cov.dtype}."
                 )
-            if len(cov.shape) == 2 and not bool((cov > 0).all()):
+            if not full and not bool((cov > 0).all()):
                 cause = (
                     "a variance of the covariances is 0 or below, as with an epsilon of "
                     "0 or below and a class whose support embeddings are all equal "
@@ -1075,12 +1028,13 @@ class Protonet(torch.nn.Module):
         if bool(torch.isfinite(cov).all()):
             return
         _require_finite_embedding_parameters(self.embedding_model)
-        working = self._working_dtype()
+        working = torch.promote_types(cov.dtype, torch.float32)
         wider = " or cast the model to float64 (moving a model on MPS to the CPU first)"
+        overflow = ", or a cast of the fitted model overflowed them"
         raise ValueError(
             f"The {cov.dtype} covariances hold NaN or infinite values: the support "
             "embeddings hold NaN or infinite values or lie too far apart for "
-            f"{cov.dtype}, or a cast of the fitted model overflowed them. Call "
+            f"{cov.dtype}{'' if cov.dim() == 3 else overflow}. Call "
             "update_support or train_model, which rebuild the covariances from the "
             f"model's embeddings in {working}, with support examples without NaN or "
             f"infinite values; if they lie too far apart for {working}, first scale "
@@ -1132,10 +1086,7 @@ class Protonet(torch.nn.Module):
             examples are shaped unlike the support examples or of another dtype; the
             embedding model does not embed ``X`` to one row per example; the
             embeddings of ``X`` or their distances to the prototypes hold a NaN or
-            infinite value; or the covariance holds a NaN or infinite value or is a
-            float16 or bfloat16 FULL one, as after casting a fitted model, or a FULL
-            one a cast of the fitted model rounded to float16 or bfloat16 (see
-            ``compute_distance``).
+            infinite value; or the covariance holds one (see ``compute_distance``).
         torch.linalg.LinAlgError
             If a FULL covariance does not factor (see ``compute_distance``).
         """
@@ -1165,10 +1116,7 @@ class Protonet(torch.nn.Module):
             examples are shaped unlike the support examples or of another dtype; the
             embedding model does not embed ``X`` to one row per example; the
             embeddings of ``X`` or their distances to the prototypes hold a NaN or
-            infinite value; or the covariance holds a NaN or infinite value or is a
-            float16 or bfloat16 FULL one, as after casting a fitted model, or a FULL
-            one a cast of the fitted model rounded to float16 or bfloat16 (see
-            ``compute_distance``).
+            infinite value; or the covariance holds one (see ``compute_distance``).
         torch.linalg.LinAlgError
             If a FULL covariance does not factor (see ``compute_distance``).
         """
@@ -1203,8 +1151,7 @@ class Protonet(torch.nn.Module):
         The global moments of the support embeddings (used for the OOD score)
         are computed whatever mode the caller left the model in (via
         ``train()``/``eval()``). The covariance type depends on the
-        mode: ``pred_cov_type`` in eval mode, ``cov_type`` in training mode. It
-        removes the record of covariances a cast rounded (see ``_apply``), and sets
+        mode: ``pred_cov_type`` in eval mode, ``cov_type`` in training mode. It sets
         ``_fitted_weights`` to ``_weights_fingerprint()`` in eval mode, None otherwise.
 
         In eval mode, a class of 2**15 examples or more is embedded in chunks of
@@ -1262,7 +1209,6 @@ class Protonet(torch.nn.Module):
             self.covariance: torch.Tensor = self.compute_covariance(
                 cov_type=self.cov_type if self.training else self.pred_cov_type
             )
-        self.__dict__.pop("_covariances_rounded_to", None)
         self._fitted_weights = None if self.training else self._weights_fingerprint()
 
     @icontract.require(lambda self: len(self.support_embeddings) > 0)
@@ -1703,9 +1649,8 @@ class EquineProtonet(Equine):
             If ``X`` is empty, the model's support holds fewer than 2 classes, a
             setting was assigned after the fit (see ``__init__``), the embeddings
             of ``X`` or their distances to the prototypes hold a NaN or infinite value,
-            or the ``pred_cov_type`` covariances hold one or, FULL, are float16 or
-            bfloat16, as after casting a fitted model, or were rounded to either by a
-            cast of the fitted model (see ``Protonet.compute_distance``).
+            or the ``pred_cov_type`` covariances hold one (see
+            ``Protonet.compute_distance``).
             If ``X`` is float64 on MPS and the embedding model has no parameters,
             or is input the model cannot use (see ``Equine``).
             With ``use_temperature``, if the temperature is not a floating-point
@@ -2080,12 +2025,11 @@ class EquineProtonet(Equine):
             the model cannot use (see ``Equine``), ``calib_y`` is not 1-D or holds a
             label that is not in the support, the embeddings of ``calib_x`` or their
             distances to the prototypes hold a NaN or infinite value, or the
-            ``pred_cov_type`` covariances hold one or, FULL, are float16 or bfloat16, as
-            after casting a fitted model, or were rounded to either by a cast of the
-            fitted model (see ``Protonet.compute_distance``); if ``calib_x`` is float64
-            on MPS and the embedding model has no parameters; or if the temperature is
-            not a floating-point tensor of shape (1,) holding a finite value above 0
-            (see ``utils._checked_temperature``). The model stays as it was.
+            ``pred_cov_type`` covariances hold one (see
+            ``Protonet.compute_distance``); if ``calib_x`` is float64 on MPS and the
+            embedding model has no parameters; or if the temperature is not a
+            floating-point tensor of shape (1,) holding a finite value above 0 (see
+            ``utils._checked_temperature``). The model stays as it was.
         torch.linalg.LinAlgError
             If a FULL covariance does not factor (see ``Protonet.compute_distance``).
 
@@ -2446,9 +2390,7 @@ class EquineProtonet(Equine):
             their distances to the prototypes hold a NaN or infinite value, a
             support label has no outlier-score KDE, or a covariance it reads (of
             ``pred_cov_type``, and of the support with ``relative_mahal``) holds a
-            NaN or infinite value or is a float16 or bfloat16 FULL one, as after
-            casting a fitted model, or a FULL one a cast of the fitted model rounded
-            to float16 or bfloat16 (see ``Protonet.compute_distance``).
+            NaN or infinite value (see ``Protonet.compute_distance``).
             If ``X`` is float64 on MPS and the embedding model has no parameters,
             or is input the model cannot use (see ``Equine``).
             With ``use_temperature``, as ``forward`` refuses the temperature.

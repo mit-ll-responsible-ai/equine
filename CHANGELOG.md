@@ -213,25 +213,19 @@
   otherwise becomes that device's name (`"mps:0"` after `model.to("mps")` from
   the CPU, `"cpu"` after `cpu()` or `float()` on a model unpickled onto the CPU
   from a CUDA host). A dtype cast of a fitted `EquineProtonet` casts its
-  covariances too, so a model cast to float16 or bfloat16 computes its
-  distances and returns its probabilities in that dtype. Its `predict` raises
-  `ValueError` when its `pred_cov_type` is FULL (as do `forward` and
-  `calibrate_temperature`), also after a later cast back to float32 or a move to
-  another device, when a float16 squared distance overflows, or when the
+  UNIT and DIAGONAL covariances too, so a model cast to float16 or bfloat16
+  computes its distances and returns its probabilities in that dtype. FULL
+  covariances stay in float64 (see Fixed), and the distances and probabilities
+  of a half-precision model with them are float32. `predict` raises
+  `ValueError` when a float16 squared distance overflows, or when the
   cast overflowed a covariance (a variance above a narrower dtype's largest
   value, 65504 in float16, also after casting back to float32), naming the
   repair: `update_support` after the cast, which rebuilds the covariances
-  from the cast model's embeddings (`train_model` rebuilds them too). Over
-  1,000 random models (a random `Linear` embedding) with a FULL
-  `pred_cov_type` per dtype (CPU and MPS), every model cast to float16 or
-  bfloat16 and back to float32 raises it; after
-  `update_support` with its own support, its probabilities lie at most
-  0.020 (float16) or 0.058 (bfloat16) from the float32 model's, and up to
-  0.0033 or 0.014 at the 99th percentile, against at most 0.13 or 0.46, and
-  up to 0.026 or 0.21 at the 99th percentile, for a model fitted in that
-  dtype. EQUINE 0.1.8 kept the covariances in their dtype through a cast and
+  from the cast model's embeddings (`train_model` rebuilds them too).
+  EQUINE 0.1.8 kept the covariances in their dtype through a cast and
   predicted with DIAGONAL class and OOD covariances whatever its
-  `cov_type`: on the same models with `cov_type=CovType.FULL`, a cast to
+  `cov_type`: on 1,000 random models (a random `Linear` embedding) per dtype
+  with `cov_type=CovType.FULL`, a cast to
   float16 or bfloat16 and back to float32, which rounded the embedding
   model's weights, moved probabilities by at most 0.0056 (float16) or 0.022
   (bfloat16), and a model whose weights and inputs float16 holds exactly
@@ -598,10 +592,8 @@
   embeddings and predictions equal those of one pass up to rounding (the same
   bits on the CPU on macOS in the cases measured; on Linux x86-64 with MKL, a
   model with a class of 40,000 examples predicted the same bits with DIAGONAL
-  covariances and, with FULL ones, probabilities within 4.8e-7 and OOD scores
-  within 7.4e-5 of one pass, which itself moves them by up to 3.4e-6 and
-  2.1e-4 between 1 and 8 threads there; on MPS, the support embeddings of
-  some class sizes differ by rounding).
+  covariances; on MPS, the support embeddings of some class sizes differ by
+  rounding).
 - **Type annotations.** `load` on `Equine`, `EquineGP` and `EquineProtonet`
   is annotated to return `Self`, so a type checker reads
   `EquineProtonet.load(path)` as an `EquineProtonet` and `EquineGP.load(path)`
@@ -774,10 +766,8 @@
   `dataset` in `EquineProtonet.train_model` and, with `vis_support`, in
   `EquineGP.train_model` (before the first epoch), and `support_y` in both
   `update_support` methods. So do `x` and `cov` on two devices in
-  `mahalanobis_distance_nosq`, and a full `cov` on another device than
-  `X_embed` in `Protonet.compute_distance`, which `predict` calls with a FULL
-  `pred_cov_type`; with torch 2.14.1 on MPS, the triangular
-  solve both use ends the process with a segmentation fault when given tensors
+  `mahalanobis_distance_nosq`; with torch 2.14.1 on MPS, the triangular
+  solve it uses ends the process with a segmentation fault when given tensors
   on two devices. EQUINE 0.1.8 raised torch's `RuntimeError` for each
   (`EquineGP.train_model` after training). Labels
   on the CPU index examples on any device. `generate_support` also
@@ -868,12 +858,23 @@
   own dtype. EQUINE 0.1.8 raised `RuntimeError: expected m1 and m2 to have the
   same dtype` at the first batch. A float64 embedding's output is rounded to a
   float32 head's dtype; `model.double()` computes in float64 throughout.
-- An `EquineProtonet` builds its covariances (each class's UNIT, DIAGONAL or
-  FULL covariance, the global DIAGONAL covariance, the epsilon regularization
-  and the pooled `"shared"` covariance) in the dtype that its support
-  embeddings' dtype and float32 promote to, not in the default dtype, and
-  computes its distances in the dtype that the embeddings and the covariance
-  promote to.
+- An `EquineProtonet` builds and factors its FULL covariances in float64 (on
+  the CPU for a model on MPS, which has no float64), and casts and moves keep
+  them so. EQUINE 0.1.8 used them in training only, in the model's dtype. With
+  fewer support examples per class than embedding dimensions such a covariance
+  is nearly singular, and float32 rounding decides its distances: with float32
+  covariances, the OOD scores of one model changed by up to 0.47 when it was
+  cast from float64 to float32, and with float64 ones by less than 1e-4 (#454).
+  A cast to bfloat16 still rounds the embeddings; it changed the OOD scores of
+  the models measured by up to 0.08, or 0.21 with `cov_reg_type="epsilon"`.
+  Training with FULL takes 1.1 to 1.9 times as long per episode as with float32
+  covariances on the CPU, for embeddings of 64 to 512 dimensions, and 1.1 to 1.6
+  times on MPS.
+- An `EquineProtonet` builds its UNIT and DIAGONAL covariances (the global one
+  included) in the dtype that its support embeddings' dtype and float32 promote
+  to, not in the default dtype, and computes its distances in the dtype that the
+  embeddings and those covariances promote to, or, with FULL ones, that the
+  embeddings and float32 promote to.
   In EQUINE 0.1.8 a float32 model given its support under a float64 default
   stored float64 covariances and returned float64 probabilities; a float64
   model's epsilon was rounded through a float32 default, so a model saved under
@@ -1108,14 +1109,13 @@
   (a singular covariance that rounding leaves positive definite still gives
   very large distances), and an unbatched `(dim, dim)` covariance is
   refused. In full-covariance training, a class covariance that does not
-  factor in its dtype (float32 rounding of a rank-deficient or large
-  embedding) gets the smallest diagonal jitter, a power of ten times machine
-  epsilon times its largest variance, that lets it factor; a finite one that no
+  factor (float64 rounding of a rank-deficient, very large embedding) gets the
+  smallest diagonal jitter, a power of ten times machine epsilon times its
+  largest variance, that lets it factor; a finite one that no
   jitter up to 1e-3 of that variance lets factor (an epsilon of 0 or below with
-  a class of equal support embeddings, or a cast of the fitted model to a
-  narrower dtype that rounded it) raises `torch.linalg.LinAlgError` naming
-  those causes and the repairs: `model.epsilon` set to a positive value, and
-  `update_support` after a cast. Predictions use the jitter with a FULL
+  a class of equal support embeddings) raises `torch.linalg.LinAlgError` naming
+  that cause and the repair: `model.epsilon` set to a positive value.
+  Predictions use the jitter with a FULL
   `pred_cov_type`; with the default DIAGONAL one they are unchanged.
 - `generate_model_metrics` and `generate_model_summary` passed the true labels
   and the predictions to torchmetrics in the wrong order, so `accuracy` was

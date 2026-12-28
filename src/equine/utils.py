@@ -2688,6 +2688,11 @@ def generate_model_summary(
     return summary
 
 
+def _in_float64(x: torch.Tensor) -> torch.Tensor:
+    """``x`` in float64, on the CPU when ``x`` is on MPS, which has no float64."""
+    return (x.cpu() if x.device.type == "mps" else x).to(torch.float64)
+
+
 def _mahalanobis_from_factor(x: torch.Tensor, factor: torch.Tensor) -> torch.Tensor:
     """``x^T C^{-1} x`` per column of ``x`` (classes, dim, examples), from ``C = L L^T``."""
     return torch.sum(torch.linalg.solve_triangular(factor, x, upper=False) ** 2, dim=1)
@@ -2706,9 +2711,8 @@ def _cholesky_with_jitter(cov: torch.Tensor) -> torch.Tensor:
     ------
     torch.linalg.LinAlgError
         If a matrix does not factor with the largest jitter. The message names
-        the causes for the finite covariances ``Protonet.compute_distance`` passes
-        (an epsilon of 0 or below, or a cast of a fitted model to a narrower dtype)
-        and the repair.
+        the cause for the finite covariances ``Protonet.compute_distance`` passes
+        (an epsilon of 0 or below) and the repair.
     """
     factor, info = torch.linalg.cholesky_ex(cov)
     failed = (info != 0) | ~torch.isfinite(factor).flatten(-2).all(-1)
@@ -2729,11 +2733,8 @@ def _cholesky_with_jitter(cov: torch.Tensor) -> torch.Tensor:
         "A covariance matrix is not positive definite even with a diagonal "
         f"jitter of {eps * 10.0 ** (steps - 1):.1e} times its largest variance: it "
         "is singular or indefinite, as with an epsilon of 0 or below and a class "
-        "whose support embeddings are all equal, or after a cast of the fitted "
-        "model to a narrower dtype rounded it. With an epsilon of 0 or below, set "
-        "model.epsilon to a positive value (such as 1e-5), then call update_support "
-        "or train_model; after a cast, call update_support, which rebuilds the "
-        "covariances from the cast model's embeddings."
+        "whose support embeddings are all equal. Set model.epsilon to a positive "
+        "value (such as 1e-5), then call update_support or train_model."
     )
 
 

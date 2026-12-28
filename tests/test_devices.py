@@ -2020,27 +2020,15 @@ def test_shuffled_indexes_on_the_cpu_or_the_labels_device():
 
 def _two_device_call(case: str, device: str):
     """Run ``case`` with the tensor its name ends with on ``device`` and the others on
-    the CPU; for "predict-model-moved", the model on ``device`` and its covariance on
     the CPU."""
     if case.startswith("nosq"):
         x, cov = torch.randn(3, 4), torch.eye(3).unsqueeze(0)
         if case == "nosq-x":
             return eq.mahalanobis_distance_nosq(x.to(device), cov)
         return eq.mahalanobis_distance_nosq(x, cov.to(device))
-    full = {"cov_type": eq.CovType.FULL, "pred_cov_type": eq.CovType.FULL}
-    model, x, _ = quick_protonet(**({} if case == "predict-diagonal-cov" else full))
-    inner = model.model
-    embedded = inner.compute_embeddings(x[:5])
-    mu, cov = inner.prototypes, inner.covariance
-    if case == "compute_distance-x":
-        return inner.compute_distance(embedded.to(device), mu.to(device), cov)
-    if case == "compute_distance-cov":
-        return inner.compute_distance(embedded, mu, cov.to(device))
-    if case == "predict-model-moved":
-        model.to(device)
-        inner.covariance = inner.covariance.cpu()
-    else:
-        inner.covariance = inner.covariance.to(device)
+    full = {"pred_cov_type": eq.CovType.FULL}
+    model, x, _ = quick_protonet(**(full if case == "predict-full-cov" else {}))
+    model.model.covariance = model.model.covariance.float().to(device)
     return model.predict(x[:5])
 
 
@@ -2053,37 +2041,26 @@ except ValueError as err:
     print(err)
     sys.exit(3)
 """
-_TWO_DEVICE_CASES = {
-    "nosq-x": "x",
-    "nosq-cov": "x",
-    "compute_distance-x": "X_embed",
-    "compute_distance-cov": "X_embed",
-    "predict-cov": "X_embed",
-}
-_MPS_ONLY_CASES = {"predict-model-moved": "X_embed", "predict-diagonal-cov": None}
 
 
 @pytest.mark.parametrize(
     "case, device",
-    [pytest.param(case, "meta", id=f"{case}-meta") for case in _TWO_DEVICE_CASES]
+    [("nosq-x", "meta"), ("nosq-cov", "meta")]
     + [
-        pytest.param(case, "mps", marks=_ON_MPS, id=f"{case}-mps")
-        for case in {**_TWO_DEVICE_CASES, **_MPS_ONLY_CASES}
+        pytest.param(case, "mps", marks=_ON_MPS)
+        for case in ("nosq-x", "nosq-cov", "predict-diagonal-cov", "predict-full-cov")
     ],
 )
-def test_vectors_and_a_full_covariance_on_two_devices_are_refused(case, device):
-    """``mahalanobis_distance_nosq`` and ``Protonet.compute_distance`` with a full
-    covariance, called directly or by a FULL ``predict``, refuse vectors and a
-    covariance on two devices before reading either, naming both and the repair. A
-    DIAGONAL covariance on another device is used. On meta the call runs here; on MPS
-    in a child process, whose exit status shows a crash (-11 for SIGSEGV)."""
-    other = {**_TWO_DEVICE_CASES, **_MPS_ONLY_CASES}[case]
-    cov_on, other_on = str(torch.empty(0, device=device).device), "cpu"
-    if case.endswith(("-x", "model-moved")):
-        cov_on, other_on = other_on, cov_on
+def test_vectors_and_a_covariance_on_two_devices(case, device):
+    """``mahalanobis_distance_nosq`` refuses vectors and a covariance on two devices
+    before reading either, naming both and the repair; ``predict`` uses a DIAGONAL or
+    FULL covariance on another device. On meta the call runs here; on MPS in a child
+    process, whose exit status shows a crash (-11 for SIGSEGV)."""
+    cov_on, x_on = str(torch.empty(0, device=device).device), "cpu"
+    if case == "nosq-x":
+        cov_on, x_on = x_on, cov_on
     message = (
-        f"cov ({cov_on}) and {other} ({other_on}) are on different devices; put cov "
-        f"on {other_on}."
+        f"cov ({cov_on}) and x ({x_on}) are on different devices; put cov on {x_on}."
     )
     if device == "meta":
         with pytest.raises(ValueError, match=re.escape(message)):
@@ -2095,12 +2072,11 @@ def test_vectors_and_a_full_covariance_on_two_devices_are_refused(case, device):
         capture_output=True,
         text=True,
     )
-    expected = 0 if other is None else 3
-    assert child.returncode == expected, (
+    refused = case.startswith("nosq")
+    assert child.returncode == (3 if refused else 0), (
         f"exit {child.returncode}: {child.stderr[-800:]}"
     )
-    if other is not None:
-        assert child.stdout.strip() == message
+    assert child.stdout.strip() == (message if refused else "")
 
 
 @pytest.mark.parametrize("device", devices())

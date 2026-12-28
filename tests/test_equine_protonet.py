@@ -19,6 +19,7 @@ import torch
 from beartype.roar import BeartypeCallHintParamViolation
 from builders import quick_protonet
 from conftest import (
+    HAS_MPS,
     LABEL_KINDS,
     BasicEmbeddingModel,
     assert_model_unchanged,
@@ -664,80 +665,113 @@ def _assert_refit_predicts_as_fitted_in(
     assert torch.equal(out.ood_scores, reference.ood_scores)
 
 
-@pytest.mark.parametrize("device", available_devices())
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=str)
-def test_a_full_protonet_cast_after_fitting_names_the_refit(device, dtype) -> None:
-    """A Protonet with a FULL class covariance, given its support in float32 and cast
-    to float16 or bfloat16, refuses to predict with a ValueError naming its
-    half-precision covariances and update_support after casting; given its own
-    support again by update_support, it predicts as a model cast before it was given
-    that support."""
-    model, calib_x, calib_y = _cast_after_fitting(device, dtype, 1.0, **_FULL)
-    queries, _ = _spread_classes(1.0, 5, seed=2)
-    cause = re.escape(f"The covariances are {dtype}, as after casting a fitted model")
-    with pytest.raises(ValueError, match=f"^{cause}.*{_REFIT_AFTER_CAST}\\.$"):
-        model.predict(queries.to(dtype))
-    _assert_refit_predicts_as_fitted_in(
-        dtype, model, calib_x, calib_y, queries, **_FULL
-    )
-
-
-@pytest.mark.parametrize("device", available_devices())
-@pytest.mark.parametrize(
-    "dtype, std",
-    [
-        pytest.param(torch.float16, 1.0, id="float16-full"),
-        pytest.param(torch.bfloat16, 1.0, id="bfloat16-full"),
-        pytest.param(torch.float16, 1000.0, id="float16-full-overflow"),
-    ],
-)
-def test_a_full_protonet_cast_to_half_and_back_names_the_refit(
-    device, dtype, std
-) -> None:
-    """A Protonet with a FULL class covariance, given its support in float32 and cast
-    to float16 or bfloat16 and back to float32, holds float32 covariances rounded to
-    the half dtype (overflowed to infinity in float16 at standard deviation 1000).
-    It refuses to predict with a ValueError naming the rounding and
-    update_support after casting, and so does a deep copy moved to the CPU and cast to
-    float64; an update_support that raises leaves it refusing. Given its own support
-    again by update_support, it predicts as a float32 model given that support."""
-    model, calib_x, calib_y = _cast_after_fitting(device, dtype, std, **_FULL)
-    model.float()
-    queries, _ = _spread_classes(std, 5, seed=2)
-    cause = re.escape(
-        f"The covariances were rounded to {dtype} by a cast of the fitted model"
-    )
-    refused = f"^{cause}.*{_REFIT_AFTER_CAST}\\.$"
-    with pytest.raises(ValueError, match=refused):
-        model.predict(queries)
-    with pytest.raises(ValueError, match=refused):
-        copy.deepcopy(model).cpu().double().predict(queries.double())
-    support_x, support_y = _support_rows(model)
-    nan_calib_x = calib_x.clone()
-    nan_calib_x[0, 0] = float("nan")
-    with pytest.raises(ValueError, match="the embeddings of calib_x"):
-        model.update_support(support_x, support_y, calib_x=nan_calib_x, calib_y=calib_y)
-    with pytest.raises(ValueError, match=refused):
-        model.predict(queries)
-    _assert_refit_predicts_as_fitted_in(
-        torch.float32, model, calib_x, calib_y, queries, **_FULL
-    )
-
-
-@pytest.mark.parametrize("device", available_devices())
-def test_train_model_rebuilds_the_covariances_a_cast_rounded(device) -> None:
-    """A FULL Protonet given its support in float32 and cast to float16 and back to
-    float32 refuses to predict until train_model with one episode rebuilds its
-    covariances; it then predicts finite values."""
-    model, _, _ = _cast_after_fitting(device, torch.float16, 1.0, **_FULL)
-    model.float()
-    x, y = _spread_classes(1.0, 40, seed=1)
-    with pytest.raises(ValueError, match=re.escape("rounded to torch.float16")):
-        model.predict(x[:5])
+def _nearly_singular_full(
+    dtype: torch.dtype, device: str, cov_reg_type: str
+) -> tuple[eq.EquineProtonet, torch.Tensor]:
+    """A Protonet predicting with FULL covariances of 24 dimensions, given 16 examples
+    of each of 2 classes in ``dtype`` on ``device``; with 200 queries."""
+    gen = torch.Generator().manual_seed(0)
+    y = torch.arange(232) % 2
+    centers = 2 * torch.randn(2, 20, generator=gen)
+    x = 30 * (centers[y] + torch.randn(232, 20, generator=gen))
     torch.manual_seed(0)
-    model.train_model(torch.utils.data.TensorDataset(x, y), 1)
-    out = model.predict(x[:5])
-    assert torch.isfinite(out.classes).all() and torch.isfinite(out.ood_scores).all()
+    model = eq.EquineProtonet(
+        eq.MLP(20, [32], 24),
+        24,
+        pred_cov_type=eq.CovType.FULL,
+        cov_reg_type=cov_reg_type,
+        device=device,
+    ).to(dtype)
+    model.update_support(x[:32].to(dtype), y[:32], calib_frac=0.5)
+    return model, x[32:]
+
+
+def _assert_predicts_as(model, reference, queries, atol) -> None:
+    outputs = [m.predict(queries) for m in (model, reference)]
+    for field in ("classes", "ood_scores"):
+        got, expected = (getattr(o, field).cpu().double() for o in outputs)
+        torch.testing.assert_close(got, expected, rtol=0, atol=atol)
+
+
+@pytest.mark.parametrize("device", available_devices())
+@pytest.mark.parametrize("cov_reg_type", ["shared", "epsilon"])
+def test_a_full_fit_on_few_examples_is_the_same_in_float32_and_float64(
+    tmp_path, device, cov_reg_type
+) -> None:
+    """A Protonet whose FULL covariances have more dimensions than a class has support
+    examples, fitted in float32 on ``device``, predicts within 1e-3 of the same fit in
+    float64 on the CPU, and so does its file loaded on the CPU."""
+    reference, queries = _nearly_singular_full(torch.float64, "cpu", cov_reg_type)
+    model, _ = _nearly_singular_full(torch.float32, device, cov_reg_type)
+    _assert_predicts_as(model, reference, queries, 1e-3)
+    model.save(str(tmp_path / "m.eq"))
+    loaded = eq.EquineProtonet.load(str(tmp_path / "m.eq"), device="cpu")
+    _assert_predicts_as(loaded, reference, queries, 1e-3)
+
+
+_CASTS_AND_MOVES = {
+    "float32": lambda model: model.float(),
+    "float64": lambda model: model.cpu().double(),
+    "float16": lambda model: model.half(),
+    "bfloat16": lambda model: model.bfloat16(),
+    "cpu": lambda model: model.cpu(),
+    "copy": copy.deepcopy,
+    "pickle": lambda model: pickle.loads(pickle.dumps(model)),
+} | ({"mps": lambda model: model.float().to("mps")} if HAS_MPS else {})
+
+
+@given(
+    changes=st.lists(st.sampled_from(list(_CASTS_AND_MOVES)), min_size=1, max_size=5),
+    cov_reg_type=st.sampled_from(["shared", "epsilon"]),
+)
+@settings(deadline=None, max_examples=30)
+def test_casts_and_moves_keep_a_full_covariance(changes, cov_reg_type) -> None:
+    """No sequence of casts, moves, copies and pickles changes a bit of a fitted
+    Protonet's FULL covariances. It then predicts within 1e-3 of the fitted model, or
+    within 0.05 after a cast to float16 and 0.3 after one to bfloat16, which round the
+    weights of its embedding model."""
+    fitted, queries = _nearly_singular_full(torch.float32, "cpu", cov_reg_type)
+    model = copy.deepcopy(fitted)
+    for change in changes:
+        model = _CASTS_AND_MOVES[change](model)
+    assert torch.equal(model.model.covariance.cpu(), fitted.model.covariance)
+    atol = 0.3 if "bfloat16" in changes else 0.05 if "float16" in changes else 1e-3
+    _assert_predicts_as(model, fitted, queries, atol)
+
+
+@pytest.mark.parametrize("device", available_devices())
+def test_a_full_distance_has_the_float64_gradient_in_float32(device) -> None:
+    """The gradient of the distances to 2 classes with FULL covariances of more
+    dimensions than support examples, computed from float32 embeddings on ``device``,
+    lies within 1% of the one from float64 embeddings on the CPU."""
+    gen = torch.Generator().manual_seed(0)
+    rows = 30 * torch.randn(2, 16, 24, generator=gen, dtype=torch.float64)
+    gradients = []
+    for dtype, on in ((torch.float64, "cpu"), (torch.float32, device)):
+        proto = Protonet(torch.nn.Identity(), 24, eq.CovType.FULL, "epsilon", 1e-5)
+        embedded = rows.to(dtype).to(on).requires_grad_()
+        proto.support_embeddings = OrderedDict(enumerate(embedded))
+        cov = proto.compute_covariance(eq.CovType.FULL)
+        distances = proto.compute_distance(
+            embedded.flatten(0, 1), proto.compute_prototypes(), cov
+        )
+        assert (distances.dtype, distances.device) == (dtype, embedded.device)
+        (gradient,) = torch.autograd.grad(distances.sum(), embedded)
+        gradients.append(gradient.cpu().double())
+    expected, got = gradients
+    assert (got - expected).norm() <= 1e-2 * expected.norm()
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_compute_distance_takes_a_full_covariance_of_any_dtype(dtype) -> None:
+    """``compute_distance`` gives the same float32 distances for a full covariance in
+    float64 and in a narrower dtype that holds it exactly."""
+    proto = Protonet(torch.nn.Identity(), 3, eq.CovType.FULL, "epsilon", 1e-5)
+    cov = torch.tensor([[[2.0, 1.0, 0.0], [1.0, 3.0, 0.5], [0.0, 0.5, 1.0]]]).double()
+    x, mu = torch.randn(5, 3), torch.ones(1, 3)
+    distances = proto.compute_distance(x, mu, cov.to(dtype))
+    assert distances.dtype == torch.float32
+    assert torch.equal(distances, proto.compute_distance(x, mu, cov))
 
 
 @pytest.mark.parametrize("device", available_devices())
@@ -878,8 +912,8 @@ def test_a_query_too_far_from_the_prototypes_is_refused_naming_repairs_that_work
 
 _NOT_FINITE_COVARIANCE = (
     r"^The torch\.\w+ covariances hold NaN or infinite values: the support "
-    r"embeddings hold NaN or infinite values or lie too far apart for torch\.\w+, "
-    r"or a cast of the fitted model overflowed them\. Call update_support or "
+    r"embeddings hold NaN or infinite values or lie too far apart for torch\.\w+"
+    r"(, or a cast of the fitted model overflowed them)?\. Call update_support or "
     r"train_model, which rebuild the covariances from the model's embeddings in "
     r"torch\.\w+, with support examples without NaN or infinite values; if they lie "
     r"too far apart for torch\.\w+, first scale them to a smaller range( or cast the "
@@ -1018,15 +1052,17 @@ def test_a_covariance_its_dtype_does_not_hold_is_refused_naming_the_repair(
     scores are within 1e-12 of the reference's."""
     if device == "mps" and case in _FITS_IN_FLOAT64:
         pytest.skip("the scenario fits in float64, which MPS does not hold")
-    if case.startswith("float16-cast") and cov_type == eq.CovType.FULL:
-        pytest.skip("a FULL covariance a float16 cast rounded is refused as rounded")
     model, refused, repair, queries, expected = _COVARIANCE_SCENARIOS[case](
         device, cov_type
     )
     with pytest.raises(ValueError, match=_NOT_FINITE_COVARIANCE) as err:
         refused()
     offered = "cast the model to float64" in str(err.value)
-    assert offered == (case != "float64-fit-scaled")
+    in_float64 = "The torch.float64 covariances" in str(err.value)
+    assert offered == (not in_float64)
+    full = cov_type == eq.CovType.FULL and in_float64
+    assert ("a cast of the fitted model" in str(err.value)) == (not full)
+    assert "embeddings in torch.float16" not in str(err.value)
     repair()
     out = model.predict(queries)
     assert torch.isfinite(out.classes).all() and torch.isfinite(out.ood_scores).all()
@@ -1040,12 +1076,10 @@ def test_a_covariance_its_dtype_does_not_hold_is_refused_naming_the_repair(
 
 _NOT_POSITIVE_DEFINITE = (
     r"^A covariance matrix is not positive definite even with a diagonal jitter of "
-    r"1\.2e-04 times its largest variance: it is singular or indefinite, as with an "
-    r"epsilon of 0 or below and a class whose support embeddings are all equal, or "
-    r"after a cast of the fitted model to a narrower dtype rounded it\. With an "
-    r"epsilon of 0 or below, set model\.epsilon to a positive value \(such as 1e-5\), "
-    r"then call update_support or train_model; after a cast, call update_support, "
-    r"which rebuilds the covariances from the cast model's embeddings\.$"
+    r"2\.2e-04 times its largest variance: it is singular or indefinite, as with an "
+    r"epsilon of 0 or below and a class whose support embeddings are all equal\. Set "
+    r"model\.epsilon to a positive value \(such as 1e-5\), then call update_support or "
+    r"train_model\.$"
 )
 
 

@@ -12,6 +12,9 @@
   score OOD examples as less unusual than the test set: of 126 models trained on
   the toy and VNAT data with the default model head and `ood_distance`, the OOD
   AUROC fell below 0.5 on 54 with UNIT and on none with DIAGONAL or FULL (#349).
+  On frozen DINOv2 and CLIP embeddings of 80 CIFAR-100 classes, UNIT had an
+  accuracy 0.016 to 0.048 higher than DIAGONAL and an OOD AUROC, with the other 20
+  classes as OOD, that differed by -0.005 to 0.012 (5 class splits).
 - **`update_support(calib_x=, calib_y=)`**: an explicit calibration set for
   the outlier scores, so the whole support is kept and the split is
   reproducible. Keyword-only; both or neither. Each class takes the rows of
@@ -87,12 +90,19 @@
   value that is not `None` or a float from 1e-6 to 1e6 raises `ValueError`; one of
   another type is a type error while contracts are on (beartype's
   `BeartypeCallHintParamViolation`).
-- **`EquineGP`'s projection keeps distances.** The fixed random matrix between
-  the embedding model and the GP is orthogonal in a new model; in EQUINE 0.1.8
-  it was Gaussian, which stretched some directions far more than others (#308).
-  New models give different predictions. On VNAT the OOD AUROC of `ood_scores`
-  rises by 0.008 to 0.021 on average (15 seeds, 16-wide embeddings). A model
-  file holds the matrix, so models saved before keep their predictions.
+- **`EquineGP`'s projection is trained and starts orthogonal.** The matrix
+  between the embedding model and the GP is a parameter (#248), trained if `opt`
+  holds it; in a new model it keeps the distances between embeddings (#308). In
+  EQUINE 0.1.8 it was a fixed Gaussian matrix, which stretched some directions far
+  more than others. New models give different predictions. Against 0.1.8's matrix,
+  with the other settings equal, the accuracy on toy, VNAT, FashionMNIST and
+  synthetic data differed by -0.002 to 0.015 and the OOD AUROC of `ood_scores` by
+  -0.009 to 0.029. Against a fixed orthogonal matrix, on frozen DINOv2 and CLIP
+  embeddings of 80 CIFAR-100 classes, the accuracy was 0.010 to 0.028 higher and the
+  AUROC 0.004 to 0.058 higher with 20 other classes as OOD; with handwritten digits
+  it differed by -0.062 to 0.053. `model.model.random_matrix.requires_grad_(False)`,
+  before `opt` is built, keeps the matrix as it is. A model file holds it, so models
+  saved before keep their predictions; trained further, their matrix is trained too.
 - **`EquineOutput.variances`** (#175): `EquineGP.predict` also returns the
   predictive variance of each example's logits, at least 0, before the
   temperature. It is usually larger for examples unlike the training data,

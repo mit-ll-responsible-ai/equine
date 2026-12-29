@@ -1555,7 +1555,7 @@ def test_full_covariance_protonet_trains_on_the_device(device):
 @pytest.mark.parametrize("device", devices())
 @pytest.mark.parametrize(
     "build",
-    [quick_protonet, lambda **kwargs: quick_gp(num_epochs=10, **kwargs)],
+    [quick_protonet, lambda **kwargs: quick_gp(num_epochs=10, seed=1, **kwargs)],
     ids=["protonet", "gp"],
 )
 @pytest.mark.parametrize("dtype", [None, torch.bfloat16], ids=["float32", "bfloat16"])

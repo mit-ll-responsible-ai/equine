@@ -1373,7 +1373,10 @@ class EquineProtonet(Equine):
         pred_cov_type : CovType, optional
             Keyword-only. Covariance of the class distances at prediction time; None
             selects the module default ``PRED_COV_TYPE`` (DIAGONAL). UNIT uses Euclidean
-            distances and accepts classes with a single support example.
+            distances and accepts classes with a single support example. Over a frozen,
+            pretrained encoder it can be more accurate and better calibrated than
+            DIAGONAL. On other data, with ``relative_mahal``, it can score OOD examples
+            as less unusual than familiar ones: check its ``ood_scores`` on OOD examples.
         min_kde_samples : int, optional
             Keyword-only. None (the default) fits one outlier-score KDE per class and
             refuses a class with fewer than 2 calibration examples or with OOD distances

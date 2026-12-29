@@ -73,17 +73,20 @@
   float64 loss on) float64, and converted to floats once after the last
   episode. In 0.1.8 it returned no loss.
 - **`EquineGP(length_scale=)`**: the length scale of the GP's Gaussian kernel.
-  `None` (the default) uses `sqrt(emb_out_dim) / 2`, half the norm that the
-  projected embeddings it compares have at first. EQUINE 0.1.8 used 1, at which
-  two examples more than a few units apart look unrelated: a GP could learn its
+  `None` (the default) uses `sqrt(emb_out_dim)`, the norm that the projected
+  embeddings it compares have at first. EQUINE 0.1.8 used 1, at which two
+  examples more than a few units apart look unrelated: a GP could learn its
   training data and guess on new examples (#433). On frozen 84-wide
   FashionMNIST features its test accuracy was 0.21, and is 0.90 now. New models
-  give different predictions; `length_scale=1.0` builds 0.1.8's kernel, which
-  can separate OOD examples better on data with very few features, such as the
-  2-D toy data. A model file holds its kernel, so models saved before keep their
-  predictions, also when trained further. A value that is not `None` or a float
-  from 1e-6 to 1e6 raises `ValueError`; one of another type is a type error while
-  contracts are on (beartype's `BeartypeCallHintParamViolation`).
+  give different predictions. The default suits wide embeddings, such as those of
+  a pretrained encoder. For narrow ones a shorter length scale can separate OOD
+  examples better: `emb_out_dim**0.5 / 2` raised the OOD AUROC of `ood_scores` by
+  0.014 to 0.019 on VNAT, and `length_scale=1.0`, 0.1.8's kernel, can help on data
+  with very few features, such as the 2-D toy data. A model file holds its kernel,
+  so models saved before keep their predictions, also when trained further. A
+  value that is not `None` or a float from 1e-6 to 1e6 raises `ValueError`; one of
+  another type is a type error while contracts are on (beartype's
+  `BeartypeCallHintParamViolation`).
 - **`EquineGP`'s projection keeps distances.** The fixed random matrix between
   the embedding model and the GP is orthogonal in a new model; in EQUINE 0.1.8
   it was Gaussian, which stretched some directions far more than others (#308).

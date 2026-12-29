@@ -2343,7 +2343,7 @@ def test_a_gp_classifies_unseen_examples_at_any_embedding_width(width) -> None:
 @pytest.mark.parametrize("width", [4, 64])
 def test_the_length_scale_divides_the_random_frequencies(width) -> None:
     """A GP's frequencies are those of length scale 1 divided by ``length_scale``, by
-    default half the square root of ``emb_out_dim``."""
+    default the square root of ``emb_out_dim``."""
 
     def frequencies(**options):
         torch.manual_seed(0)
@@ -2351,7 +2351,7 @@ def test_the_length_scale_divides_the_random_frequencies(width) -> None:
 
     unit = frequencies(length_scale=1.0)
     torch.testing.assert_close(frequencies(length_scale=2.5), unit / 2.5)
-    torch.testing.assert_close(frequencies(), unit / (width**0.5 / 2))
+    torch.testing.assert_close(frequencies(), unit / width**0.5)
 
 
 def test_a_model_file_keeps_its_length_scale(tmp_path) -> None:

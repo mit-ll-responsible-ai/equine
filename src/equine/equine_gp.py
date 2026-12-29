@@ -187,7 +187,7 @@ class _RandomFourierFeatures(torch.nn.Module):
             The scaling factor for the random Fourier features.
         length_scale : float, optional
             The length scale of the Gaussian kernel that the features approximate;
-            None uses ``sqrt(in_dim) / 2``.
+            None uses ``sqrt(in_dim)``.
         """
         super().__init__()
         self.register_buffer("feature_scale", torch.tensor(feature_scale, device="cpu"))
@@ -208,7 +208,7 @@ class _RandomFourierFeatures(torch.nn.Module):
         feature_norm = torch.randn(W.shape, device="cpu") ** 2
 
         if length_scale is None:
-            length_scale = math.sqrt(in_dim) / 2
+            length_scale = math.sqrt(in_dim)
         W = W * feature_norm.sum(0).sqrt() / length_scale
         self.register_buffer("W", W)
 
@@ -957,11 +957,12 @@ class EquineGP(Equine):
         length_scale : float, optional
             Keyword-only. The length scale of the GP's Gaussian kernel, which compares
             projected embeddings with a norm of about ``sqrt(emb_out_dim)``; None uses
-            ``sqrt(emb_out_dim) / 2``. With one that is too short for the data, new
-            examples look unrelated to the training data and their predictions are
-            close to guesses; a longer one can help then, as with wide frozen
-            embeddings whose classes are hard to separate. A model file holds the
-            kernel, which ``load`` restores.
+            ``sqrt(emb_out_dim)``, which suits wide embeddings, such as those of a
+            pretrained encoder. For narrow embeddings, or classes that are easy to
+            separate, a shorter one such as ``emb_out_dim**0.5 / 2`` can separate OOD
+            examples better. With one that is too short for the data, new examples look
+            unrelated to the training data and their predictions are close to guesses. A
+            model file holds the kernel, which ``load`` restores.
 
         Raises
         ------
@@ -996,7 +997,7 @@ class EquineGP(Equine):
         ):
             raise ValueError(
                 "length_scale must be a float from 1e-6 to 1e6, such as 4.0, or None "
-                f"for sqrt(emb_out_dim) / 2; got {length_scale!r}."
+                f"for sqrt(emb_out_dim); got {length_scale!r}."
             )
         super().__init__(
             embedding_model,

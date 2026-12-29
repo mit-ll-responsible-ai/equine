@@ -1430,7 +1430,8 @@ is cast to float16 or bfloat16. None for an <code>EquineProtonet</code>.</p>
     <p><code>X_held_out</code> holds familiar examples that <code>train_model</code> did not see. Each
 score is the share of them whose variance is at most that of the example in
 <code>X</code>. When <code>X_held_out</code> holds a few hundred examples, about 5% of other
-familiar examples score above 0.95.</p>
+familiar examples score above 0.95; more do when many examples have equal
+variances, as with a few yes/no features.</p>
     <div class="language-pycon highlight"><pre><span></span><code><span class="gp">&gt;&gt;&gt; </span><span class="n">known</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">predict</span><span class="p">(</span><span class="n">X_held_out</span><span class="p">)</span><span class="o">.</span><span class="n">variances</span><span class="o">.</span><span class="n">sort</span><span class="p">()</span><span class="o">.</span><span class="n">values</span>
 <span class="gp">&gt;&gt;&gt; </span><span class="n">rank</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">searchsorted</span><span class="p">(</span><span class="n">known</span><span class="p">,</span> <span class="n">model</span><span class="o">.</span><span class="n">predict</span><span class="p">(</span><span class="n">X</span><span class="p">)</span><span class="o">.</span><span class="n">variances</span><span class="p">,</span> <span class="n">right</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 <span class="gp">&gt;&gt;&gt; </span><span class="n">scores</span> <span class="o">=</span> <span class="n">rank</span> <span class="o">/</span> <span class="nb">len</span><span class="p">(</span><span class="n">known</span><span class="p">)</span>
@@ -1481,7 +1482,8 @@ familiar examples score above 0.95.</p>
 <span class="normal">42</span>
 <span class="normal">43</span>
 <span class="normal">44</span>
-<span class="normal">45</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@dataclass</span>
+<span class="normal">45</span>
+<span class="normal">46</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@dataclass</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">EquineOutput</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Output object containing prediction probabilities, OOD scores, embeddings (which can</span>
@@ -1507,7 +1509,8 @@ familiar examples score above 0.95.</p>
 <span class="sd">    ``X_held_out`` holds familiar examples that ``train_model`` did not see. Each</span>
 <span class="sd">    score is the share of them whose variance is at most that of the example in</span>
 <span class="sd">    ``X``. When ``X_held_out`` holds a few hundred examples, about 5% of other</span>
-<span class="sd">    familiar examples score above 0.95.</span>
+<span class="sd">    familiar examples score above 0.95; more do when many examples have equal</span>
+<span class="sd">    variances, as with a few yes/no features.</span>
 
 <span class="sd">    &gt;&gt;&gt; known = model.predict(X_held_out).variances.sort().values</span>
 <span class="sd">    &gt;&gt;&gt; rank = torch.searchsorted(known, model.predict(X).variances, right=True)</span>

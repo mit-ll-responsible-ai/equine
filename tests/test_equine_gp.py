@@ -141,6 +141,19 @@ def test_forward_has_the_gradient_of_its_logits() -> None:
     assert torch.autograd.gradcheck(model, x[:5].clone().requires_grad_())
 
 
+@pytest.mark.parametrize("change", [copy.deepcopy, torch.nn.Module.double])
+def test_a_gp_changed_under_inference_mode_predicts_outside_it(change) -> None:
+    """A trained GP copied or cast under ``torch.inference_mode()`` before its first
+    prediction predicts outside that mode what one changed outside it predicts."""
+    model, x, _ = quick_gp()
+    expected = change(copy.deepcopy(model)).predict(x)
+    with torch.inference_mode():
+        changed = change(model)
+    output = changed.predict(x)
+    assert torch.equal(output.classes, expected.classes)
+    assert torch.equal(output.ood_scores, expected.ood_scores)
+
+
 def test_train_model_builds_a_graph_only_to_train() -> None:
     """The eval-mode passes of ``train_model`` (validation, the precision matrix, the
     support) run without autograd."""

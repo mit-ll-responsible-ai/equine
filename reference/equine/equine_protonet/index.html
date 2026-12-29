@@ -4078,7 +4078,11 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="normal">3067</span>
 <span class="normal">3068</span>
 <span class="normal">3069</span>
-<span class="normal">3070</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@beartype</span>
+<span class="normal">3070</span>
+<span class="normal">3071</span>
+<span class="normal">3072</span>
+<span class="normal">3073</span>
+<span class="normal">3074</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@beartype</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">EquineProtonet</span><span class="p">(</span><span class="n">Equine</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    A class representing an EQUINE model that utilizes protonets and (optionally) relative Mahalanobis distances</span>
@@ -4544,7 +4548,8 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="sd">        UserWarning</span>
 <span class="sd">            With ``use_temperature``, if no temperature fits the calibration examples</span>
 <span class="sd">            best (see ``calibrate_temperature``); it then stays at</span>
-<span class="sd">            ``init_temperature``.</span>
+<span class="sd">            ``init_temperature``. Also with the number of examples its fit leaves out,</span>
+<span class="sd">            if any.</span>
 <span class="sd">            With ``min_kde_samples`` set, once the pooled KDE fits, once per class</span>
 <span class="sd">            whose own outlier-score KDE is refused (see ``min_kde_samples``), naming</span>
 <span class="sd">            the class and the refusal; the class shares the pooled KDE.</span>
@@ -4778,9 +4783,12 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="w">        </span><span class="sd">"""</span>
 <span class="sd">        Set ``temperature`` to the one from ``MIN_TEMPERATURE`` (1e-3) up at which the</span>
 <span class="sd">        class probabilities have the lowest NLL on the given examples, which should not</span>
-<span class="sd">        be training examples, and ``use_temperature`` to True. ``train_model`` calls it</span>
-<span class="sd">        when ``use_temperature`` is True. Computes in eval mode and restores the</span>
-<span class="sd">        previous training modes.</span>
+<span class="sd">        be training examples, and ``use_temperature`` to True. Leaves out examples for</span>
+<span class="sd">        which the model prefers another class to the label by more than 10 times the</span>
+<span class="sd">        median range of its logits (the negated distances), unless they are more than 1%</span>
+<span class="sd">        of the examples (and more than one). ``train_model`` calls it when</span>
+<span class="sd">        ``use_temperature`` is True. Computes in eval mode and restores the previous</span>
+<span class="sd">        training modes.</span>
 
 <span class="sd">        Parameters</span>
 <span class="sd">        ----------</span>
@@ -4809,9 +4817,9 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="sd">        Warns</span>
 <span class="sd">        -----</span>
 <span class="sd">        UserWarning</span>
-<span class="sd">            If the model classifies every example correctly, or predicts them so badly</span>
-<span class="sd">            that the best temperature makes the class probabilities nearly equal, which</span>
-<span class="sd">            one example with a far too large value can cause; the model then</span>
+<span class="sd">            With the number of examples left out, if any; and if the model classifies</span>
+<span class="sd">            every other example correctly, or predicts them so badly that the best</span>
+<span class="sd">            temperature makes the class probabilities nearly equal: the model then</span>
 <span class="sd">            stays as it was.</span>
 <span class="sd">        """</span>
         <span class="n">_require_calibration_examples</span><span class="p">(</span><span class="n">calib_x</span><span class="p">,</span> <span class="n">calib_y</span><span class="p">)</span>
@@ -6914,9 +6922,12 @@ starts with no tabulated outlier scores.</p>
 
         <p>Set <code>temperature</code> to the one from <code>MIN_TEMPERATURE</code> (1e-3) up at which the
 class probabilities have the lowest NLL on the given examples, which should not
-be training examples, and <code>use_temperature</code> to True. <code>train_model</code> calls it
-when <code>use_temperature</code> is True. Computes in eval mode and restores the
-previous training modes.</p>
+be training examples, and <code>use_temperature</code> to True. Leaves out examples for
+which the model prefers another class to the label by more than 10 times the
+median range of its logits (the negated distances), unless they are more than 1%
+of the examples (and more than one). <code>train_model</code> calls it when
+<code>use_temperature</code> is True. Computes in eval mode and restores the previous
+training modes.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -7024,9 +7035,9 @@ floating-point tensor of shape (1,) holding a finite value above 0 (see
             </td>
             <td>
               <div class="doc-md-description">
-                <p>If the model classifies every example correctly, or predicts them so badly
-that the best temperature makes the class probabilities nearly equal, which
-one example with a far too large value can cause; the model then
+                <p>With the number of examples left out, if any; and if the model classifies
+every other example correctly, or predicts them so badly that the best
+temperature makes the class probabilities nearly equal: the model then
 stays as it was.</p>
               </div>
             </td>
@@ -7037,8 +7048,7 @@ stays as it was.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1984</span>
-<span class="normal">1985</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">1985</span>
 <span class="normal">1986</span>
 <span class="normal">1987</span>
 <span class="normal">1988</span>
@@ -7092,15 +7102,22 @@ stays as it was.</p>
 <span class="normal">2036</span>
 <span class="normal">2037</span>
 <span class="normal">2038</span>
-<span class="normal">2039</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">calibrate_temperature</span><span class="p">(</span>
+<span class="normal">2039</span>
+<span class="normal">2040</span>
+<span class="normal">2041</span>
+<span class="normal">2042</span>
+<span class="normal">2043</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">calibrate_temperature</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span> <span class="n">calib_x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span> <span class="n">calib_y</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Set ``temperature`` to the one from ``MIN_TEMPERATURE`` (1e-3) up at which the</span>
 <span class="sd">    class probabilities have the lowest NLL on the given examples, which should not</span>
-<span class="sd">    be training examples, and ``use_temperature`` to True. ``train_model`` calls it</span>
-<span class="sd">    when ``use_temperature`` is True. Computes in eval mode and restores the</span>
-<span class="sd">    previous training modes.</span>
+<span class="sd">    be training examples, and ``use_temperature`` to True. Leaves out examples for</span>
+<span class="sd">    which the model prefers another class to the label by more than 10 times the</span>
+<span class="sd">    median range of its logits (the negated distances), unless they are more than 1%</span>
+<span class="sd">    of the examples (and more than one). ``train_model`` calls it when</span>
+<span class="sd">    ``use_temperature`` is True. Computes in eval mode and restores the previous</span>
+<span class="sd">    training modes.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -7129,9 +7146,9 @@ stays as it was.</p>
 <span class="sd">    Warns</span>
 <span class="sd">    -----</span>
 <span class="sd">    UserWarning</span>
-<span class="sd">        If the model classifies every example correctly, or predicts them so badly</span>
-<span class="sd">        that the best temperature makes the class probabilities nearly equal, which</span>
-<span class="sd">        one example with a far too large value can cause; the model then</span>
+<span class="sd">        With the number of examples left out, if any; and if the model classifies</span>
+<span class="sd">        every other example correctly, or predicts them so badly that the best</span>
+<span class="sd">        temperature makes the class probabilities nearly equal: the model then</span>
 <span class="sd">        stays as it was.</span>
 <span class="sd">    """</span>
     <span class="n">_require_calibration_examples</span><span class="p">(</span><span class="n">calib_x</span><span class="p">,</span> <span class="n">calib_y</span><span class="p">)</span>
@@ -7424,11 +7441,7 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2599</span>
-<span class="normal">2600</span>
-<span class="normal">2601</span>
-<span class="normal">2602</span>
-<span class="normal">2603</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2603</span>
 <span class="normal">2604</span>
 <span class="normal">2605</span>
 <span class="normal">2606</span>
@@ -7441,7 +7454,11 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 <span class="normal">2613</span>
 <span class="normal">2614</span>
 <span class="normal">2615</span>
-<span class="normal">2616</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
+<span class="normal">2616</span>
+<span class="normal">2617</span>
+<span class="normal">2618</span>
+<span class="normal">2619</span>
+<span class="normal">2620</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_prototypes</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Get the prototypes for the model (the class means of the support embeddings).</span>
 
@@ -7527,11 +7544,7 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2568</span>
-<span class="normal">2569</span>
-<span class="normal">2570</span>
-<span class="normal">2571</span>
-<span class="normal">2572</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2572</span>
 <span class="normal">2573</span>
 <span class="normal">2574</span>
 <span class="normal">2575</span>
@@ -7544,7 +7557,11 @@ divided by it overflow (see <code>utils._divided_by_temperature</code>).</p>
 <span class="normal">2582</span>
 <span class="normal">2583</span>
 <span class="normal">2584</span>
-<span class="normal">2585</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_support</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
+<span class="normal">2585</span>
+<span class="normal">2586</span>
+<span class="normal">2587</span>
+<span class="normal">2588</span>
+<span class="normal">2589</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">get_support</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">OrderedDict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Get the support examples for the model.</span>
 
@@ -7740,11 +7757,7 @@ different labels. If the file's <code>fit</code> does not match its support (see
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2802</span>
-<span class="normal">2803</span>
-<span class="normal">2804</span>
-<span class="normal">2805</span>
-<span class="normal">2806</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2806</span>
 <span class="normal">2807</span>
 <span class="normal">2808</span>
 <span class="normal">2809</span>
@@ -7808,7 +7821,11 @@ different labels. If the file's <code>fit</code> does not match its support (see
 <span class="normal">2867</span>
 <span class="normal">2868</span>
 <span class="normal">2869</span>
-<span class="normal">2870</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@classmethod</span>
+<span class="normal">2870</span>
+<span class="normal">2871</span>
+<span class="normal">2872</span>
+<span class="normal">2873</span>
+<span class="normal">2874</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@classmethod</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">load</span><span class="p">(</span>
     <span class="bp">cls</span><span class="p">,</span>
     <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span>
@@ -8026,11 +8043,7 @@ With <code>use_temperature</code>, as <code>forward</code> refuses the temperatu
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2325</span>
-<span class="normal">2326</span>
-<span class="normal">2327</span>
-<span class="normal">2328</span>
-<span class="normal">2329</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2329</span>
 <span class="normal">2330</span>
 <span class="normal">2331</span>
 <span class="normal">2332</span>
@@ -8098,7 +8111,11 @@ With <code>use_temperature</code>, as <code>forward</code> refuses the temperatu
 <span class="normal">2394</span>
 <span class="normal">2395</span>
 <span class="normal">2396</span>
-<span class="normal">2397</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">predict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">EquineOutput</span><span class="p">:</span>
+<span class="normal">2397</span>
+<span class="normal">2398</span>
+<span class="normal">2399</span>
+<span class="normal">2400</span>
+<span class="normal">2401</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">predict</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">EquineOutput</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Predict function for EquineProtonet, inherited and implemented from Equine.</span>
 
 <span class="sd">    Computes in eval mode and leaves the model in the mode the caller had it in (via</span>
@@ -8286,11 +8303,7 @@ Nothing is written.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2618</span>
-<span class="normal">2619</span>
-<span class="normal">2620</span>
-<span class="normal">2621</span>
-<span class="normal">2622</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2622</span>
 <span class="normal">2623</span>
 <span class="normal">2624</span>
 <span class="normal">2625</span>
@@ -8414,7 +8427,11 @@ Nothing is written.</p>
 <span class="normal">2743</span>
 <span class="normal">2744</span>
 <span class="normal">2745</span>
-<span class="normal">2746</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">save</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="normal">2746</span>
+<span class="normal">2747</span>
+<span class="normal">2748</span>
+<span class="normal">2749</span>
+<span class="normal">2750</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">save</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">[</span><span class="nb">str</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Save all model parameters to a file.</span>
 
@@ -8839,7 +8856,8 @@ are on.</p>
               <div class="doc-md-description">
                 <p>With <code>use_temperature</code>, if no temperature fits the calibration examples
 best (see <code>calibrate_temperature</code>); it then stays at
-<code>init_temperature</code>.
+<code>init_temperature</code>. Also with the number of examples its fit leaves out,
+if any.
 With <code>min_kde_samples</code> set, once the pooled KDE fits, once per class
 whose own outlier-score KDE is refused (see <code>min_kde_samples</code>), naming
 the class and the refusal; the class shares the pooled KDE.</p>
@@ -9156,7 +9174,8 @@ inputs created under it (see <code>Equine</code>).</p>
 <span class="normal">1940</span>
 <span class="normal">1941</span>
 <span class="normal">1942</span>
-<span class="normal">1943</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
+<span class="normal">1943</span>
+<span class="normal">1944</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@torch</span><span class="o">.</span><span class="n">inference_mode</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">train_model</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">dataset</span><span class="p">:</span> <span class="n">TensorDataset</span><span class="p">,</span>
@@ -9259,7 +9278,8 @@ inputs created under it (see <code>Equine</code>).</p>
 <span class="sd">    UserWarning</span>
 <span class="sd">        With ``use_temperature``, if no temperature fits the calibration examples</span>
 <span class="sd">        best (see ``calibrate_temperature``); it then stays at</span>
-<span class="sd">        ``init_temperature``.</span>
+<span class="sd">        ``init_temperature``. Also with the number of examples its fit leaves out,</span>
+<span class="sd">        if any.</span>
 <span class="sd">        With ``min_kde_samples`` set, once the pooled KDE fits, once per class</span>
 <span class="sd">        whose own outlier-score KDE is refused (see ``min_kde_samples``), naming</span>
 <span class="sd">        the class and the refusal; the class shares the pooled KDE.</span>
@@ -9717,11 +9737,7 @@ the class and the refusal; the class shares the pooled KDE.</p>
 
             <details class="mkdocstrings-source">
               <summary>Source code in <code>src/equine/equine_protonet.py</code></summary>
-              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2399</span>
-<span class="normal">2400</span>
-<span class="normal">2401</span>
-<span class="normal">2402</span>
-<span class="normal">2403</span>
+              <div class="language-python highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal">2403</span>
 <span class="normal">2404</span>
 <span class="normal">2405</span>
 <span class="normal">2406</span>
@@ -9884,7 +9900,11 @@ the class and the refusal; the class shares the pooled KDE.</p>
 <span class="normal">2563</span>
 <span class="normal">2564</span>
 <span class="normal">2565</span>
-<span class="normal">2566</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update_support</span><span class="p">(</span>
+<span class="normal">2566</span>
+<span class="normal">2567</span>
+<span class="normal">2568</span>
+<span class="normal">2569</span>
+<span class="normal">2570</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">update_support</span><span class="p">(</span>
     <span class="bp">self</span><span class="p">,</span>
     <span class="n">support_x</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>
     <span class="n">support_y</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">Tensor</span><span class="p">,</span>

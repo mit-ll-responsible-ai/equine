@@ -86,9 +86,9 @@ def test_calibration_without_a_best_temperature_keeps_it_and_warns(
     message = (
         "The temperature stays at 1: the model classifies every calibration example "
         "correctly, or predicts them so badly that the best temperature makes the "
-        "class probabilities nearly equal, which one example with a far too large "
-        "value can cause. To fit one, call calibrate_temperature with more examples, "
-        "not used for training, and without such values."
+        "class probabilities nearly equal, which a far too large value can cause when "
+        "there are few examples. To fit one, call calibrate_temperature with more "
+        "examples, not used for training."
     )
     with pytest.warns(UserWarning, match=f"^{re.escape(message)}$") as caught:
         model.calibrate_temperature(x, y)
@@ -103,28 +103,89 @@ def _shifted(rows: int, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
     return x + 2 * torch.nn.functional.one_hot(y, 7), y
 
 
-def test_one_far_too_large_value_does_not_make_the_probabilities_equal() -> None:
-    """One value of 1e2 to 1e12 in one of 200 calibration examples: calibration keeps
-    the temperature, with a warning, or leaves the largest class probability of new
-    examples 5% above an equal share, and never changes their predicted class."""
+@pytest.mark.parametrize("value", [1e2, 1e3, 1e4, 1e5, 1e7, 1e9, 1e12])
+def test_an_example_with_a_far_too_large_value_is_left_out_of_the_fit(value) -> None:
+    """One such value in one of 200 calibration examples: the temperature is the one
+    that the other 199 give, with a warning, or, where the example still counts,
+    within 20% of it."""
     model = eq.EquineProtonet(torch.nn.Identity(), 7, use_temperature=True)
     model.update_support(*_shifted(500, 0), calib_frac=0.2)
-    x, _ = _shifted(500, 2)
-    classes, kept = model.predict(x).classes.argmax(1), []
-    for value in (1e2, 1e3, 1e4, 1e5, 1e7, 1e9, 1e12):
-        for row in range(5):
-            calib_x, calib_y = _shifted(200, 1)
-            calib_x[row, 0] = value
-            model.temperature.fill_(1.0)
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                model.calibrate_temperature(calib_x, calib_y)
-            assert len(caught) == (model.temperature.item() == 1.0)
-            kept += caught
-            p = model.predict(x).classes
-            assert torch.equal(p.argmax(1), classes)
-            assert p.amax(1).median() * 5 > 1.04, (value, row, model.temperature)
-    assert 5 <= len(kept) <= 30
+    left_out = 0
+    for row in range(5):
+        calib_x, calib_y = _shifted(200, 1)
+        others = torch.arange(200) != row
+        model.calibrate_temperature(calib_x[others], calib_y[others])
+        expected = model.temperature.item()
+        calib_x[row, 0] = value
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            model.calibrate_temperature(calib_x, calib_y)
+        if caught:
+            assert model.temperature.item() == expected
+            message = (
+                f"1 of 200 calibration examples (the first in row {row}) are left out of "
+                "the temperature's fit: the model prefers another class to their label "
+                "by more than 10 times the median range of its logits. Check them for "
+                "far too large values."
+            )
+            assert [str(w.message) for w in caught] == [message]
+            assert caught[0].filename == __file__
+            left_out += 1
+        else:
+            assert model.temperature.item() == pytest.approx(expected, rel=0.2)
+    assert left_out > 0
+
+
+def test_calibration_without_a_fit_for_the_other_examples_keeps_the_temperature() -> (
+    None
+):
+    """With one example left out and every other one classified correctly, a lower
+    temperature is always better for them: the temperature stays, with two warnings."""
+    model, _, _ = quick_protonet()
+    y = torch.arange(200) % 3
+    logits = 5.0 * torch.nn.functional.one_hot(y, 3)
+    logits[0] = torch.tensor([0.0, 1e6, 0.0])
+    with pytest.warns(UserWarning) as caught:
+        assert not equine.utils._fit_temperature(model, logits, y)
+    assert model.temperature.item() == 1.0
+    first, second = (str(w.message) for w in caught)
+    assert first.startswith(
+        "1 of 200 calibration examples (the first in row 0) are left"
+    )
+    assert "classifies every other calibration example correctly" in second
+
+
+@pytest.mark.parametrize("scale", [0.01, 1.0, 100.0])
+@pytest.mark.parametrize("classes, errors, gap", [(100, 0.1, 40), (2, 0.002, 20)])
+def test_the_errors_of_an_overconfident_model_are_fitted(
+    classes, errors, gap, scale
+) -> None:
+    """A model that separates the classes by 6 and prefers a wrong one by ``gap`` for a
+    share ``errors`` of 5,000 examples: none is left out, whatever the logits' scale."""
+    y = torch.arange(5000) % classes
+    generator = torch.Generator().manual_seed(0)
+    wrong = torch.rand(5000, generator=generator) < errors
+    favored = torch.nn.functional.one_hot((y + wrong) % classes, classes)
+    logits = torch.randn(5000, classes, generator=generator)
+    logits += favored * torch.where(wrong, gap, 6)[:, None]
+    assert wrong.any()
+    assert equine.utils._fitted_examples(scale * logits, y).all()
+
+
+@pytest.mark.parametrize("rows, far, left_out", [(30, 1, 1), (200, 2, 2), (200, 3, 0)])
+def test_at_most_one_percent_of_the_examples_is_left_out(rows, far, left_out) -> None:
+    y = torch.arange(rows) % 5
+    logits = 5.0 * torch.nn.functional.one_hot(y, 5)
+    logits[:far] = 1e9 * torch.nn.functional.one_hot((y[:far] + 1) % 5, 5)
+    fitted = equine.utils._fitted_examples(logits, y)
+    assert (~fitted).nonzero()[:, 0].tolist() == list(range(left_out))
+
+
+def test_no_example_is_left_out_when_most_have_equal_logits() -> None:
+    logits = torch.zeros(5, 3)
+    logits[0, 1] = 1.0
+    y = torch.zeros(5, dtype=torch.int64)
+    assert equine.utils._fitted_examples(logits, y).all()
 
 
 @pytest.mark.parametrize("excess", [0.04, 0.06])
@@ -146,16 +207,13 @@ def test_a_fit_that_leaves_the_probabilities_nearly_equal_is_not_used(excess) ->
 def test_the_bad_example_itself_does_not_count_as_a_large_probability() -> None:
     """Among 200 examples of 100 classes, one with a logit of 3,000 for a wrong class
     makes the best temperature about 700, where only its own largest probability is
-    far from 0.01: the temperature stays."""
-    model, _, _ = quick_protonet()
+    far from 0.01: ``_best_temperature`` gives none."""
     y = torch.arange(200) % 100
     logits = 2 * torch.randn(200, 100, generator=torch.Generator().manual_seed(0))
     logits += 6 * torch.nn.functional.one_hot(y, 100)
-    assert equine.utils._fit_temperature(model, logits, y)
-    model.temperature.fill_(1.0)
+    assert equine.utils._best_temperature(logits, y, 1e38, 1.0) is not None
     logits[0] = 3000 * torch.nn.functional.one_hot(torch.tensor(1), 100)
-    with pytest.warns(UserWarning, match="^The temperature stays at 1: "):
-        assert not equine.utils._fit_temperature(model, logits, y)
+    assert equine.utils._best_temperature(logits, y, 1e38, 1.0) is None
 
 
 def test_a_lower_temperature_is_used_even_if_the_probabilities_stay_nearly_equal() -> (

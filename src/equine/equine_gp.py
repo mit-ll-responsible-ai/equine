@@ -1698,9 +1698,12 @@ class EquineGP(Equine):
         """
         Set ``temperature`` to the one from ``MIN_TEMPERATURE`` (1e-3) up at which the
         class probabilities of ``predict`` have the lowest NLL on the given examples,
-        which should not be training examples. ``train_model`` does not call it, and
-        sets ``temperature`` to ``init_temperature`` again. Computes in eval mode, in
-        batches of 256 examples, and restores the previous training modes.
+        which should not be training examples. Leaves out examples for which the model
+        prefers another class to the label by more than 10 times the median range of its
+        logits, unless they are more than 1% of the examples (and more than one).
+        ``train_model`` does not call it, and sets ``temperature`` to
+        ``init_temperature`` again. Computes in eval mode, in batches of 256 examples,
+        and restores the previous training modes.
 
         Parameters
         ----------
@@ -1724,10 +1727,10 @@ class EquineGP(Equine):
         Warns
         -----
         UserWarning
-            If the model classifies every example correctly, or predicts them so badly
-            that the best temperature makes the class probabilities nearly equal, which
-            one example with a far too large value can cause; the
-            temperature stays as it was.
+            With the number of examples left out, if any; and if the model classifies
+            every other example correctly, or predicts them so badly that the best
+            temperature makes the class probabilities nearly equal: the
+            temperature then stays as it was.
         """
         _require_calibration_examples(calib_x, calib_y)
         self._require_trained_for("calibrate_temperature")

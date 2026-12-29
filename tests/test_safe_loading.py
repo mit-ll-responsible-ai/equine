@@ -185,6 +185,14 @@ def _write_legacy_gp_file(model, path: str) -> None:
     )
 
 
+def _write_0_1_7_gp_file(model, path: str) -> None:
+    """Write a GP file as EQUINE 0.1.7 did, without ``num_random_features``."""
+    _write_legacy_gp_file(model, path)
+    checkpoint = torch.load(path, weights_only=False)
+    del checkpoint["settings"]["num_random_features"]
+    torch.save(checkpoint, path)
+
+
 LEGACY_CASES = [
     pytest.param(_trained_protonet, _write_legacy_protonet_file, id="protonet"),
     pytest.param(_trained_gp, _write_legacy_gp_file, id="gp"),
@@ -304,7 +312,13 @@ def test_legacy_format_error_is_public_and_a_value_error() -> None:
     assert issubclass(LegacyFormatError, ValueError)
 
 
-@pytest.mark.parametrize("train, write_legacy", LEGACY_CASES)
+@pytest.mark.parametrize(
+    "train, write_legacy",
+    [
+        *LEGACY_CASES,
+        pytest.param(_trained_gp, _write_0_1_7_gp_file, id="gp-0.1.7"),
+    ],
+)
 @pytest.mark.filterwarnings("ignore::FutureWarning")
 def test_upgrade_rewrites_legacy_file_as_a_data_only_file(
     tmp_path, train, write_legacy

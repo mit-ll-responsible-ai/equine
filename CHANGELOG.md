@@ -384,6 +384,9 @@
   `ValueError`. `EquineGP` files saved by EQUINE 0.1.5 or earlier store
   `use_temperature`, which EquineGP has not accepted since 0.1.6 (such files
   failed to load); `equine.upgrade` drops it, and predictions are unchanged.
+- `EquineGP` files saved by EQUINE 0.1.7 or earlier do not store
+  `num_random_features`, so 0.1.8 failed to load one with a number other than
+  1,024. `equine.upgrade` takes the number from the file's precision matrix.
 - `EquineGP.load` and `EquineProtonet.load` refuse a file whose `train_summary`
   is not a dictionary with a string `modelType`, as `load_equine_model` does,
   and `save()` refuses such a model, naming the repair. EQUINE 0.1.8's class
@@ -1444,6 +1447,9 @@
 - `EquineProtonet.update_support` of a float16 model under bfloat16
   `torch.autocast`, or the reverse, raised `RuntimeError: Unexpected floating
   ScalarType`. The prototypes and covariances are now computed with autocast off.
+- After an `EquineProtonet.update_support` under `torch.inference_mode()`, `forward`
+  and `predict` raised torch's `RuntimeError` outside that mode. Both now work, and
+  `forward` has the same gradient as after an update outside it.
 - `train_model` of both classes, called inside `torch.autocast`, trained a poor
   model without an error: autocast keeps its half-precision copy of each weight
   until the outermost block ends, so every pass after the first optimizer step

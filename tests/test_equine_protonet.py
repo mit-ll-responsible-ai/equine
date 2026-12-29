@@ -1886,6 +1886,45 @@ def test_a_failed_train_model_leaves_an_untrained_model_in_eval_mode() -> None:
     assert_valid_prediction(model.predict(x), len(x), CLASSES)
 
 
+def test_a_failed_train_model_leaves_no_support_when_eval_raises(monkeypatch) -> None:
+    model, x, y = quick_protonet()
+
+    def fail(*args):
+        raise RuntimeError("no eval mode")
+
+    def interrupt(*args):
+        monkeypatch.setattr(model, "eval", fail)
+        raise KeyboardInterrupt
+
+    with pytest.raises(RuntimeError, match="no eval mode"):
+        model.train_model(
+            torch.utils.data.TensorDataset(x, y),
+            num_episodes=2,
+            support_size=10,
+            loss_fn=interrupt,
+        )
+    monkeypatch.undo()
+    assert len(model.support) == 0 and len(model.outlier_score_kde) == 0
+    assert model.prototypes.numel() == 0
+
+
+@pytest.mark.parametrize("cov_type", list(eq.CovType))
+def test_forward_has_a_gradient_after_a_fit_under_inference_mode(cov_type) -> None:
+    """``forward`` has the same input gradient after an ``update_support`` under
+    ``torch.inference_mode()`` as after one under ``torch.no_grad()``."""
+    model, x, y = quick_protonet(pred_cov_type=cov_type)
+    gradients = []
+    for mode in (torch.inference_mode, torch.no_grad):
+        torch.manual_seed(0)
+        with mode():
+            model.update_support(x, y, calib_frac=0.2)
+        query = x[:8].clone().requires_grad_()
+        model(query)[0].amax().backward()
+        gradients.append(query.grad)
+    assert gradients[0].abs().max() > 0
+    assert torch.equal(*gradients)
+
+
 def _recording_loss(losses: list[torch.Tensor], convert=lambda loss: loss):
     """Cross-entropy passed through ``convert``, appending each episode's loss
     tensor to ``losses``."""

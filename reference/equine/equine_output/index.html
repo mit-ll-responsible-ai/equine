@@ -1392,7 +1392,12 @@ be used for visualization) and, from an <code>EquineGP</code>, variances.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Tensor of out-of-distribution (OOD) scores.</p>
+                <p>Tensor of out-of-distribution (OOD) scores. An <code>EquineProtonet</code>'s score of 0.95
+says that the example's OOD statistic (see its <code>ood_distance</code>; by default the
+distance to the predicted class minus the distance to the mean of the support) is
+larger than for about 95% of that class's calibration examples, by a smoothed
+estimate. The share of new familiar examples above 0.95 varies with the data and
+the calibration split.</p>
               </div>
             </td>
           </tr>
@@ -1483,7 +1488,12 @@ variances, as with a few yes/no features.</p>
 <span class="normal">43</span>
 <span class="normal">44</span>
 <span class="normal">45</span>
-<span class="normal">46</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@dataclass</span>
+<span class="normal">46</span>
+<span class="normal">47</span>
+<span class="normal">48</span>
+<span class="normal">49</span>
+<span class="normal">50</span>
+<span class="normal">51</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="nd">@dataclass</span>
 <span class="k">class</span><span class="w"> </span><span class="nc">EquineOutput</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""</span>
 <span class="sd">    Output object containing prediction probabilities, OOD scores, embeddings (which can</span>
@@ -1494,7 +1504,12 @@ variances, as with a few yes/no features.</p>
 <span class="sd">    classes : Tensor</span>
 <span class="sd">        Tensor of predicted class probabilities.</span>
 <span class="sd">    ood_scores : Tensor</span>
-<span class="sd">        Tensor of out-of-distribution (OOD) scores.</span>
+<span class="sd">        Tensor of out-of-distribution (OOD) scores. An ``EquineProtonet``'s score of 0.95</span>
+<span class="sd">        says that the example's OOD statistic (see its ``ood_distance``; by default the</span>
+<span class="sd">        distance to the predicted class minus the distance to the mean of the support) is</span>
+<span class="sd">        larger than for about 95% of that class's calibration examples, by a smoothed</span>
+<span class="sd">        estimate. The share of new familiar examples above 0.95 varies with the data and</span>
+<span class="sd">        the calibration split.</span>
 <span class="sd">    embeddings : Tensor</span>
 <span class="sd">        Tensor of embeddings produced by the model.</span>
 <span class="sd">    variances : Tensor | None</span>

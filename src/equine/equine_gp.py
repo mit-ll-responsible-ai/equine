@@ -927,6 +927,7 @@ class EquineGP(Equine):
         device: str = "cpu",
         feature_names: list[str] | None = None,
         label_names: list[str] | None = None,
+        *,
         length_scale: float | None = None,
     ) -> None:
         """
@@ -935,7 +936,9 @@ class EquineGP(Equine):
         Parameters
         ----------
         embedding_model : torch.nn.Module
-            Neural Network feature embedding.
+            Neural Network feature embedding. The GP projects its output with a fixed
+            matrix; over a frozen model, a trainable ``torch.nn.Linear`` as the last layer
+            of ``embedding_model`` learns a projection.
         emb_out_dim : int
             The number of deep features from the feature embedding, at least 3.
         num_classes : int
@@ -952,8 +955,8 @@ class EquineGP(Equine):
         label_names : list[str], optional
             List of strings of the names of the labels (ex ["streaming", "voip", ...])
         length_scale : float, optional
-            The length scale of the GP's Gaussian kernel, which compares projected
-            embeddings with a norm of about ``sqrt(emb_out_dim)``; None uses
+            Keyword-only. The length scale of the GP's Gaussian kernel, which compares
+            projected embeddings with a norm of about ``sqrt(emb_out_dim)``; None uses
             ``sqrt(emb_out_dim) / 2``. With one that is too short for the data, new
             examples look unrelated to the training data and their predictions are
             close to guesses; a longer one can help then, as with wide frozen
@@ -1484,7 +1487,9 @@ class EquineGP(Equine):
         support_size: int | None = None,
     ) -> None:
         """Replace the support with up to ``support_size`` examples of each class,
-        and store their embeddings and the class prototypes.
+        and store their embeddings and the class prototypes. ``predict`` and ``forward``
+        do not read them: the classes, probabilities, OOD scores and variances stay the
+        same.
 
         Computes in eval mode and leaves the model in the mode the caller had it in (via
         ``train()``/``eval()``).

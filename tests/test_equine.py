@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 import copy
 import functools
+import inspect
 import math
 
 import pytest
@@ -27,6 +28,21 @@ from torchmetrics.classification import MulticlassAccuracy
 import equine as eq
 from equine import _model_file
 from equine.equine import MIN_TEMPERATURE
+
+
+@pytest.mark.parametrize(
+    "cls, names",
+    [
+        (
+            eq.EquineProtonet,
+            ["ood_distance", "pred_cov_type", "min_kde_samples", "cov_reg_type"],
+        ),
+        (eq.EquineGP, ["length_scale"]),
+    ],
+)
+def test_constructor_settings_that_are_keyword_only(cls, names) -> None:
+    parameters = inspect.signature(cls).parameters.values()
+    assert [p.name for p in parameters if p.kind is p.KEYWORD_ONLY] == names
 
 
 def test_get_feature_names():

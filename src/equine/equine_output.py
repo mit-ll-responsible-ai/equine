@@ -17,7 +17,12 @@ class EquineOutput:
     classes : Tensor
         Tensor of predicted class probabilities.
     ood_scores : Tensor
-        Tensor of out-of-distribution (OOD) scores.
+        Tensor of out-of-distribution (OOD) scores. An ``EquineProtonet``'s score of 0.95
+        says that the example's OOD statistic (see its ``ood_distance``; by default the
+        distance to the predicted class minus the distance to the mean of the support) is
+        larger than for about 95% of that class's calibration examples, by a smoothed
+        estimate. The share of new familiar examples above 0.95 varies with the data and
+        the calibration split.
     embeddings : Tensor
         Tensor of embeddings produced by the model.
     variances : Tensor | None

@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- The constructor settings that 0.1.8 did not have are keyword-only: `pred_cov_type`,
+  `min_kde_samples`, `cov_reg_type` and `ood_distance` of `EquineProtonet`, and
+  `length_scale` of `EquineGP`.
 - **`EquineProtonet(pred_cov_type=)`**: the covariance type of the class
   distances at prediction, which 0.1.8 fixed at DIAGONAL (`None` keeps
   DIAGONAL). Saved only when not the default. With `relative_mahal`, UNIT can

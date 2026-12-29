@@ -1308,6 +1308,7 @@ class EquineProtonet(Equine):
         device: str = "cpu",
         feature_names: list[str] | None = None,
         label_names: list[str] | None = None,
+        *,
         ood_distance: str = "rmd_sqrt",
         pred_cov_type: CovType | None = None,
         min_kde_samples: int | None = None,
@@ -1356,10 +1357,11 @@ class EquineProtonet(Equine):
         label_names : list[str], optional
             List of strings of the names of the labels (ex ["streaming", "voip", ...])
         ood_distance : str, optional
-            The OOD statistic, by default ``"rmd_sqrt"``. With ``relative_mahal``:
-            the Mahalanobis distance to the predicted class prototype minus the
-            Mahalanobis distance to the mean of the support embeddings; without
-            it, the Mahalanobis distance to the predicted class prototype.
+            Keyword-only. The OOD statistic, by default ``"rmd_sqrt"``. With
+            ``relative_mahal``: the Mahalanobis distance to the predicted class
+            prototype minus the Mahalanobis distance to the mean of the support
+            embeddings; without it, the Mahalanobis distance to the predicted class
+            prototype.
             ``"rmd_sq"``: with ``relative_mahal`` it subtracts the squared
             distances; without it, both values give the same
             scores. Both are computed without the temperature. A model file
@@ -1369,13 +1371,13 @@ class EquineProtonet(Equine):
             ``update_support`` or ``train_model`` (see above). Without it, the
             KDEs are the same for both values.
         pred_cov_type : CovType, optional
-            Covariance of the class distances at prediction time; None selects the
-            module default ``PRED_COV_TYPE`` (DIAGONAL). UNIT uses Euclidean
+            Keyword-only. Covariance of the class distances at prediction time; None
+            selects the module default ``PRED_COV_TYPE`` (DIAGONAL). UNIT uses Euclidean
             distances and accepts classes with a single support example.
         min_kde_samples : int, optional
-            None (the default) fits one outlier-score KDE per class and refuses a
-            class with fewer than 2 calibration examples or with OOD distances that
-            are equal up to rounding: that span (largest minus smallest) at most 64
+            Keyword-only. None (the default) fits one outlier-score KDE per class and
+            refuses a class with fewer than 2 calibration examples or with OOD distances
+            that are equal up to rounding: that span (largest minus smallest) at most 64
             times the machine epsilon of their dtype times the largest magnitude
             among the distances they are computed from (with ``relative_mahal``,
             the distance to the predicted class prototype and the distance to the
@@ -1394,8 +1396,8 @@ class EquineProtonet(Equine):
             KDE is refused when float64 cannot compute its covariance or the
             covariance is below float64's smallest normal number.
         cov_reg_type : str, optional
-            How the class covariances are regularized. None (the default) uses
-            ``"shared"`` for FULL covariances and ``"epsilon"`` for the others.
+            Keyword-only. How the class covariances are regularized. None (the default)
+            uses ``"shared"`` for FULL covariances and ``"epsilon"`` for the others.
             ``"epsilon"`` adds ``DEFAULT_EPSILON`` to the variances of each
             DIAGONAL or FULL class covariance. ``"shared"`` also blends each
             DIAGONAL or FULL class covariance with the covariance pooled over the

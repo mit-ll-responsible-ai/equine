@@ -2276,7 +2276,7 @@ print(scipy.special.softmax(model_orig(X_ood[0:1]).detach().numpy(), axis=1))</d
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<h3 id="3-wrap-embedding-model-with-equinegp">3. Wrap embedding model with EquineGP<a class="anchor-link" href="#3-wrap-embedding-model-with-equinegp">¶</a></h3><p>We first create a new EmbeddingModel whose first four layers are frozen at the weights and biases that we learned above.  We then wrap that EmbeddingModel in EquineGP.  The resulting model has an extra Gaussian Process "layer" on top of the original model.</p>
+<h3 id="3-wrap-embedding-model-with-equinegp">3. Wrap embedding model with EquineGP<a class="anchor-link" href="#3-wrap-embedding-model-with-equinegp">¶</a></h3><p>We first create a new EmbeddingModel whose first four layers are frozen at the weights and biases that we learned above.  We then wrap that EmbeddingModel in EquineGP.  The resulting model has an extra Gaussian Process "layer" on top of the original model.  We set the length scale of its kernel to half of the default, <code>sqrt(emb_out_dim)</code>: the embedding has only 10 dimensions, and the digits get higher out of distribution scores this way.</p>
 </div>
 </div>
 </div>
@@ -2301,11 +2301,11 @@ print(scipy.special.softmax(model_orig(X_ood[0:1]).detach().numpy(), axis=1))</d
 </clipboard-copy>
 </div>
 <div class="highlight-ipynb hl-python"><pre><span></span><span class="n">model_GP</span> <span class="o">=</span> <span class="n">eq</span><span class="o">.</span><span class="n">EquineGP</span><span class="p">(</span><span class="n">pretrained_embedding</span><span class="p">(</span><span class="n">model_orig</span><span class="p">,</span> <span class="p">[</span><span class="s2">"conv1"</span><span class="p">,</span> <span class="s2">"conv2"</span><span class="p">,</span> <span class="s2">"fc1"</span><span class="p">,</span> <span class="s2">"fc2"</span><span class="p">]),</span> 
-                      <span class="n">emb_out_dim</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">num_classes</span> <span class="o">=</span> <span class="mi">10</span><span class="p">,</span>
+                      <span class="n">emb_out_dim</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">num_classes</span> <span class="o">=</span> <span class="mi">10</span><span class="p">,</span> <span class="n">length_scale</span><span class="o">=</span><span class="mi">10</span><span class="o">**</span><span class="mf">0.5</span> <span class="o">/</span> <span class="mi">2</span><span class="p">,</span>
                       <span class="n">label_names</span><span class="o">=</span><span class="p">[</span><span class="s2">"T-shirt/top"</span><span class="p">,</span><span class="s2">"Trouser"</span><span class="p">,</span><span class="s2">"Pullover"</span><span class="p">,</span><span class="s2">"Dress"</span><span class="p">,</span><span class="s2">"Coat"</span><span class="p">,</span><span class="s2">"Sandal"</span><span class="p">,</span><span class="s2">"Shirt"</span><span class="p">,</span><span class="s2">"Sneaker"</span><span class="p">,</span><span class="s2">"Bag"</span><span class="p">,</span><span class="s2">"Ankle boot"</span><span class="p">]</span> <span class="p">)</span>
 </pre></div>
 <div class="clipboard-copy-txt" id="cell-9">model_GP = eq.EquineGP(pretrained_embedding(model_orig, ["conv1", "conv2", "fc1", "fc2"]), 
-                      emb_out_dim=10, num_classes = 10,
+                      emb_out_dim=10, num_classes = 10, length_scale=10**0.5 / 2,
                       label_names=["T-shirt/top","Trouser","Pullover","Dress","Coat","Sandal","Shirt","Sneaker","Bag","Ankle boot"] )</div>
 </div>
 </div>

@@ -968,7 +968,11 @@ def _fitted_examples(logits: torch.Tensor, columns: torch.Tensor) -> torch.Tenso
 
 
 def _best_temperature(
-    logits: torch.Tensor, columns: torch.Tensor, highest: float, current: float
+    logits: torch.Tensor,
+    columns: torch.Tensor,
+    highest: float,
+    current: float,
+    smoothed: bool = False,
 ) -> float | None:
     """
     The temperature ``T`` from ``MIN_TEMPERATURE`` to ``highest`` with the lowest
@@ -976,12 +980,17 @@ def _best_temperature(
     float64 on the CPU; None when every row's column has its largest logit, when the
     logits predict the columns no better than equal probabilities do, or when it is
     above ``current`` and the largest probability of the median row would be within 5%
-    of an equal share.
+    of an equal share. With ``smoothed``, a share 1 / (rows + 2) of each row's label is
+    spread over all classes, with the logits of the row whose mean logit is the median
+    one; rows whose columns all have the largest logit then have a best temperature.
     """
     logits = logits.detach().cpu().to(torch.float64)
     # Each row's largest logit is 0 from here on, which leaves its softmax as it was.
     logits = logits - logits.amax(dim=1, keepdim=True)
     labelled = logits.gather(1, columns.cpu()[:, None]).mean()
+    if smoothed:
+        spread = logits.mean(dim=1).median()
+        labelled = labelled.lerp(spread, 1 / (len(logits) + 2))
     if not logits.mean() < labelled < 0:
         return None
 
@@ -1003,11 +1012,12 @@ def _best_temperature(
 
 
 def _fit_temperature(
-    model: Equine, logits: torch.Tensor, columns: torch.Tensor
+    model: Equine, logits: torch.Tensor, columns: torch.Tensor, smoothed: bool = False
 ) -> bool:
     """Set ``model.temperature`` to the ``_best_temperature`` of the
-    ``_fitted_examples`` and return True; without one, warn, leave it as it is and
-    return False. Warn with the number of the other examples, if any."""
+    ``_fitted_examples``, with ``smoothed`` labels or not, and return True; without
+    one, warn, leave it as it is and return False. Warn with the number of the other
+    examples, if any."""
     logits, columns = logits.detach().cpu(), columns.cpu()
     fitted = _fitted_examples(logits, columns)
     left_out = len(fitted) - int(fitted.sum())
@@ -1021,13 +1031,18 @@ def _fit_temperature(
     dtypes = (model.temperature.dtype, torch.float32)
     highest = min(torch.finfo(dtype).max for dtype in dtypes)
     best = _best_temperature(
-        logits[fitted], columns[fitted], highest, model.temperature.item()
+        logits[fitted], columns[fitted], highest, model.temperature.item(), smoothed
     )
     if best is None:
+        example = f"{'other ' if left_out else ''}calibration example"
+        predicts = (
+            f"predicts the {example}s"
+            if smoothed
+            else f"classifies every {example} correctly, or predicts them"
+        )
         _warn_at_caller(
             f"The temperature stays at {model.temperature.item():g}: the model "
-            f"classifies every {'other ' if left_out else ''}calibration example "
-            "correctly, or predicts them so badly that the best temperature makes the "
+            f"{predicts} so badly that the best temperature makes the "
             "class probabilities nearly equal, which a far too large value can cause "
             "when there are few examples. To fit one, call calibrate_temperature with "
             "more examples, not used for training."

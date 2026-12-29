@@ -422,7 +422,8 @@ class Equine(torch.nn.Module, ABC):
         """
         Set ``temperature`` to the one from ``MIN_TEMPERATURE`` (1e-3) up at which the
         class probabilities of ``predict`` have the lowest NLL on the given examples,
-        which should not be training examples. Leaves out examples for which the model
+        which should not be training examples; an ``EquineGP`` smooths their labels
+        (see its ``calibrate_temperature``). Leaves out examples for which the model
         prefers another class to the label by more than 10 times the median range of its
         logits, unless they are more than 1% of the examples (and more than one).
         Computes in eval mode and restores the previous training modes.
@@ -437,10 +438,10 @@ class Equine(torch.nn.Module, ABC):
         Warns
         -----
         UserWarning
-            With the number of examples left out, if any; and if the model classifies
-            every other example correctly, or predicts them so badly that the best
-            temperature makes the class probabilities nearly equal: the model then
-            stays as it was.
+            With the number of examples left out, if any; and if an ``EquineProtonet``
+            classifies every other example correctly, or a model predicts them so badly
+            that the best temperature makes the class probabilities nearly equal: the
+            model then stays as it was.
         """
         raise NotImplementedError
 

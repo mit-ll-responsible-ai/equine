@@ -926,11 +926,9 @@ class EquineGP(Equine):
     ``train_model`` does not calibrate the class probabilities. The highest one can be
     far below the accuracy, mostly with few training examples per class. To calibrate
     them, keep some examples out of ``dataset`` and pass them to
-    ``calibrate_temperature`` after each training. If the model classifies all of these
-    examples correctly, the probabilities stay as they were, with a ``UserWarning``.
-    Calibration also changes ``ood_scores``, the normalized entropy of the
-    probabilities, so a threshold for them has to be chosen again. It does not change
-    ``variances``.
+    ``calibrate_temperature`` after each training. Calibration also changes
+    ``ood_scores``, the normalized entropy of the probabilities, so a threshold for
+    them has to be chosen again. It does not change ``variances``.
 
     >>> model.train_model(dataset, loss_fn, opt, num_epochs)
     >>> model.calibrate_temperature(calib_x, calib_y)
@@ -1718,12 +1716,14 @@ class EquineGP(Equine):
         """
         Set ``temperature`` to the one from ``MIN_TEMPERATURE`` (1e-3) up at which the
         class probabilities of ``predict`` have the lowest NLL on the given examples,
-        which should not be training examples. Leaves out examples for which the model
-        prefers another class to the label by more than 10 times the median range of its
-        logits, unless they are more than 1% of the examples (and more than one).
-        ``train_model`` does not call it, and sets ``temperature`` to
-        ``init_temperature`` again. Computes in eval mode, in batches of 256 examples,
-        and restores the previous training modes.
+        which should not be training examples. A share ``1 / (n + 2)`` of the label of
+        each of the ``n`` examples is spread over all classes, with the logits of the
+        median example, so a model that classifies them all correctly is calibrated too.
+        Leaves out examples for which the model prefers another class to the label by
+        more than 10 times the median range of its logits, unless they are more than 1%
+        of the examples (and more than one). ``train_model`` does not call it, and sets
+        ``temperature`` to ``init_temperature`` again. Computes in eval mode, in batches
+        of 256 examples, and restores the previous training modes.
 
         Parameters
         ----------
@@ -1747,10 +1747,9 @@ class EquineGP(Equine):
         Warns
         -----
         UserWarning
-            With the number of examples left out, if any; and if the model classifies
-            every other example correctly, or predicts them so badly that the best
-            temperature makes the class probabilities nearly equal: the
-            temperature then stays as it was.
+            With the number of examples left out, if any; and if the model predicts the
+            others so badly that the best temperature makes the class probabilities
+            nearly equal: the temperature then stays as it was.
         """
         _require_calibration_examples(calib_x, calib_y)
         self._require_trained_for("calibrate_temperature")
@@ -1767,7 +1766,7 @@ class EquineGP(Equine):
                 "The logits of calib_x hold NaN or infinite values: pass calib_x "
                 "without NaN or infinite values, scaled to a smaller range."
             )
-        _fit_temperature(self, logits, calib_y.to(torch.long))
+        _fit_temperature(self, logits, calib_y.to(torch.long), smoothed=True)
 
     def _input_to_model(self, X: torch.Tensor) -> torch.Tensor:
         """

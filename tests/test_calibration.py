@@ -2,8 +2,8 @@
 # Subject to FAR 52.227-11 – Patent Rights – Ownership by the Contractor (May 2014).
 # SPDX-License-Identifier: MIT
 """calibrate_temperature of both models: it sets the temperature with the lowest NLL on
-the calibration examples, or keeps the temperature, with a warning, when there is
-none."""
+the calibration examples, whose labels an EquineGP smooths, or keeps the temperature,
+with a warning, when there is none."""
 
 import contextlib
 import math
@@ -31,20 +31,27 @@ _BOTH = pytest.mark.parametrize("build", [quick_protonet, _gp], ids=["protonet",
 
 
 def _nll(model, x, y, temperature: float) -> float:
-    """The NLL of ``predict`` at ``temperature``, in float64."""
+    """What the calibration minimizes, from ``predict`` at ``temperature``, in float64:
+    the NLL, which for an EquineGP has a share of 1 / (rows + 2) spread over all classes
+    with the logits of the median example."""
     fitted = model.temperature.clone()
     model.temperature.fill_(temperature)
-    p = model.predict(x).classes.double()
+    log_p = model.predict(x).classes.double().log()
     model.temperature.copy_(fitted)
-    return -p[torch.arange(len(y)), y].log().mean().item()
+    nll = -log_p[torch.arange(len(y)), y].mean()
+    if isinstance(model, eq.EquineGP):
+        largest = log_p.amax(1)
+        spread = -largest.mean() - (log_p.mean(1) - largest).median()
+        nll = nll.lerp(spread, 1 / (len(y) + 2))
+    return nll.item()
 
 
 @_BOTH
 @pytest.mark.parametrize("rows", [30, 600])
 def test_calibration_finds_the_temperature_with_the_lowest_nll(build, rows) -> None:
     """The NLL of the calibration examples is lower at the fitted temperature than 2%
-    above or below it; the model predicts with it, and other orders and copies of the
-    examples give the same one."""
+    above or below it; the model predicts with it, and another order of the examples
+    gives the same one, as do copies of them for an EquineProtonet."""
     model, _, _ = build(data=overlapping_dataset(240, seed=0))
     x, y = overlapping_dataset(rows, seed=1)
     before = model.predict(x).classes
@@ -54,7 +61,7 @@ def test_calibration_finds_the_temperature_with_the_lowest_nll(build, rows) -> N
     assert not torch.equal(model.predict(x).classes, before)
     lowest = _nll(model, x, y, fitted)
     assert lowest < min(_nll(model, x, y, fitted * f) for f in (0.98, 1.02))
-    order = torch.arange(rows).flip(0).repeat(2)
+    order = torch.arange(rows).flip(0).repeat(2 if build is quick_protonet else 1)
     model.calibrate_temperature(x[order], y[order].float())
     assert model.temperature.item() == pytest.approx(fitted, rel=1e-4)
 
@@ -72,20 +79,33 @@ def test_train_model_fits_the_temperature_on_its_calibration_split() -> None:
     assert torch.equal(model.temperature, fitted)
 
 
-@_BOTH
-@pytest.mark.parametrize("labels", ["predicted", "wrong"])
+@pytest.mark.parametrize(
+    "build, labels, predicts",
+    [
+        (
+            quick_protonet,
+            "predicted",
+            "classifies every calibration example correctly, ",
+        ),
+        (quick_protonet, "wrong", "classifies every calibration example correctly, "),
+        (_gp, "wrong", ""),
+    ],
+    ids=["protonet-predicted", "protonet-wrong", "gp-wrong"],
+)
 def test_calibration_without_a_best_temperature_keeps_it_and_warns(
-    build, labels
+    build, labels, predicts
 ) -> None:
-    """With the labels the model predicts, a lower temperature is always better, and
-    with labels it finds the least likely, a higher one: the model stays as it was."""
+    """With the labels an EquineProtonet predicts, a lower temperature is always better,
+    and with labels a model finds the least likely, a higher one: the model stays as it
+    was."""
     model, x, _ = build()
     p = model.predict(x).classes
     y = p.argmax(1) if labels == "predicted" else p.argmin(1)
     before = model_state(model)
+    predicts += "or predicts them" if predicts else "predicts the calibration examples"
     message = (
-        "The temperature stays at 1: the model classifies every calibration example "
-        "correctly, or predicts them so badly that the best temperature makes the "
+        f"The temperature stays at 1: the model {predicts} so badly that the best "
+        "temperature makes the "
         "class probabilities nearly equal, which a far too large value can cause when "
         "there are few examples. To fit one, call calibrate_temperature with more "
         "examples, not used for training."
@@ -94,6 +114,41 @@ def test_calibration_without_a_best_temperature_keeps_it_and_warns(
         model.calibrate_temperature(x, y)
     assert [w.filename for w in caught] == [__file__]
     assert_model_unchanged(model, before)
+
+
+@pytest.mark.parametrize("rows", [1, 9, 120])
+def test_an_equine_gp_that_classifies_every_example_correctly_is_calibrated(
+    rows,
+) -> None:
+    """What the calibration minimizes is lower at the fitted temperature than 2% above
+    or below it."""
+    model, x, _ = _gp()
+    x = x[:rows]
+    y = model.predict(x).classes.argmax(1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model.calibrate_temperature(x, y)
+    fitted = model.temperature.item()
+    lowest = _nll(model, x, y, fitted)
+    assert lowest < min(_nll(model, x, y, fitted * f) for f in (0.98, 1.02))
+
+
+@pytest.mark.parametrize("rows, wrong", [(6, 0), (12, 1), (600, 60)])
+def test_smoothed_labels_are_those_of_cross_entropy(rows, wrong) -> None:
+    """With rows of the same logits in another order, the temperature is where torch's
+    cross_entropy with that label_smoothing is lowest."""
+    y = torch.arange(rows) % 3
+    logits = torch.tensor([[4.0, 1.0, 0.0], [0.0, 4.0, 1.0], [1.0, 0.0, 4.0]])[y]
+    y[:wrong] = (y[:wrong] + 1) % 3
+    best = equine.utils._best_temperature(logits, y, 1e38, 1.0, smoothed=True)
+    grid = torch.linspace(-0.1, 0.1, 201, dtype=torch.float64).exp() * best
+    nll = [
+        torch.nn.functional.cross_entropy(
+            logits.double() / t, y, label_smoothing=1 / (rows + 2)
+        )
+        for t in grid
+    ]
+    assert int(torch.stack(nll).argmin()) == 100
 
 
 def _shifted(rows: int, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -136,23 +191,30 @@ def test_an_example_with_a_far_too_large_value_is_left_out_of_the_fit(value) -> 
     assert left_out > 0
 
 
-def test_calibration_without_a_fit_for_the_other_examples_keeps_the_temperature() -> (
-    None
-):
-    """With one example left out and every other one classified correctly, a lower
-    temperature is always better for them: the temperature stays, with two warnings."""
+@pytest.mark.parametrize(
+    "smoothed, wrong, predicts",
+    [
+        (False, 0, "classifies every other calibration example correctly, or"),
+        (True, 1, "predicts the other calibration examples so badly"),
+    ],
+)
+def test_calibration_without_a_fit_for_the_other_examples_keeps_the_temperature(
+    smoothed, wrong, predicts
+) -> None:
+    """With one example left out and every other one classified correctly, or wrongly
+    with smoothed labels, the temperature stays, with two warnings."""
     model, _, _ = quick_protonet()
     y = torch.arange(200) % 3
-    logits = 5.0 * torch.nn.functional.one_hot(y, 3)
+    logits = 5.0 * torch.nn.functional.one_hot((y + wrong) % 3, 3)
     logits[0] = torch.tensor([0.0, 1e6, 0.0])
     with pytest.warns(UserWarning) as caught:
-        assert not equine.utils._fit_temperature(model, logits, y)
+        assert not equine.utils._fit_temperature(model, logits, y, smoothed)
     assert model.temperature.item() == 1.0
     first, second = (str(w.message) for w in caught)
     assert first.startswith(
         "1 of 200 calibration examples (the first in row 0) are left"
     )
-    assert "classifies every other calibration example correctly" in second
+    assert predicts in second
 
 
 @pytest.mark.parametrize("scale", [0.01, 1.0, 100.0])
@@ -305,17 +367,22 @@ def test_a_temperature_that_is_a_parameter_is_calibrated(build, requires_grad) -
         assert parameter.item() == 1.0
 
 
-def test_a_far_example_that_is_classified_correctly_does_not_move_the_fit() -> None:
-    """Its NLL is 0 at every temperature near the best one."""
+@pytest.mark.parametrize("smoothed, rel", [(False, 1e-6), (True, 0.01)])
+def test_a_far_example_that_is_classified_correctly_does_not_move_the_fit(
+    smoothed, rel
+) -> None:
+    """Its NLL is 0 at every temperature near the best one; smoothed labels take the
+    logits of the median example for the other classes."""
     model, _, _ = quick_protonet(data=overlapping_dataset(240, seed=0))
     x, y = overlapping_dataset(300, seed=1)
-    model.calibrate_temperature(x, y)
-    fitted = model.temperature.item()
     far = x[:1] * 1e16
     label = model.predict(far).classes.argmax(1)
-    model.temperature.fill_(1.0)
-    model.calibrate_temperature(torch.cat([x, far]), torch.cat([y, label]))
-    assert model.temperature.item() == pytest.approx(fitted, rel=1e-6)
+    fitted = []
+    for calib_x, calib_y in [(x, y), (torch.cat([x, far]), torch.cat([y, label]))]:
+        logits = -model.model(calib_x)[1]
+        best = equine.utils._best_temperature(logits, calib_y, 1e38, 1.0, smoothed)
+        fitted.append(best)
+    assert fitted[1] == pytest.approx(fitted[0], rel=rel)
 
 
 @_BOTH

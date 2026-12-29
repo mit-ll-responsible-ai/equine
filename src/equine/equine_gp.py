@@ -922,6 +922,18 @@ class EquineGP(Equine):
     hidden states within bounds. Its input projection and output map have no lower
     bound, and the GP's variance is not guaranteed to track how far an input is from
     the training data.
+
+    ``train_model`` does not calibrate the class probabilities. The highest one can be
+    far below the accuracy, mostly with few training examples per class. To calibrate
+    them, keep some examples out of ``dataset`` and pass them to
+    ``calibrate_temperature`` after each training. If the model classifies all of these
+    examples correctly, the probabilities stay as they were, with a ``UserWarning``.
+    Calibration also changes ``ood_scores``, the normalized entropy of the
+    probabilities, so a threshold for them has to be chosen again. It does not change
+    ``variances``.
+
+    >>> model.train_model(dataset, loss_fn, opt, num_epochs)
+    >>> model.calibrate_temperature(calib_x, calib_y)
     """
 
     def __init__(

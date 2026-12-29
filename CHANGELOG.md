@@ -111,8 +111,11 @@
   temperature stays as it was, with a `UserWarning`, when the model classifies
   every example correctly, as is common with few examples, or when the best one is
   higher and would leave the largest probability of the median example within 5% of
-  an equal share. A model no better than guessing causes that, and so can one far too large
-  value, such as a sentinel of 1e9 (#453). Otherwise
+  an equal share, as for a model no better than guessing. Up to 1% of the examples
+  (at least one) are left out of the fit, with a warning that counts them, when the
+  model prefers another class to their label by more than 10 times the median range
+  of its logits: one far too large value, such as a sentinel of 1e9, would decide the
+  temperature (#453). Otherwise
   `EquineProtonet.calibrate_temperature` also sets `use_temperature` to True;
   without it, `predict` ignored the temperature it had fitted. Models calibrated
   anew give different probabilities, and an `EquineGP` also different

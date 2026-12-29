@@ -951,6 +951,22 @@ def _require_calibration_examples(calib_x: torch.Tensor, calib_y: torch.Tensor) 
         raise ValueError("calib_x holds no examples; give at least one and its label.")
 
 
+def _fitted_examples(logits: torch.Tensor, columns: torch.Tensor) -> torch.Tensor:
+    """
+    Whether the largest logit of each row exceeds that of its class column by at most
+    10 times the median range (largest minus smallest logit) of the rows, on the CPU;
+    True for every row when that median is 0 or when more than 1% of the rows, and more
+    than one, exceed it.
+    """
+    logits = logits.detach().cpu().to(torch.float64)
+    largest = logits.amax(dim=1)
+    excess = largest - logits.gather(1, columns.cpu()[:, None])[:, 0]
+    typical = (largest - logits.amin(dim=1)).median()
+    fitted = (excess <= 10 * typical) | (typical == 0)
+    few = int((~fitted).sum()) <= max(1, len(fitted) // 100)
+    return fitted if few else torch.ones_like(fitted)
+
+
 def _best_temperature(
     logits: torch.Tensor, columns: torch.Tensor, highest: float, current: float
 ) -> float | None:
@@ -989,19 +1005,32 @@ def _best_temperature(
 def _fit_temperature(
     model: Equine, logits: torch.Tensor, columns: torch.Tensor
 ) -> bool:
-    """Set ``model.temperature`` to ``_best_temperature`` and return True; without
-    one, warn, leave it as it is and return False."""
+    """Set ``model.temperature`` to the ``_best_temperature`` of the
+    ``_fitted_examples`` and return True; without one, warn, leave it as it is and
+    return False. Warn with the number of the other examples, if any."""
+    logits, columns = logits.detach().cpu(), columns.cpu()
+    fitted = _fitted_examples(logits, columns)
+    left_out = len(fitted) - int(fitted.sum())
+    if left_out > 0:
+        _warn_at_caller(
+            f"{left_out} of {len(fitted)} calibration examples (the first in row "
+            f"{int((~fitted).nonzero()[0])}) are left out of the temperature's fit: the "
+            "model prefers another class to their label by more than 10 times the median "
+            "range of its logits. Check them for far too large values."
+        )
     dtypes = (model.temperature.dtype, torch.float32)
     highest = min(torch.finfo(dtype).max for dtype in dtypes)
-    best = _best_temperature(logits, columns, highest, model.temperature.item())
+    best = _best_temperature(
+        logits[fitted], columns[fitted], highest, model.temperature.item()
+    )
     if best is None:
         _warn_at_caller(
             f"The temperature stays at {model.temperature.item():g}: the model "
-            "classifies every calibration example correctly, or predicts them so badly "
-            "that the best temperature makes the class probabilities nearly equal, "
-            "which one example with a far too large value can cause. To fit one, call "
-            "calibrate_temperature with more examples, not used for training, and "
-            "without such values."
+            f"classifies every {'other ' if left_out else ''}calibration example "
+            "correctly, or predicts them so badly that the best temperature makes the "
+            "class probabilities nearly equal, which a far too large value can cause "
+            "when there are few examples. To fit one, call calibrate_temperature with "
+            "more examples, not used for training."
         )
         return False
     _set_temperature(model, torch.full_like(model.temperature, best))

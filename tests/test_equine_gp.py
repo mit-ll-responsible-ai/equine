@@ -1566,7 +1566,7 @@ def test_laplace_jl_projects_through_its_own_random_matrix_after_deepcopy() -> N
     """A deep copy's projection reads its own ``random_matrix``."""
     model, _, _ = quick_gp()
     model_copy = copy.deepcopy(model)
-    model_copy.model.random_matrix.zero_()
+    torch.nn.init.zeros_(model_copy.model.random_matrix)
     f = torch.randn(5, model.num_deep_features)
     assert model.model.jl(f).abs().sum().item() > 0
     assert model_copy.model.jl(f).abs().sum().item() == 0.0
@@ -2384,3 +2384,28 @@ def test_the_projection_keeps_the_distances_between_embeddings(width) -> None:
     embeddings = torch.randn(20, width)
     projected = model.model.jl(embeddings)
     torch.testing.assert_close(torch.pdist(projected), torch.pdist(embeddings))
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_the_projection_is_trained_unless_it_is_frozen(tmp_path, frozen) -> None:
+    """Training a GP over a frozen embedding model changes the matrix, unless it is
+    frozen too. A loaded copy has the same matrix and trains or keeps it likewise."""
+    x, y = separable_dataset()[1:]
+    torch.manual_seed(0)
+    embedding = eq.MLP(FEATURES, [8], 4).requires_grad_(False)
+    model = eq.EquineGP(embedding, 4, CLASSES, num_random_features=16)
+    model.model.random_matrix.requires_grad_(not frozen)
+    for _ in range(2):
+        before = model.model.random_matrix.detach().clone()
+        model.train_model(
+            torch.utils.data.TensorDataset(x, y),
+            torch.nn.CrossEntropyLoss(),
+            torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr=0.1),
+            num_epochs=1,
+        )
+        assert torch.equal(model.model.random_matrix, before) == frozen
+        model.save(tmp_path / "gp.eq")
+        loaded = eq.EquineGP.load(tmp_path / "gp.eq")
+        assert torch.equal(loaded.model.random_matrix, model.model.random_matrix)
+        torch.testing.assert_close(loaded.predict(x).classes, model.predict(x).classes)
+        model = loaded

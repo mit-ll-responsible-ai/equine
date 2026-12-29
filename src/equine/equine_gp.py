@@ -301,7 +301,7 @@ class _Laplace(torch.nn.Module):
     A private class to compute a Laplace approximation to a Gaussian Process (GP)
     """
 
-    random_matrix: torch.Tensor
+    random_matrix: torch.nn.Parameter
     covariance: torch.Tensor
     # The float64 sum the training-mode forwards of a pass add to, on the CPU for a
     # model on MPS; precision is its cast.
@@ -357,7 +357,7 @@ class _Laplace(torch.nn.Module):
         self.train_batch_size = 0
 
         random_matrix = _random_ortho(num_deep_features, num_gp_features).T
-        self.register_buffer("random_matrix", random_matrix)
+        self.random_matrix = torch.nn.Parameter(random_matrix.contiguous())
         self.normalize: torch.nn.LayerNorm = torch.nn.LayerNorm(
             num_gp_features, device="cpu"
         )
@@ -878,6 +878,13 @@ def _require_trained_laplace(
     )
 
 
+def _input_reference(head: "_Laplace") -> torch.nn.Module:
+    """The module whose first parameter gives ``head``'s inputs their dtype: the
+    embedding model if it has parameters, else ``head``."""
+    embedding = head.feature_extractor
+    return head if next(embedding.parameters(), None) is None else embedding
+
+
 def _require_input_example(example: object, model: torch.nn.Module) -> None:
     """Refuse a model file's ``input_example`` unless it is a tensor of shape
     ``(0, ...)`` and of a dtype a model file stores, real unless the first parameter
@@ -936,9 +943,9 @@ class EquineGP(Equine):
         Parameters
         ----------
         embedding_model : torch.nn.Module
-            Neural Network feature embedding. The GP projects its output with a fixed
-            matrix; over a frozen model, a trainable ``torch.nn.Linear`` as the last layer
-            of ``embedding_model`` learns a projection.
+            Neural Network feature embedding. The GP multiplies its output by a matrix
+            that is orthogonal in a new model and is trained with it, if ``opt`` holds
+            it, also over a frozen ``embedding_model``.
         emb_out_dim : int
             The number of deep features from the feature embedding, at least 3.
         num_classes : int
@@ -1754,13 +1761,11 @@ class EquineGP(Equine):
         """
         Move ``X`` to the model device; a floating input is cast to the model's dtype.
 
-        The reference is the Laplace head (``self.model``, see
-        ``utils._input_to_model``): its first parameter is the embedding
-        model's when that has one, else the head's own (``normalize.weight`` or
-        ``beta``). A parameter-less embedding such as ``nn.Identity`` gets an input in
-        the head's dtype.
+        The dtype is that of the embedding model's first parameter, or of the Laplace
+        head's if the embedding model has no parameters, such as ``nn.Identity`` (see
+        ``_input_reference`` and ``utils._input_to_model``).
         """
-        return _input_to_model(X, self.model, self.device)
+        return _input_to_model(X, _input_reference(self.model), self.device)
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         """
@@ -2176,7 +2181,9 @@ class EquineGP(Equine):
         eq_model.model.set_training_params(num_data, batch_size)
         eq_model.eval()
         if "input_example" in model_save:
-            _require_input_example(model_save["input_example"], eq_model.model)
+            _require_input_example(
+                model_save["input_example"], _input_reference(eq_model.model)
+            )
             eq_model.model._input_example = model_save["input_example"]
 
         # load_checkpoint returns CPU tensors; the support goes to the model's device.

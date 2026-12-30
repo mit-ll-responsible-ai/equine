@@ -116,12 +116,16 @@
 ### Changed
 - **Temperature calibration.** Both models have
   `calibrate_temperature(calib_x, calib_y)`, which `Equine` declares (#215).
-  One call sets the temperature at which the examples have the lowest NLL. In
+  One call sets the temperature at which the examples have the lowest NLL; for an
+  `EquineGP`, a share 1/(n+2) of the label of each of the n examples is spread
+  over all classes, so that it is also calibrated when it classifies every
+  example correctly. In
   EQUINE 0.1.8 the methods took a fixed number of small steps, so a call with
   the default settings barely moved the temperature (from 1.00 to 1.01 on an
   `EquineProtonet` whose best temperature was 2.5 to 3, #435), and
   `EquineProtonet.train_model` with `use_temperature` moved it to 1.02. The
-  temperature stays as it was, with a `UserWarning`, when the model classifies
+  temperature stays as it was, with a `UserWarning`, when an `EquineProtonet`
+  classifies
   every example correctly, as is common with few examples, or when the best one is
   higher and would leave the largest probability of the median example within 5% of
   an equal share, as for a model no better than guessing. Up to 1% of the examples

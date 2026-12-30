@@ -219,10 +219,9 @@ def fixture_gp_nondefault() -> eq.EquineGP:
     """The recipe of the float32 model in tests/fixtures/gp_v4_nondefault.eq, whose
     projection matrix is Gaussian instead of orthogonal.
 
-    ``fixture_gp`` with feature and label names, then ``calibrate_temperature``, which
-    keeps a temperature of 1.0 on this data. The stored file's temperature, which
-    differs from 1.0, came from an earlier calibration method. The stored file is
-    checked as stored, against tests/fixtures/expected.json.
+    ``fixture_gp`` with feature and label names, then ``calibrate_temperature``. The
+    stored file's temperature came from an earlier calibration method. The stored file
+    is checked as stored, against tests/fixtures/expected.json.
     """
     torch.manual_seed(0)
     model = eq.EquineGP(

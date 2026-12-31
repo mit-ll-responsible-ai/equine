@@ -20,7 +20,6 @@ import torch
 from beartype import beartype
 from scipy.stats import gaussian_kde
 from torchmetrics.classification import (
-    MulticlassAccuracy,
     MulticlassCalibrationError,
     MulticlassConfusionMatrix,
     MulticlassF1Score,
@@ -2603,8 +2602,11 @@ def generate_model_metrics(
     Returns
     -------
     dict[str, Any]
-        Dictionary of model metrics. ``"confusionMatrix"`` has one row per true
-        class and one column per predicted class, in column order.
+        Dictionary of model metrics. ``"accuracy"`` is the share of examples whose
+        most probable class is the true one, as is ``"microF1Score"``;
+        ``"balancedAccuracy"`` is the mean of that share over the classes in
+        ``true_y``. ``"confusionMatrix"`` has one row per true class and one column
+        per predicted class, in column order.
 
     Raises
     ------
@@ -2637,17 +2639,18 @@ def generate_model_metrics(
         true_y = _labels_to_columns(true_y, label_order)
     true_y = true_y.long().to(device)
     pred_y = torch.argmax(eq_preds.classes, dim=1)
-    accuracy = MulticlassAccuracy(num_classes=eq_preds.classes.shape[1]).to(device)
     f1_score = MulticlassF1Score(
         num_classes=eq_preds.classes.shape[1], average="micro"
     ).to(device)
     confusion_matrix = MulticlassConfusionMatrix(
         num_classes=eq_preds.classes.shape[1]
-    ).to(device)
+    ).to(device)(pred_y, true_y)
+    right, examples = confusion_matrix.diagonal(), confusion_matrix.sum(dim=1)
     metrics = {
-        "accuracy": accuracy(pred_y, true_y),
+        "accuracy": right.sum() / examples.sum(),
+        "balancedAccuracy": (right / examples)[examples > 0].mean(),
         "microF1Score": f1_score(pred_y, true_y),
-        "confusionMatrix": confusion_matrix(pred_y, true_y).tolist(),
+        "confusionMatrix": confusion_matrix.tolist(),
         "brierScore": brier_score(eq_preds.classes, true_y),
         "brierSkillScore": brier_skill_score(eq_preds.classes, true_y),
         "expectedCalibrationError": expected_calibration_error(

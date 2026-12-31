@@ -1152,7 +1152,10 @@
 - `generate_model_metrics` and `generate_model_summary` passed the true labels
   and the predictions to torchmetrics in the wrong order, so `accuracy` was
   wrong and `confusionMatrix` was transposed. `confusionMatrix` has one row per
-  true class and one column per predicted class (#174).
+  true class and one column per predicted class (#174). `accuracy` was also a mean
+  over the classes, which differs from the share of correct predictions when they
+  have different numbers of examples. It is that share now, and the new
+  `balancedAccuracy` is the mean over the classes in the true labels.
 - `generate_model_summary` let a `model.train_summary` key named like a computed
   entry (`accuracy`, `numTestExamples`) replace it. The computed entries are now
   kept; `train_summary` adds only the keys they lack.

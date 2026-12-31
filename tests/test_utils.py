@@ -737,6 +737,7 @@ def test_metric_summary(two_tensors) -> None:
     eq_out = eq.EquineOutput(yh, torch.ones(yt.size()), torch.ones(yt.size()))
     metrics = eq.utils.generate_model_metrics(eq_out, yt)
     assert "accuracy" in metrics
+    assert "balancedAccuracy" in metrics
     assert "microF1Score" in metrics
     assert "brierScore" in metrics
     assert "brierSkillScore" in metrics
@@ -1038,14 +1039,22 @@ def test_generate_model_metrics_known_confusion_matrix() -> None:
     probs = torch.nn.functional.one_hot(torch.tensor([0, 0, 0, 1, 1, 1]), 3).float()
     out = eq.EquineOutput(classes=probs, ood_scores=torch.zeros(6), embeddings=probs)
     metrics = eq.utils.generate_model_metrics(out, y_true)
-    # MulticlassAccuracy(num_classes=3) defaults to average="macro": the mean of
-    # the per-class recalls. class 0 -> 3/4, class 1 -> 1/1, class 2 -> 0/1,
-    # so (0.75 + 1 + 0) / 3 = 7/12. With the arguments swapped the "classes"
-    # are the predicted labels and the value comes out as 4/9.
-    assert metrics["accuracy"] == pytest.approx(7 / 12)
+    # 4 of the 6 examples are right: 3/4 of class 0, 1/1 of class 1, 0/1 of class 2.
+    assert metrics["accuracy"] == metrics["microF1Score"] == pytest.approx(4 / 6)
+    assert metrics["balancedAccuracy"] == pytest.approx((3 / 4 + 1 + 0) / 3)
     # rows = true class, columns = predicted class. The swapped call returns the
     # transpose, [[3, 0, 0], [1, 1, 1], [0, 0, 0]].
     assert metrics["confusionMatrix"] == [[3, 1, 0], [0, 1, 0], [0, 1, 0]]
+
+
+def test_balanced_accuracy_leaves_out_a_class_without_examples() -> None:
+    """A class of the model that ``true_y`` does not hold, predicted or not, is not in
+    the mean."""
+    probs = torch.eye(4)[[0, 0, 2, 1]]
+    out = eq.EquineOutput(classes=probs, ood_scores=torch.zeros(4), embeddings=probs)
+    metrics = eq.generate_model_metrics(out, torch.tensor([0, 0, 0, 1]))
+    assert metrics["accuracy"] == pytest.approx(3 / 4)
+    assert metrics["balancedAccuracy"] == pytest.approx((2 / 3 + 1) / 2)
 
 
 def _spd(classes: int, dim: int) -> torch.Tensor:

@@ -4080,11 +4080,12 @@ def test_two_classes_train_and_update_support() -> None:
 def test_a_class_of_2_to_the_15_examples_or_more_is_embedded_in_chunks(
     tmp_path,
 ) -> None:
-    """update_support and load embed a class of 2**15 - 1 support examples in one
-    pass, a class of 2**15 in two passes of 2**14 examples and a class of 2**15 + 1
-    in passes of 2**14 and 2**14 + 1 examples; each class's embeddings equal
-    compute_embeddings of the examples of its passes, concatenated. In training
-    mode, Protonet.update_support embeds each class in one pass."""
+    """update_support, and load of a file without support_embeddings, embed a class of
+    2**15 - 1 support examples in one pass, a class of 2**15 in two passes of 2**14
+    examples and a class of 2**15 + 1 in passes of 2**14 and 2**14 + 1 examples; each
+    class's embeddings equal compute_embeddings of the examples of its passes,
+    concatenated. In training mode, Protonet.update_support embeds each class in one
+    pass."""
     sizes = [2**15 - 1, 2**15, 2**15 + 1]
     passes = [[2**15 - 1], [2**14, 2**14], [2**14, 2**14 + 1]]
     gen = torch.Generator().manual_seed(0)
@@ -4102,8 +4103,10 @@ def test_a_class_of_2_to_the_15_examples_or_more_is_embedded_in_chunks(
         support_x, support_y, calib_x=calib_x, calib_y=torch.arange(9) % 3
     )
     assert rows == [*passes[0], *passes[1], *passes[2], 9]
+    checkpoint = model._to_checkpoint()
+    del checkpoint["support_embeddings"]
     path = tmp_path / "m.eq"
-    model.save(path)
+    _model_file.write(path, checkpoint)
     rows.clear()
     loaded = eq.EquineProtonet.load(path, embedding_model=recorded(eq.MLP(2, [4], 2)))
     assert [n for n in rows if n > 1] == [*passes[0], *passes[1], *passes[2]]

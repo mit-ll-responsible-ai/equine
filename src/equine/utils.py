@@ -1229,6 +1229,49 @@ def _support_from_file(support: Any) -> OrderedDict[int, torch.Tensor]:
     return converted
 
 
+def _embeds_support(
+    embeddings: Any, support: Mapping[int, torch.Tensor], width: int
+) -> bool:
+    """
+    Whether ``embeddings`` is a dictionary of the labels of ``support``, in its order,
+    to finite floating-point tensors, each a row of ``width`` features for each example
+    of its label.
+    """
+    return (
+        isinstance(embeddings, dict)
+        and list(embeddings) == list(support)
+        and all(
+            isinstance(rows, torch.Tensor)
+            and rows.is_floating_point()
+            and rows.shape == (len(support[label]), width)
+            and bool(torch.isfinite(rows).all())
+            for label, rows in embeddings.items()
+        )
+    )
+
+
+def _support_embeddings_from_file(
+    embeddings: Any, support: Mapping[int, torch.Tensor], width: int, device: str
+) -> OrderedDict[int, torch.Tensor]:
+    """
+    A checkpoint's ``support_embeddings`` on ``device``.
+
+    Raises
+    ------
+    ValueError
+        If they do not fit ``support`` and ``width`` (see ``_embeds_support``), or
+        ``device`` lacks the dtype of one.
+    """
+    if not _embeds_support(embeddings, support, width):
+        raise ValueError(
+            "Model file's support_embeddings are not one finite floating-point row of "
+            f"{width} features for each example of its support, under the support's "
+            "labels in their order; " + _FILE_REPAIR
+        )
+    _require_supported_dtypes(list(embeddings.values()), torch.device(device))
+    return OrderedDict((label, embeddings[label].to(device)) for label in support)
+
+
 def _embed_first_examples(
     embedding: torch.nn.Module,
     support: Mapping[int, torch.Tensor],
@@ -1238,14 +1281,16 @@ def _embed_first_examples(
     """
     ``embedding`` of the first example of each class of ``support`` on ``device``, in
     eval mode and without autograd; every submodule's mode is restored (see
-    ``_eval_mode``). An exception raised on the example of class ``label`` is replaced
-    by ``refusal(label, exception)``, raised from it.
+    ``_eval_mode``). An exception raised on the example of class ``label``, or for an
+    output that is not one row for it (see ``_embed``), is replaced by
+    ``refusal(label, exception)``, raised from it.
     """
     embedded = []
     with _eval_mode(embedding), torch.no_grad():
         for label, rows in support.items():
             try:
-                embedded.append(embedding(_input_to_model(rows[:1], embedding, device)))
+                x = _input_to_model(rows[:1], embedding, device)
+                embedded.append(_embed(embedding, x, {}, "support_x"))
             except Exception as err:
                 raise refusal(label, err) from err
     return embedded
@@ -1258,8 +1303,9 @@ def _require_embedded_support(
     update_support: str,
 ) -> None:
     """Refuse to save a model whose ``embedding`` raises on the first example of a
-    class of its ``support`` (see ``_embed_first_examples``), naming the class and
-    ``update_support`` as the repair."""
+    class of its ``support`` or does not output one row for it (see
+    ``_embed_first_examples``), naming the class and ``update_support`` as the
+    repair."""
     _embed_first_examples(
         embedding,
         support,

@@ -208,7 +208,7 @@
   under `torch.no_grad()` now. `save()` runs the embedding model on the first
   example of each class of the support, so its forward hooks fire once per class
   during a save. `EquineGP.update_support`
-  and `EquineGP.load` embed the support set once per class; loaded GP models
+  embeds the support set once per class; loaded GP models
   expose `support_embeddings` (#214). The public
   `EquineGP.compute_prototypes()` still re-embeds the support and returns the
   prototypes without storing anything on the model.
@@ -398,11 +398,26 @@
   the weights stored in the file are refused too, apart from the identity head
   of an `EquineProtonet` file without head weights. Known limit: the work done
   after loading grows with the number of support rows times the embedding's
-  width (embedding the support set) and, for an `EquineProtonet` file without
+  width (embedding the support set of a file without `support_embeddings`) and, for
+  an `EquineProtonet` file without
   head weights, with the square of that width (building the identity head), and,
   for an `EquineGP` file, with the cube of `num_random_features` (the Cholesky
   factorization that checks its stored covariance), so it can exceed the file's
   size even for an honest file.
+- **Loading a model embeds one support example**; EQUINE 0.1.8 embedded the whole
+  support for both classes. `save()` writes the model's `support_embeddings`, one row
+  for each support example, and the loaded model holds them, also when the embedding
+  model changed after the last fit or the model is loaded onto another device; an
+  `EquineGP`'s prototypes are their means. The first example of the support is
+  embedded, so an embedding model (the file's, or the `embedding_model=` passed) that
+  cannot read that example, or does not output one row of the saved number of features
+  for it, is refused. A file without `support_embeddings` has its whole support
+  embedded: `equine.upgrade` writes such files, and so does `save()` when the
+  embeddings are not one finite row for each support example, as after removing some
+  without `update_support`. Loading
+  refuses `support_embeddings` with other labels than the support (or in another
+  order), another number of rows or features, a dtype that is not floating-point or
+  that the device lacks, or a NaN or infinite value, naming the repair.
 - Settings keys that the model class does not accept are refused with a
   `ValueError`. `EquineGP` files saved by EQUINE 0.1.5 or earlier store
   `use_temperature`, which EquineGP has not accepted since 0.1.6 (such files
@@ -612,11 +627,10 @@
   covariance matrix (1 GiB at 16384 rows in float32). Memory grows linearly
   with the batch size and large batches run faster; predictions are equal up
   to floating-point rounding (#181).
-- `EquineProtonet.update_support`, `load` and the final support of
-  `train_model` embed a class of 2**15 support examples or more in chunks of
-  2**14 examples instead of in one pass, so loading a 30.8 MiB file whose
-  support holds 1,000,000 examples, with a 256-wide `MLP`, peaks at 188 MiB
-  instead of 1,082 MiB on a Mac (arm64); for an embedding model whose output
+- `EquineProtonet.update_support`, the final support of `train_model`, and `load`
+  of a file without `support_embeddings` embed a class of 2**15 support examples or
+  more in chunks of 2**14 examples instead of in one pass, so the embedding model
+  reads fewer than 2**15 support examples at a time; for an embedding model whose output
   for an example does not depend on the other examples in its batch, the
   embeddings and predictions equal those of one pass up to rounding (the same
   bits on the CPU on macOS in the cases measured; on Linux x86-64 with MKL, a
@@ -1172,11 +1186,12 @@
   `EquineProtonet` with the new support and the old outlier-score KDEs, and an
   error in the embedding model left an `EquineGP` with the new support and the
   old support embeddings and prototypes. `save()` refuses a model whose
-  embedding model raises on the first example of a class of its support, naming
-  the class (a support changed through the dictionary `get_support()` returns,
-  or an EQUINE 0.1.8 `EquineProtonet` unpickled after its `update_support` or
-  `train_model` raised in the embedding model), writing nothing; the loaders
-  refuse a file whose support its embedding model raises on.
+  embedding model raises on the first example of a class of its support, or does
+  not output one row for it, naming the class (a support changed through the
+  dictionary `get_support()` returns, or an EQUINE 0.1.8 `EquineProtonet` unpickled
+  after its `update_support` or `train_model` raised in the embedding model), writing
+  nothing; the loaders refuse a file whose embedding model raises on a support example
+  they embed.
 - A Protonet class with a single support example got a NaN variance that
   prediction treated as zero distance, so every query was assigned to that
   class. A diagonal or full covariance now needs at least 2 examples per class,

@@ -7,6 +7,7 @@ import os
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Sized
 from datetime import datetime
+from itertools import islice
 from typing import Any, NoReturn, Self, cast
 
 import icontract
@@ -39,6 +40,7 @@ from .utils import (
     _divided_by_temperature,
     _embed,
     _embedding_checkpoint,
+    _embeds_support,
     _fit_temperature,
     _freeze_as_saved,
     _frozen_parameters,
@@ -76,6 +78,7 @@ from .utils import (
     _restart_temperature,
     _restored_on_failure,
     _set_temperature,
+    _support_embeddings_from_file,
     _support_from_file,
     _train_summary_from_file,
     _unembedded_support,
@@ -1901,7 +1904,9 @@ class EquineGP(Equine):
 
         The embedding model (the feature extractor) is stored as a *recipe*
         (registered architecture name plus constructor arguments) and a
-        ``state_dict`` taken in eval mode, so the file holds only data.
+        ``state_dict`` taken in eval mode, so the file holds only data. The support is
+        stored with ``support_embeddings``, unless they are not one finite row for each
+        of its examples, as after removing some without ``update_support``.
 
         Parameters
         ----------
@@ -1911,9 +1916,9 @@ class EquineGP(Equine):
         Raises
         ------
         ValueError
-            If the embedding model is not a registered architecture or raises on the
-            first example of a class of the support, a label of the support is not a
-            class index, the support's classes hold
+            If the embedding model is not a registered architecture, or raises on the
+            first example of a class of the support or does not output one row for it,
+            a label of the support is not a class index, the support's classes hold
             examples of different shapes, the model holds a value a model file does
             not store (see ``equine._model_file``), its ``feature_names`` or
             ``label_names`` is a string, its ``train_summary`` is not a dictionary
@@ -2018,6 +2023,11 @@ class EquineGP(Equine):
         example = self.model._input_example
         if example is not None and example.dtype in _model_file._DTYPES:
             save_data["input_example"] = self._input_to_model(example)
+        embeddings = self.support_embeddings
+        if _embeds_support(embeddings, self.support, self.num_random_features):
+            save_data["support_embeddings"] = {
+                int(label): rows.detach() for label, rows in embeddings.items()
+            }
         return save_data
 
     @classmethod
@@ -2033,9 +2043,11 @@ class EquineGP(Equine):
 
         Loading runs no code from the file: it is a safetensors file (see
         ``utils.load_checkpoint``) and the embedding model is rebuilt from its recipe
-        through the architecture registry. ``support_embeddings`` and ``prototypes``
-        are computed from the file's support with the file's weights. Each parameter
-        gets the ``requires_grad`` it had in the saved model.
+        through the architecture registry. ``support_embeddings`` are the file's, and
+        ``prototypes`` their means. The first example of the support is embedded, so an
+        embedding model that cannot read that example is refused. For a file without
+        ``support_embeddings``, as ``equine.upgrade`` writes, the whole support is
+        embedded. Each parameter gets the ``requires_grad`` it had in the saved model.
 
         Parameters
         ----------
@@ -2080,6 +2092,8 @@ class EquineGP(Equine):
             of its ``laplace_model_save`` other than ``precision`` holds a NaN or
             infinite value, or its ``seen_data`` is not above ``num_data`` minus
             ``train_batch_size``.
+            If the file's ``support_embeddings`` are not one finite floating-point row
+            of ``num_random_features`` features for each example of its support.
             If ``cls`` is a subclass whose
             ``__init__`` does not take a setting of the file that
             ``EquineGP.__init__`` takes. If the file's ``input_example`` is not a
@@ -2197,21 +2211,31 @@ class EquineGP(Equine):
             )
             eq_model.model._input_example = model_save["input_example"]
 
-        # load_checkpoint returns CPU tensors; the support goes to the model's device.
+        # load_checkpoint returns CPU tensors; the support goes to the model's device. A
+        # file with support_embeddings has the first example of its support embedded.
+        stored = "support_embeddings" in model_save
         try:
             support = OrderedDict(
                 (label, x.to(eq_model.device)) for label, x in stored_support.items()
             )
-            if len(support) > 0:
-                eq_model.support = support
-                with torch.no_grad():
-                    eq_model.support_embeddings = OrderedDict(
-                        (label, eq_model.compute_embeddings(x))
-                        for label, x in support.items()
-                    )
-                    eq_model.prototypes = eq_model._prototypes_from_embeddings()
+            eq_model.support = support
+            with torch.no_grad():
+                embeddings = OrderedDict(
+                    (label, eq_model.compute_embeddings(x[:1] if stored else x))
+                    for label, x in islice(support.items(), 1 if stored else None)
+                )
         except Exception as err:
             raise _unembedded_support(err, embedding_model is not None) from err
+        if stored:
+            embeddings = _support_embeddings_from_file(
+                model_save["support_embeddings"],
+                support,
+                eq_model.num_random_features,
+                eq_model.device,
+            )
+        if len(support) > 0:
+            eq_model.support_embeddings = embeddings
+            eq_model.prototypes = eq_model._prototypes_from_embeddings()
 
         _freeze_as_saved(eq_model, model_save)
         return eq_model

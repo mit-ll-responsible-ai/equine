@@ -2079,20 +2079,31 @@ def test_gp_train_model_with_vis_support_refuses_labels_on_another_device_first(
 
 @pytest.mark.accelerator
 @_NEEDS_MPS
-@pytest.mark.parametrize("name", ["prototypes", "covariance", "global_mean"])
-def test_a_float64_fit_is_refused_on_mps_naming_the_cpu(tmp_path, name):
-    """A file whose ``fit`` holds a float64 tensor other than a FULL covariance is
-    refused on MPS, requested or recorded in the file, and loads on the CPU."""
-    model, x, _ = _protonet("mps")
+@pytest.mark.parametrize(
+    "build, entry, name",
+    [
+        (_protonet, "fit", "prototypes"),
+        (_protonet, "fit", "covariance"),
+        (_protonet, "fit", "global_mean"),
+        (_protonet, "support_embeddings", 1),
+        (lambda d: _gp(d, vis_support=True), "support_embeddings", 1),
+    ],
+    ids=["prototypes", "covariance", "global_mean", "embeddings", "gp-embeddings"],
+)
+def test_a_float64_fit_is_refused_on_mps_naming_the_cpu(tmp_path, build, entry, name):
+    """A file whose ``fit`` or ``support_embeddings`` holds a float64 tensor other than
+    a FULL covariance is refused on MPS, requested or recorded in the file, and loads on
+    the CPU."""
+    model, x, _ = build("mps")
     path = str(tmp_path / "m.eq")
     model.save(path)
     checkpoint = _model_file.read(path)
-    checkpoint["fit"][name] = checkpoint["fit"][name].double()
+    checkpoint[entry][name] = checkpoint[entry][name].double()
     _model_file.write(path, checkpoint)
     for device in (None, "mps"):
         with pytest.raises(ValueError, match="float64 tensor, which mps does not.*cpu"):
-            eq.EquineProtonet.load(path, device)
-    assert_valid_prediction(eq.EquineProtonet.load(path, "cpu").predict(x), len(x), 3)
+            type(model).load(path, device)
+    assert_valid_prediction(type(model).load(path, "cpu").predict(x), len(x), 3)
 
 
 @pytest.mark.accelerator

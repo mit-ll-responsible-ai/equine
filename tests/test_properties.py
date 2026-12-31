@@ -437,9 +437,7 @@ def test_round_trip(kind, options, assigned, refit, untrained, fault):
     """A calibrated model built with generated options, or an untrained one (a
     Protonet given its support), loads from its file, through either loader and
     again after a second save, with the same settings, stored tensors and
-    predictions (a GP's support embeddings and prototypes are those load computes
-    from its support with the file's weights). With a setting (refitted or not) or
-    an embedding buffer assigned
+    predictions. With a setting (refitted or not) or an embedding buffer assigned
     after training, or over an embedding with a non-persistent floating buffer, it
     does the same. A model that refuses to save writes no file,
     with ValueError, or with a RuntimeError that save documents (untrained; or

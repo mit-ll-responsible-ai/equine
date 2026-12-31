@@ -12,6 +12,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from datetime import datetime
 from enum import Enum
+from itertools import islice
 from typing import Any, Self, cast
 
 import icontract
@@ -48,6 +49,7 @@ from .utils import (
     _embed,
     _embed_first_examples,
     _embedding_checkpoint,
+    _embeds_support,
     _EpisodeSampler,
     _fit_temperature,
     _freeze_as_saved,
@@ -95,6 +97,7 @@ from .utils import (
     _set_temperature,
     _shown,
     _state_dict_mismatch,
+    _support_embeddings_from_file,
     _support_from_file,
     _train_summary_from_file,
     _unembedded_support,
@@ -1095,6 +1098,7 @@ class Protonet(torch.nn.Module):
         *,
         _global_moments: bool = True,
         _name: str = "support_x",
+        _embeddings: OrderedDict[int, torch.Tensor] | None = None,
     ) -> None:
         """
         Method to update the support examples, and all the calculations that rely on them.
@@ -1125,6 +1129,9 @@ class Protonet(torch.nn.Module):
         _name : str, optional
             Private, keyword-only. What the support examples are, named when the
             embedding model cannot read them.
+        _embeddings : OrderedDict, optional
+            Private, keyword-only. The embeddings of ``support``, on the model's device;
+            None embeds it. Only ``EquineProtonet._from_checkpoint`` passes it.
         """
         # Through the model boundary: on the device and, for floating support, in the
         # embedding's dtype; embedded while the model holds its previous support.
@@ -1148,9 +1155,11 @@ class Protonet(torch.nn.Module):
             with _autocast_off(device_type):
                 return torch.cat(chunks)
 
-        self.support_embeddings = OrderedDict(
-            (label, embedded(x)) for label, x in moved.items()
-        )
+        if _embeddings is None:
+            _embeddings = OrderedDict(
+                (label, embedded(x)) for label, x in moved.items()
+            )
+        self.support_embeddings = _embeddings
         self.support = moved
 
         with torch.inference_mode(False), _autocast_off(device_type):
@@ -2630,7 +2639,9 @@ class EquineProtonet(Equine):
         name plus constructor arguments) and a ``state_dict`` taken in eval mode, so
         the file holds only data. The prototypes, covariances and global moments that
         ``predict`` reads are stored as they are, so the loaded model predicts what
-        this one predicts, also when its weights changed after its last fit. A model
+        this one predicts, also when its weights changed after its last fit. The support
+        is stored with ``support_embeddings``, unless they are not one finite row for
+        each of its examples, as after removing some without ``update_support``. A model
         head equal, dtype included, to the one ``Protonet.create_model_head`` builds is
         not stored; ``load`` builds it again, in the default dtype at load time.
 
@@ -2649,21 +2660,20 @@ class EquineProtonet(Equine):
             was assigned after the fit (see ``__init__``); the support holds a class
             with fewer examples than ``pred_cov_type`` needs (2, or 1 when it is
             UNIT); the embedding model raises on the first example of a class of the
-            support; the support's classes hold examples of different shapes; the
-            support does not hold the classes of its last fit, in their order; the
-            outlier-score KDEs and the support hold different labels; the
-            embedding model is not a registered architecture; an outlier-score KDE
-            has unequal weights; ``model.epsilon`` is not 0, or a number that
-            float32 holds as a finite value above 0, ``min_kde_samples`` is not
-            None or an int of at least 1 (only a pickle can hold such a value),
+            support or does not output one row for it; the support's classes hold
+            examples of different shapes; the support does not hold the classes of its
+            last fit, in their order; the outlier-score KDEs and the support hold
+            different labels; the embedding model is not a registered architecture; an
+            outlier-score KDE has unequal weights; ``model.epsilon`` is not 0, or a
+            number that float32 holds as a finite value above 0, ``min_kde_samples`` is
+            not None or an int of at least 1 (only a pickle can hold such a value),
             ``emb_out_dim`` is not ``model.model.emb_out_dim``, or
             ``model.model.cov_type`` is not a ``CovType``; ``feature_names`` or
-            ``label_names`` is a string; its
-            ``train_summary`` is not a dictionary whose ``modelType`` is the name of
-            its class; its temperature is not a finite value above 0; a
-            tensor of the model head holds a NaN or infinite value; or the model
-            holds a value a model file does not store (see ``equine._model_file``).
-            Nothing is written.
+            ``label_names`` is a string; its ``train_summary`` is not a dictionary whose
+            ``modelType`` is the name of its class; its temperature is not a finite
+            value above 0; a tensor of the model head holds a NaN or infinite value; or
+            the model holds a value a model file does not store (see
+            ``equine._model_file``). Nothing is written.
         RuntimeError
             If the model has no support examples (neither ``train_model`` nor
             ``update_support`` has run).
@@ -2804,6 +2814,11 @@ class EquineProtonet(Equine):
                 self.train_summary, type(self).__name__
             ),
         }
+        embeddings = self.model.support_embeddings
+        if _embeds_support(embeddings, self.model.support, self.emb_out_dim):
+            save_data["support_embeddings"] = {
+                int(label): rows.detach() for label, rows in embeddings.items()
+            }
         return save_data
 
     @classmethod
@@ -2821,11 +2836,15 @@ class EquineProtonet(Equine):
         ``utils.load_checkpoint``) and the embedding model is rebuilt from its recipe
         through the architecture registry. The model head takes the weights in the
         file's ``model_head_save``, in their stored dtypes; when it is empty, the head
-        stays as ``Protonet.create_model_head`` builds it (the identity). The file's
-        support is embedded as ``update_support`` embeds it, a class of 2**15 examples
-        or more in chunks of 2**14 examples; the prototypes, covariances and global
-        moments are the file's, or computed from those embeddings for a file without
-        them. Each parameter gets the ``requires_grad`` it had in the saved model.
+        stays as ``Protonet.create_model_head`` builds it (the identity). The
+        ``support_embeddings`` are the file's. The first example of the support is
+        embedded, so an embedding model that cannot read that example, or does not
+        output ``emb_out_dim`` features for it, is refused. For a file without
+        ``support_embeddings``, as ``equine.upgrade`` writes, the whole support is
+        embedded as ``update_support`` embeds it, a class of 2**15 examples or more in
+        chunks of 2**14 examples. The prototypes, covariances and global moments are
+        the file's, or computed from the support embeddings for a file without them.
+        Each parameter gets the ``requires_grad`` it had in the saved model.
 
         Parameters
         ----------
@@ -2869,8 +2888,9 @@ class EquineProtonet(Equine):
             number that float32 holds as a finite value above 0. If a tensor of the
             file's ``model_head_save`` holds a
             NaN or infinite value, or its ``outlier_kde`` and ``support`` hold
-            different labels. If the file's ``fit`` does not match its support (see
-            ``_take_fit``).
+            different labels. If the file's ``support_embeddings`` are not one finite
+            floating-point row of ``emb_out_dim`` features for each example of its
+            support, or its ``fit`` does not match its support (see ``_take_fit``).
         """
         model_save = _load_checkpoint_for_device(path, device)
         with _restored_on_failure(embedding_model):
@@ -3018,19 +3038,21 @@ class EquineProtonet(Equine):
 
         _require_weights_dict(head_save, "model_head_save")
         supplied = embedding_model is not None
-        # The first row of every class of the support is embedded on the CPU before
-        # the model is built; emb_out_dim must be the first class's output width.
+        # The first row of the support's first class (of every class for a file without
+        # support_embeddings) is embedded on the CPU before the model is built;
+        # emb_out_dim must be the first class's output width.
+        stored = "support_embeddings" in model_save
         try:
             embedding.to("cpu")
         except Exception as err:
             raise _unembedded_support(err, supplied) from err
         probe = _embed_first_examples(
             embedding,
-            support,
+            dict(islice(support.items(), 1 if stored else None)),
             "cpu",
             lambda label, err: _unembedded_support(err, supplied, label),
         )[0]
-        width = probe.shape[-1] if probe.dim() > 0 else 1
+        width = probe.shape[-1]
         if settings["emb_out_dim"] != width:
             raise ValueError(
                 "Model file's settings['emb_out_dim'] is not the "
@@ -3057,9 +3079,14 @@ class EquineProtonet(Equine):
         if head_save:
             _load_head_weights(eq_model.model.model_head, head_save)
         eq_model.eval()
+        embeddings = None
+        if stored:
+            embeddings = _support_embeddings_from_file(
+                model_save["support_embeddings"], support, width, eq_model.device
+            )
         try:
             with torch.no_grad():
-                eq_model.model.update_support(support)
+                eq_model.model.update_support(support, _embeddings=embeddings)
         except Exception as err:
             raise _unembedded_support(
                 err, supplied and not eq_model.model.support

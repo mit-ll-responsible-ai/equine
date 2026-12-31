@@ -40,6 +40,7 @@ from conftest import (
     assert_predictions_close,
     available_devices,
     gc_paused,
+    stored_tensors,
 )
 from golden_data import (
     golden_dtype,
@@ -257,6 +258,59 @@ def test_a_supplied_architecture_that_cannot_embed_the_support_is_named(
             "none to rebuild the file's own."
         )
         assert_same(model, loader(path), X)
+
+
+_THREE_DIMENSIONS = (
+    r"model file's support \(ValueError: The embedding model outputs shape \(1, 1, 3\) "
+    r"for the 1 example\(s\) of .*, not one row per example; .* pass an embedding_model "
+)
+
+
+@pytest.mark.parametrize(
+    "train, change, message",
+    [
+        pytest.param(
+            train_protonet,
+            lambda out: out[:, :2],
+            r"settings\['emb_out_dim'\] is not the 2 features its embedding model",
+            id="protonet",
+        ),
+        pytest.param(
+            train_gp,
+            lambda out: out[:, :2],
+            r"^The embedding_model could not embed the model file's support \(",
+            id="gp",
+        ),
+        pytest.param(
+            train_protonet,
+            lambda out: out.unsqueeze(1),
+            r"^The embedding_model could not embed class 0 of the " + _THREE_DIMENSIONS,
+            id="protonet-3-d",
+        ),
+        pytest.param(
+            train_gp,
+            lambda out: out.unsqueeze(1),
+            r"^The embedding_model could not embed the " + _THREE_DIMENSIONS,
+            id="gp-3-d",
+        ),
+    ],
+)
+def test_a_supplied_architecture_of_another_width_is_refused(
+    tmp_path, train, change, message
+) -> None:
+    """An embedding_model whose weights fit the file but that outputs fewer features
+    than the saved model's, or an extra dimension, is refused."""
+
+    class Changed(eq.MLP):
+        def forward(self, x):
+            return change(super().forward(x))
+
+    model, _ = train(eq.MLP(6, [16], 3))
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    for loader in (type(model).load, eq.load_equine_model):
+        with pytest.raises(ValueError, match=message):
+            loader(path, embedding_model=Changed(6, [16], 3))
 
 
 @pytest.mark.parametrize("device", ["cpu", "cpu:0"])
@@ -1653,14 +1707,110 @@ def test_a_support_of_other_classes_than_its_fit_is_not_saved(tmp_path, change) 
     model.save(path)
 
 
-def test_a_file_without_a_fit_loads(tmp_path) -> None:
-    """A file without ``fit``, as ``equine.upgrade`` writes, computes it from its
-    support."""
-    model, x = train_protonet(BasicEmbeddingModel(6, 3))
+def _load_counting_rows(load, path) -> tuple[Any, list[int]]:
+    """The model ``load`` returns for ``path`` and the number of examples in each
+    forward of its embedding model during the load."""
+    module, rows = BasicEmbeddingModel(6, 3), []
+    hook = module.register_forward_pre_hook(lambda _, args: rows.append(len(args[0])))
+    model = load(path, embedding_model=module)
+    hook.remove()
+    return model, rows
+
+
+@pytest.mark.parametrize(
+    "train, without, embedded",
+    [
+        (train_protonet, ["fit"], [1]),
+        (train_protonet, ["support_embeddings"], [1, 1, 1, 10, 10, 10]),
+        (train_protonet, ["fit", "support_embeddings"], [1, 1, 1, 10, 10, 10]),
+        (train_gp, ["support_embeddings"], [25, 25, 25]),
+    ],
+    ids=["protonet-fit", "protonet-embeddings", "protonet-both", "gp-embeddings"],
+)
+def test_a_file_without_a_fit_or_support_embeddings_loads(
+    tmp_path, train, without, embedded
+) -> None:
+    """A file without ``fit``, ``support_embeddings`` or both, as ``equine.upgrade``
+    writes, computes the first from the second and the second from its support."""
+    model, X = train(BasicEmbeddingModel(6, 3))
     path = str(tmp_path / "m.eq")
     model.save(path)
-    _rewrite(path, fit=...)
-    assert_predictions_close(eq.EquineProtonet.load(path).predict(x), model.predict(x))
+    _rewrite(path, **dict.fromkeys(without, ...))
+    loaded, rows = _load_counting_rows(type(model).load, path)
+    assert rows == embedded
+    assert_predictions_close(loaded.predict(X), model.predict(X))
+    torch.testing.assert_close(loaded.support_embeddings, model.support_embeddings)
+    torch.testing.assert_close(loaded.prototypes, model.prototypes)
+
+
+@pytest.mark.parametrize(
+    "train, options",
+    [
+        pytest.param(train_gp, {}, id="gp"),
+        *(
+            pytest.param(train_protonet, {"pred_cov_type": t}, id=f"protonet-{t.value}")
+            for t in eq.CovType
+        ),
+    ],
+)
+def test_a_load_embeds_one_example_and_keeps_every_saved_tensor(
+    tmp_path, train, options
+) -> None:
+    """A model whose embedding weights changed after its fit loads with the tensors it
+    was saved with (support embeddings, prototypes and covariances included), embedding
+    one example, and saves an equal file."""
+    model, X = train(BasicEmbeddingModel(6, 3), **options)
+    with torch.no_grad():
+        next(model.embedding_model.parameters()).add_(0.5)
+    path, again = str(tmp_path / "m.eq"), str(tmp_path / "again.eq")
+    model.save(path)
+    for load in (type(model).load, eq.load_equine_model):
+        loaded, rows = _load_counting_rows(load, path)
+        assert rows == [1]
+        assert_same(model, loaded, X)
+        tensors = stored_tensors(loaded)
+        for name, tensor in stored_tensors(model).items():
+            assert _same(tensors[name], tensor), name
+        loaded.save(again)
+        (first, metadata), (second, other) = (
+            _model_file.encode(_model_file.read(file)) for file in (path, again)
+        )
+        assert metadata == other
+        assert all(_same(first[name], second[name]) for name in first)
+
+
+@pytest.mark.parametrize(
+    "train, cls, change",
+    [
+        (*_P, "fewer-rows"),
+        (*_P, "nan"),
+        (*_G, "fewer-rows"),
+        (*_G, "nan"),
+        (*_G, "fewer-classes"),
+    ],
+)
+def test_support_embeddings_that_do_not_fit_the_support_are_not_saved(
+    tmp_path, train, cls, change
+) -> None:
+    """A model whose support was cut in the dictionary get_support() returns (a class
+    of it removed, for an EquineGP), or whose support_embeddings hold NaN, saves a file
+    without them; loading it embeds the support."""
+    model, X = train(BasicEmbeddingModel(6, 3))
+    if change == "nan":
+        _first_nan(model.support_embeddings[0])
+    elif change == "fewer-classes":
+        del model.get_support()[2]
+    else:
+        model.get_support()[0] = model.get_support()[0][:5]
+    path = str(tmp_path / "m.eq")
+    model.save(path)
+    assert "support_embeddings" not in _model_file.read(path)
+    loaded = cls.load(path)
+    assert_same(model, loaded, X)
+    assert list(loaded.support_embeddings) == list(model.get_support())
+    for label, rows in model.get_support().items():
+        embedded = loaded.support_embeddings[label]
+        assert len(embedded) == len(rows) and bool(embedded.isfinite().all())
 
 
 def test_a_layer_that_merges_weights_in_eval_mode_saves_in_training_mode(
@@ -2453,14 +2603,16 @@ def test_save_refusing_a_summary_of_long_nested_keys_peaks_below_64_mib(
 
 @pytest.mark.parametrize("train, cls", TRAINERS)
 def test_the_checkpoint_to_save_holds_the_support_itself(train, cls) -> None:
-    """The checkpoint that save encodes holds the model's support tensors, and a
-    Protonet's outlier-score KDE data, themselves rather than copies."""
+    """The checkpoint that save encodes holds the model's support tensors, their
+    embeddings, and a Protonet's outlier-score KDE data, themselves rather than
+    copies."""
     model, _ = train(eq.MLP(6, [8], 3))
     checkpoint = model._to_checkpoint()
-    support = model.model.support if cls is eq.EquineProtonet else model.support
-    assert len(support) > 0
-    for label, rows in support.items():
-        assert checkpoint["support"][label].data_ptr() == rows.data_ptr()
+    for name in ("support", "support_embeddings"):
+        stored = getattr(model, name)
+        assert len(stored) == 3 and checkpoint[name].keys() == stored.keys()
+        for label, rows in stored.items():
+            assert checkpoint[name][label].data_ptr() == rows.data_ptr()
     if cls is eq.EquineProtonet:
         for label, kde in model.outlier_score_kde.items():
             dataset = checkpoint["outlier_kde"][label]["dataset"]
@@ -3178,6 +3330,33 @@ _EXAMPLE = r"input_example is not a tensor of shape \(0, \.\.\.\) .*" + _RESAVE
                 ("int64", {"lin.weight": "int64"}, _G),
             )
         ),
+        *(
+            pytest.param(
+                *train_and_cls,
+                lambda c, edit=edit: c.update(
+                    support_embeddings=edit(c["support_embeddings"])
+                ),
+                r"support_embeddings are not one finite floating-point row of "
+                rf"{width} features for each example of its support, under the support's "
+                r"labels in their order" + _RESAVE,
+                id=f"{kind}-support-embeddings-{k}",
+            )
+            for k, edit in {
+                "a-list": lambda e: list(e.values()),
+                "none": lambda e: None,
+                "fewer-labels": lambda e: {0: e[0], 1: e[1]},
+                "other-labels": lambda e: {0: e[0], 1: e[1], 7: e[2]},
+                "another-order": lambda e: dict(reversed(e.items())),
+                "a-number": lambda e: {**e, 1: 1.0},
+                "fewer-rows": lambda e: {**e, 1: e[1][1:]},
+                "narrower": lambda e: {k: rows[:, 1:] for k, rows in e.items()},
+                "one-row": lambda e: {**e, 1: e[1][0]},
+                "integers": lambda e: {**e, 1: e[1].long()},
+                "nan": lambda e: _first_nan(e[1]) or e,
+                "infinite": lambda e: {**e, 1: torch.full_like(e[1], -torch.inf)},
+            }.items()
+            for kind, train_and_cls, width in (("protonet", _P, 3), ("gp", _G, 16))
+        ),
     ],
 )
 def test_a_changed_file_is_refused_naming_a_repair_that_loads(
@@ -3545,7 +3724,10 @@ def _refit_protonet(model) -> None:
         pytest.param(
             train_protonet,
             (eq.EquineProtonet.load, eq.load_equine_model),
-            lambda ckpt: ckpt["support"].update({1: ckpt["support"][1].long()}),
+            lambda ckpt: (
+                ckpt.pop("support_embeddings"),
+                ckpt["support"].update({1: ckpt["support"][1].long()}),
+            ),
             r"rebuilt from class 1 of the model file's support \(RuntimeError: .*"
             + _SAVE_AGAIN,
             id="protonet-second-class",
@@ -3738,6 +3920,19 @@ def test_an_embedding_whose_to_raises_at_load_is_refused_by_both_loaders(
         *(
             pytest.param(
                 train,
+                lambda model: model.embedding_model.register_forward_hook(
+                    lambda module, args, out: out.unsqueeze(1)
+                ),
+                r"the embedding model raised on the first example of class 0 of the "
+                r"support \(ValueError: The embedding model outputs shape \(1, 1, 3\) .*",
+                lambda model: model.embedding_model._forward_hooks.clear(),
+                id=f"{kind}-3-d-embeddings",
+            )
+            for kind, train in (("protonet", train_protonet), ("gp", train_gp))
+        ),
+        *(
+            pytest.param(
+                train,
                 lambda model, name=name, names=names: setattr(model, name, names),
                 rf"model\.{name} is the string '{names}', not a list of strings; "
                 r"assign a list of strings, then save\.$",
@@ -3775,7 +3970,8 @@ def test_save_refuses_what_load_refuses_naming_the_repair(
 ) -> None:
     """A model whose train_summary has no modelType or names another class, whose
     outlier-score KDEs and support hold different labels, whose support's second
-    class has examples its embedding model raises on, whose support's classes hold
+    class has examples its embedding model raises on, whose embedding model outputs an
+    extra dimension, whose support's classes hold
     examples of different shapes (over an embedding model that reads both), whose
     num_deep_features, num_random_features or emb_out_dim differs from the size its
     modules have, whose feature_names or label_names is a string, whose

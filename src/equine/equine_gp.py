@@ -1750,9 +1750,9 @@ class EquineGP(Equine):
         Warns
         -----
         UserWarning
-            With the number of examples left out, if any; and if the model predicts the
-            others so badly that the best temperature makes the class probabilities
-            nearly equal: the temperature then stays as it was.
+            With the number of such examples, left out or not, if any; and if the model
+            predicts the others so badly that the best temperature makes the class
+            probabilities nearly equal: the temperature then stays as it was.
         """
         _require_calibration_examples(calib_x, calib_y)
         self._require_trained_for("calibrate_temperature")

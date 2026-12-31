@@ -954,16 +954,13 @@ def _fitted_examples(logits: torch.Tensor, columns: torch.Tensor) -> torch.Tenso
     """
     Whether the largest logit of each row exceeds that of its class column by at most
     10 times the median range (largest minus smallest logit) of the rows, on the CPU;
-    True for every row when that median is 0 or when more than 1% of the rows, and more
-    than one, exceed it.
+    True for every row when that median is 0.
     """
     logits = logits.detach().cpu().to(torch.float64)
     largest = logits.amax(dim=1)
     excess = largest - logits.gather(1, columns.cpu()[:, None])[:, 0]
     typical = (largest - logits.amin(dim=1)).median()
-    fitted = (excess <= 10 * typical) | (typical == 0)
-    few = int((~fitted).sum()) <= max(1, len(fitted) // 100)
-    return fitted if few else torch.ones_like(fitted)
+    return (excess <= 10 * typical) | (typical == 0)
 
 
 def _best_temperature(
@@ -1014,19 +1011,28 @@ def _fit_temperature(
     model: Equine, logits: torch.Tensor, columns: torch.Tensor, smoothed: bool = False
 ) -> bool:
     """Set ``model.temperature`` to the ``_best_temperature`` of the
-    ``_fitted_examples``, with ``smoothed`` labels or not, and return True; without
+    ``_fitted_examples``, or of all examples when more than 1% of them, and more than
+    one, are not among these, with ``smoothed`` labels or not, and return True; without
     one, warn, leave it as it is and return False. Warn with the number of the other
     examples, if any."""
     logits, columns = logits.detach().cpu(), columns.cpu()
     fitted = _fitted_examples(logits, columns)
-    left_out = len(fitted) - int(fitted.sum())
-    if left_out > 0:
+    far = len(fitted) - int(fitted.sum())
+    left_out = 0 < far <= max(1, len(fitted) // 100)
+    if far > 0:
+        effect = (
+            "are left out of the temperature's fit"
+            if left_out
+            else "are too many to leave out, and may decide the temperature"
+        )
         _warn_at_caller(
-            f"{left_out} of {len(fitted)} calibration examples (the first in row "
-            f"{int((~fitted).nonzero()[0])}) are left out of the temperature's fit: the "
+            f"{far} of {len(fitted)} calibration examples (the first in row "
+            f"{int((~fitted).nonzero()[0])}) {effect}: the "
             "model prefers another class to their label by more than 10 times the median "
             "range of its logits. Check them for far too large values."
         )
+    if not left_out:
+        fitted = torch.ones_like(fitted)
     dtypes = (model.temperature.dtype, torch.float32)
     highest = min(torch.finfo(dtype).max for dtype in dtypes)
     best = _best_temperature(

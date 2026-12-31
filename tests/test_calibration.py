@@ -234,13 +234,40 @@ def test_the_errors_of_an_overconfident_model_are_fitted(
     assert equine.utils._fitted_examples(scale * logits, y).all()
 
 
-@pytest.mark.parametrize("rows, far, left_out", [(30, 1, 1), (200, 2, 2), (200, 3, 0)])
-def test_at_most_one_percent_of_the_examples_is_left_out(rows, far, left_out) -> None:
+@pytest.mark.parametrize("rows, far", [(30, 1), (30, 2), (200, 2), (200, 3)])
+def test_at_most_one_percent_of_the_examples_is_left_out(rows, far) -> None:
+    """Or one; with more, the fit counts them and gives no temperature here."""
+    model, _, _ = quick_protonet()
     y = torch.arange(rows) % 5
-    logits = 5.0 * torch.nn.functional.one_hot(y, 5)
+    logits = 5.0 * torch.nn.functional.one_hot((y + (y == 4)) % 5, 5)
     logits[:far] = 1e9 * torch.nn.functional.one_hot((y[:far] + 1) % 5, 5)
-    fitted = equine.utils._fitted_examples(logits, y)
-    assert (~fitted).nonzero()[:, 0].tolist() == list(range(left_out))
+    left_out = far <= max(1, rows // 100)
+    with pytest.warns(UserWarning) as caught:
+        assert equine.utils._fit_temperature(model, logits, y) == left_out
+    effect = "are left out of" if left_out else "are too many to leave out"
+    assert effect in str(caught[0].message)
+    assert len(caught) == (1 if left_out else 2)
+    assert not any("other calibration" in str(warning.message) for warning in caught)
+
+
+@pytest.mark.parametrize("smoothed", [False, True])
+def test_far_examples_that_are_too_many_to_leave_out_come_with_a_warning(
+    smoothed,
+) -> None:
+    """3 of 200 are more than 1%: the temperature is the best one for all 200."""
+    model, _, _ = quick_protonet()
+    y = torch.arange(200) % 5
+    logits = 5.0 * torch.nn.functional.one_hot((y + (y == 4)) % 5, 5)
+    logits[1:4] = 60.0 * torch.nn.functional.one_hot((y[1:4] + 1) % 5, 5)
+    with pytest.warns(UserWarning) as caught:
+        assert equine.utils._fit_temperature(model, logits, y, smoothed)
+    best = equine.utils._best_temperature(logits, y, 1e38, 1.0, smoothed)
+    assert model.temperature.item() == pytest.approx(best)
+    (warning,) = caught
+    assert str(warning.message).startswith(
+        "3 of 200 calibration examples (the first in row 1) are too many to leave out, "
+        "and may decide the temperature: "
+    )
 
 
 def test_no_example_is_left_out_when_most_have_equal_logits() -> None:

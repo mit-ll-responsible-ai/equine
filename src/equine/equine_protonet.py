@@ -1765,8 +1765,8 @@ class EquineProtonet(Equine):
         UserWarning
             With ``use_temperature``, if no temperature fits the calibration examples
             best (see ``calibrate_temperature``); it then stays at
-            ``init_temperature``. Also with the number of examples its fit leaves out,
-            if any.
+            ``init_temperature``. Also with the number of examples that its fit leaves
+            out, or would if they were fewer, if any.
             With ``min_kde_samples`` set, once the pooled KDE fits, once per class
             whose own outlier-score KDE is refused (see ``min_kde_samples``), naming
             the class and the refusal; the class shares the pooled KDE.
@@ -2034,9 +2034,9 @@ class EquineProtonet(Equine):
         Warns
         -----
         UserWarning
-            With the number of examples left out, if any; and if the model classifies
-            every other example correctly, or predicts them so badly that the best
-            temperature makes the class probabilities nearly equal: the model then
+            With the number of such examples, left out or not, if any; and if the model
+            classifies every other example correctly, or predicts them so badly that the
+            best temperature makes the class probabilities nearly equal: the model then
             stays as it was.
         """
         _require_calibration_examples(calib_x, calib_y)

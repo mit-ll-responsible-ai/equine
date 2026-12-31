@@ -3867,9 +3867,9 @@ model.calibrate_temperature(calib_x, calib_y)</p>
 <span class="sd">        Warns</span>
 <span class="sd">        -----</span>
 <span class="sd">        UserWarning</span>
-<span class="sd">            With the number of examples left out, if any; and if the model predicts the</span>
-<span class="sd">            others so badly that the best temperature makes the class probabilities</span>
-<span class="sd">            nearly equal: the temperature then stays as it was.</span>
+<span class="sd">            With the number of such examples, left out or not, if any; and if the model</span>
+<span class="sd">            predicts the others so badly that the best temperature makes the class</span>
+<span class="sd">            probabilities nearly equal: the temperature then stays as it was.</span>
 <span class="sd">        """</span>
         <span class="n">_require_calibration_examples</span><span class="p">(</span><span class="n">calib_x</span><span class="p">,</span> <span class="n">calib_y</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_require_trained_for</span><span class="p">(</span><span class="s2">"calibrate_temperature"</span><span class="p">)</span>
@@ -4959,9 +4959,9 @@ as it was.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>With the number of examples left out, if any; and if the model predicts the
-others so badly that the best temperature makes the class probabilities
-nearly equal: the temperature then stays as it was.</p>
+                <p>With the number of such examples, left out or not, if any; and if the model
+predicts the others so badly that the best temperature makes the class
+probabilities nearly equal: the temperature then stays as it was.</p>
               </div>
             </td>
           </tr>
@@ -5064,9 +5064,9 @@ nearly equal: the temperature then stays as it was.</p>
 <span class="sd">    Warns</span>
 <span class="sd">    -----</span>
 <span class="sd">    UserWarning</span>
-<span class="sd">        With the number of examples left out, if any; and if the model predicts the</span>
-<span class="sd">        others so badly that the best temperature makes the class probabilities</span>
-<span class="sd">        nearly equal: the temperature then stays as it was.</span>
+<span class="sd">        With the number of such examples, left out or not, if any; and if the model</span>
+<span class="sd">        predicts the others so badly that the best temperature makes the class</span>
+<span class="sd">        probabilities nearly equal: the temperature then stays as it was.</span>
 <span class="sd">    """</span>
     <span class="n">_require_calibration_examples</span><span class="p">(</span><span class="n">calib_x</span><span class="p">,</span> <span class="n">calib_y</span><span class="p">)</span>
     <span class="bp">self</span><span class="o">.</span><span class="n">_require_trained_for</span><span class="p">(</span><span class="s2">"calibrate_temperature"</span><span class="p">)</span>

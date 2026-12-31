@@ -4572,8 +4572,8 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="sd">        UserWarning</span>
 <span class="sd">            With ``use_temperature``, if no temperature fits the calibration examples</span>
 <span class="sd">            best (see ``calibrate_temperature``); it then stays at</span>
-<span class="sd">            ``init_temperature``. Also with the number of examples its fit leaves out,</span>
-<span class="sd">            if any.</span>
+<span class="sd">            ``init_temperature``. Also with the number of examples that its fit leaves</span>
+<span class="sd">            out, or would if they were fewer, if any.</span>
 <span class="sd">            With ``min_kde_samples`` set, once the pooled KDE fits, once per class</span>
 <span class="sd">            whose own outlier-score KDE is refused (see ``min_kde_samples``), naming</span>
 <span class="sd">            the class and the refusal; the class shares the pooled KDE.</span>
@@ -4841,9 +4841,9 @@ and provides the <code>forward</code>, <code>predict</code>, <code>save</code>, 
 <span class="sd">        Warns</span>
 <span class="sd">        -----</span>
 <span class="sd">        UserWarning</span>
-<span class="sd">            With the number of examples left out, if any; and if the model classifies</span>
-<span class="sd">            every other example correctly, or predicts them so badly that the best</span>
-<span class="sd">            temperature makes the class probabilities nearly equal: the model then</span>
+<span class="sd">            With the number of such examples, left out or not, if any; and if the model</span>
+<span class="sd">            classifies every other example correctly, or predicts them so badly that the</span>
+<span class="sd">            best temperature makes the class probabilities nearly equal: the model then</span>
 <span class="sd">            stays as it was.</span>
 <span class="sd">        """</span>
         <span class="n">_require_calibration_examples</span><span class="p">(</span><span class="n">calib_x</span><span class="p">,</span> <span class="n">calib_y</span><span class="p">)</span>
@@ -7086,9 +7086,9 @@ floating-point tensor of shape (1,) holding a finite value above 0 (see
             </td>
             <td>
               <div class="doc-md-description">
-                <p>With the number of examples left out, if any; and if the model classifies
-every other example correctly, or predicts them so badly that the best
-temperature makes the class probabilities nearly equal: the model then
+                <p>With the number of such examples, left out or not, if any; and if the model
+classifies every other example correctly, or predicts them so badly that the
+best temperature makes the class probabilities nearly equal: the model then
 stays as it was.</p>
               </div>
             </td>
@@ -7197,9 +7197,9 @@ stays as it was.</p>
 <span class="sd">    Warns</span>
 <span class="sd">    -----</span>
 <span class="sd">    UserWarning</span>
-<span class="sd">        With the number of examples left out, if any; and if the model classifies</span>
-<span class="sd">        every other example correctly, or predicts them so badly that the best</span>
-<span class="sd">        temperature makes the class probabilities nearly equal: the model then</span>
+<span class="sd">        With the number of such examples, left out or not, if any; and if the model</span>
+<span class="sd">        classifies every other example correctly, or predicts them so badly that the</span>
+<span class="sd">        best temperature makes the class probabilities nearly equal: the model then</span>
 <span class="sd">        stays as it was.</span>
 <span class="sd">    """</span>
     <span class="n">_require_calibration_examples</span><span class="p">(</span><span class="n">calib_x</span><span class="p">,</span> <span class="n">calib_y</span><span class="p">)</span>
@@ -8925,8 +8925,8 @@ are on.</p>
               <div class="doc-md-description">
                 <p>With <code>use_temperature</code>, if no temperature fits the calibration examples
 best (see <code>calibrate_temperature</code>); it then stays at
-<code>init_temperature</code>. Also with the number of examples its fit leaves out,
-if any.
+<code>init_temperature</code>. Also with the number of examples that its fit leaves
+out, or would if they were fewer, if any.
 With <code>min_kde_samples</code> set, once the pooled KDE fits, once per class
 whose own outlier-score KDE is refused (see <code>min_kde_samples</code>), naming
 the class and the refusal; the class shares the pooled KDE.</p>
@@ -9347,8 +9347,8 @@ inputs created under it (see <code>Equine</code>).</p>
 <span class="sd">    UserWarning</span>
 <span class="sd">        With ``use_temperature``, if no temperature fits the calibration examples</span>
 <span class="sd">        best (see ``calibrate_temperature``); it then stays at</span>
-<span class="sd">        ``init_temperature``. Also with the number of examples its fit leaves out,</span>
-<span class="sd">        if any.</span>
+<span class="sd">        ``init_temperature``. Also with the number of examples that its fit leaves</span>
+<span class="sd">        out, or would if they were fewer, if any.</span>
 <span class="sd">        With ``min_kde_samples`` set, once the pooled KDE fits, once per class</span>
 <span class="sd">        whose own outlier-score KDE is refused (see ``min_kde_samples``), naming</span>
 <span class="sd">        the class and the refusal; the class shares the pooled KDE.</span>

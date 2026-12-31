@@ -438,10 +438,10 @@ class Equine(torch.nn.Module, ABC):
         Warns
         -----
         UserWarning
-            With the number of examples left out, if any; and if an ``EquineProtonet``
-            classifies every other example correctly, or a model predicts them so badly
-            that the best temperature makes the class probabilities nearly equal: the
-            model then stays as it was.
+            With the number of such examples, left out or not, if any; and if an
+            ``EquineProtonet`` classifies every other example correctly, or a model
+            predicts them so badly that the best temperature makes the class
+            probabilities nearly equal: the model then stays as it was.
         """
         raise NotImplementedError
 

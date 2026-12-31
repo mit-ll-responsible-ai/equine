@@ -132,7 +132,8 @@
   (at least one) are left out of the fit, with a warning that counts them, when the
   model prefers another class to their label by more than 10 times the median range
   of its logits: one far too large value, such as a sentinel of 1e9, would decide the
-  temperature (#453). Otherwise
+  temperature (#453). When there are more such examples, all of them count, and the
+  warning says so. Otherwise
   `EquineProtonet.calibrate_temperature` also sets `use_temperature` to True;
   without it, `predict` ignored the temperature it had fitted. Models calibrated
   anew give different probabilities, and an `EquineGP` also different

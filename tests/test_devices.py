@@ -377,7 +377,7 @@ def test_metric_helpers_compute_where_the_predictions_are(device):
     for labels in (y, y.to(device), y.double()):
         metrics = eq.generate_model_metrics(out, labels)
         assert metrics["confusionMatrix"] == expected["confusionMatrix"]
-        for key in ("accuracy", "microF1Score"):
+        for key in ("accuracy", "balancedAccuracy", "microF1Score"):
             assert metrics[key].device.type == torch.device(device).type
             assert float(metrics[key]) == pytest.approx(float(expected[key]))
         for key in ("brierScore", "brierSkillScore", "expectedCalibrationError"):

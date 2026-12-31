@@ -56,6 +56,7 @@ def test_model_summary(random_dataset) -> None:
     ]
     for key in (
         "accuracy",
+        "balancedAccuracy",
         "microF1Score",
         "confusionMatrix",
         "brierScore",

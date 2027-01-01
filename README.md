@@ -6,7 +6,7 @@
 [![python_coverage](https://img.shields.io/endpoint?url=https://mit-ll-responsible-ai.github.io/equine/coverage/badge.json)](https://mit-ll-responsible-ai.github.io/equine/coverage/)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Tested with Hypothesis](https://img.shields.io/badge/hypothesis-tested-brightgreen.svg)](https://hypothesis.readthedocs.io/)
-[![DOI](https://zenodo.org/badge/653796804.svg)](https://zenodo.org/badge/latestdoi/653796804)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.8137303.svg)](https://doi.org/10.5281/zenodo.8137303)
 
 
 ## Usage
